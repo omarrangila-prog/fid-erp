@@ -991,7 +991,7 @@ export default async function ShipmentDetailPage({ params }: { params: Promise<{
       <div>
         <Card>
           <CardHeader>
-            <CardTitle>Shipment costs</CardTitle>
+            <CardTitle id="expenses" className="scroll-mt-24">Shipment costs</CardTitle>
             <CardDescription>Capitalised costs raise the landed cost; period costs reduce net profit.</CardDescription>
           </CardHeader>
           <CardContent className="space-y-3">

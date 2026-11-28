@@ -90,7 +90,7 @@ export default async function ProfitLossPage({
         })
       : Promise.resolve(null),
   ]);
-  const shipmentExpenses = recorded && soldToDate
+  const shipmentExpensesRecorded = recorded && soldToDate
     ? { recorded: dec(recorded._sum.amountLocal ?? 0), inStock: dec(recorded._sum.amountLocal ?? 0).minus(soldToDate.expensesTotal.local) }
     : null;
   const { total, before, previous } = report;
@@ -168,68 +168,113 @@ export default async function ProfitLossPage({
     };
   };
 
-  let shippingMoved: Pair | null = null;
-  let shippingLines: StatementLine[] = [];
-  const cogsSection = section('cogs', 'Less: Cost of Goods Sold', (p) => p.costOfSales, (p) => ({ local: p.totals.costOfSalesLocal, usd: p.totals.costOfSalesUsd }), 'Total Cost of Goods Sold');
-  if (breakdown && cogsAccount) {
-    // The one "Cost of Goods Sold" line opened into what it is made of. The
-    // parts add up to the ledger's figure: any difference (a correction dated
-    // in another period) is its own line, never folded in silently.
+  /*
+   * The client's P&L (the two-page requirements PDF): Sales, Cost of Goods
+   * Sold, Gross Profit, Expenses — Shipment Expenses by shipment and General
+   * Expenses by account — and Net Profit. Cost of Goods Sold is the coffee
+   * itself; the shipment expenses on the coffee sold are under Expenses, once.
+   * In the books they are part of the coffee's landed cost, so the statement
+   * takes them out of the ledger's cost of sales and shows them below Gross
+   * Profit: net profit is the ledger's to the cent, and no cost is deducted
+   * twice. The same split is what Stock on Hand and Shipment Costing show.
+   */
+  const pdfView = Boolean(breakdown && cogsAccount);
+  const zeroPair: Pair = { local: dec(0), usd: dec(0) };
+  const plusPair = (x: Pair, y: Pair): Pair => ({ local: x.local.plus(y.local), usd: x.usd.plus(y.usd) });
+  const minusPair = (x: Pair, y: Pair): Pair => ({ local: x.local.minus(y.local), usd: x.usd.minus(y.usd) });
+
+  const salesSection = section('income', 'Sales', (p) => p.revenue, (p) => ({ local: p.totals.revenueLocal, usd: p.totals.revenueUsd }), 'Total Sales');
+  // Sales opens the sales list — never an invoice.
+  salesSection.lines = salesSection.lines.map((l) => ({ ...l, href: `/reports/sales?from=${from}&to=${to}` }));
+  const cogsSection = section('cogs', 'Cost of Goods Sold (COGS)', (p) => p.costOfSales, (p) => ({ local: p.totals.costOfSalesLocal, usd: p.totals.costOfSalesUsd }), 'Total Cost of Goods Sold');
+  const generalSection = section('general', 'General Expenses', (p) => p.operatingExpenses, (p) => ({ local: p.totals.operatingExpensesLocal, usd: p.totals.operatingExpensesUsd }), 'Total General Expenses');
+
+  let shipmentExpenses: Pair = zeroPair;
+  let shipmentSection: StatementSectionData | null = null;
+  if (pdfView && breakdown && cogsAccount) {
+    const orders = breakdown.byOrder.filter((o) => !o.expenses.local.isZero() || !o.expenses.usd.isZero());
+    shipmentExpenses = orders.reduce((t, o) => plusPair(t, o.expenses), zeroPair);
+    const firstShipment = new Map(
+      (
+        await prisma.shipment.findMany({
+          where: { companyId, purchaseContractId: { in: orders.map((o) => o.contractId).filter((id): id is string => Boolean(id)) } },
+          orderBy: { createdAt: 'asc' },
+          select: { id: true, purchaseContractId: true },
+        })
+      )
+        .reverse()
+        .map((x) => [x.purchaseContractId, x.id]),
+    );
+    shipmentSection = {
+      key: 'shipment-expenses',
+      title: 'Shipment Expenses',
+      nested: true,
+      defaultOpen: false,
+      // One line per shipment; each opens that shipment's expenses.
+      lines: orders.map((o) => ({
+        key: `ship-${o.contractId ?? 'none'}`,
+        label: o.reference,
+        href: o.contractId && firstShipment.get(o.contractId) ? `/shipments/${firstShipment.get(o.contractId)}#expenses` : undefined,
+        cells: [money(o.expenses)],
+      })),
+      total: { label: 'Total Shipment Expenses', cells: [money(shipmentExpenses)] },
+    };
+
+    // Cost of Goods Sold is the coffee: the ledger's cost of sales without the
+    // shipment expenses now shown under Expenses. A difference between the
+    // ledger and the costing (a correction dated in another period, or a
+    // restatement not yet posted) is its own line, never folded in.
     const ledgerLine = total.costOfSales.find((l) => l.accountId === cogsAccount.id);
     const ledger: Pair = { local: dec(ledgerLine?.amountLocal ?? 0), usd: dec(ledgerLine?.amountUsd ?? 0) };
-    const timing: Pair = { local: ledger.local.minus(breakdown.totalLocal), usd: ledger.usd.minus(breakdown.totalUsd) };
-    const href = `/reports/general-ledger?account=${cogsAccount.id}&from=${from}&to=${to}`;
-    // The owner's presentation: Cost of Goods Sold is the coffee itself, and
-    // the shipment expenses on the coffee sold are listed with the other
-    // expenses. Only where they are shown moves — the books keep them in the
-    // coffee's cost, and net profit is the same either way.
+    const costing: Pair = { local: breakdown.totalLocal, usd: breakdown.totalUsd };
+    const timing = minusPair(ledger, costing);
+    const coffee = minusPair(costing, shipmentExpenses);
     const parts: StatementLine[] = [
-      { key: 'cos-purchase', label: 'Coffee purchase cost (coffee sold)', href, cells: [money({ local: breakdown.purchase.local, usd: breakdown.purchase.usd })] },
+      { key: 'cos-coffee', label: 'Coffee purchase cost of the coffee sold', href: `/reports/cogs?from=${from}&to=${to}`, cells: [money(coffee)] },
       ...(timing.local.abs().greaterThanOrEqualTo('0.01')
-        ? [{ key: 'cos-timing', label: 'Stock / cost of sales correction dated in this period', href, cells: [money(timing)] }]
+        ? [{ key: 'cos-timing', label: 'Difference between the books and the shipment costing', href: `/reports/general-ledger?account=${cogsAccount.id}&from=${from}&to=${to}`, cells: [money(timing)] }]
         : []),
     ];
     const at = cogsSection.lines.findIndex((l) => l.key === cogsAccount.id);
-    if (at >= 0) {
-      cogsSection.lines.splice(at, 1, ...parts);
-      shippingMoved = { local: breakdown.expensesTotal.local, usd: breakdown.expensesTotal.usd };
-      shippingLines = breakdown.expenses.map((e) => ({
-        key: `ship-${e.key}`,
-        label: `Shipment expense — ${e.label}`,
-        href: `/reports/cogs?from=${from}&to=${to}`,
-        cells: [money({ local: e.local, usd: e.usd })],
-      }));
-      cogsSection.total.cells = [money({ local: total.totals.costOfSalesLocal.minus(shippingMoved.local), usd: total.totals.costOfSalesUsd.minus(shippingMoved.usd) })];
-    }
+    if (at >= 0) cogsSection.lines.splice(at, 1, ...parts);
+    cogsSection.total.cells = [money(minusPair({ local: total.totals.costOfSalesLocal, usd: total.totals.costOfSalesUsd }, shipmentExpenses))];
   }
-  const expensesSection = section('expenses', 'Less: Operating Expenses', (p) => p.operatingExpenses, (p) => ({ local: p.totals.operatingExpensesLocal, usd: p.totals.operatingExpensesUsd }), 'Total Operating Expenses');
-  if (shippingMoved) {
-    expensesSection.lines.unshift(...shippingLines);
-    expensesSection.total.cells = [
-      money({ local: total.totals.operatingExpensesLocal.plus(shippingMoved.local), usd: total.totals.operatingExpensesUsd.plus(shippingMoved.usd) }),
-    ];
+  const generalTotal: Pair = { local: total.totals.operatingExpensesLocal, usd: total.totals.operatingExpensesUsd };
+  const expensesTotal = plusPair(shipmentExpenses, generalTotal);
+  const expensesHeader = { label: 'Expenses', cells: [money(expensesTotal)], testId: 'pnl-expenses-total' };
+  if (shipmentSection) {
+    shipmentSection.groupHeader = expensesHeader;
+    generalSection.nested = true;
+  } else {
+    generalSection.groupHeader = pdfView ? expensesHeader : undefined;
+    generalSection.title = pdfView ? 'General Expenses' : 'Expenses';
   }
 
+  const otherShown = [total, before, ...report.byColumn].some((p) => p?.otherItems.some((l) => showZero || !dec(l.amountLocal).isZero()));
   const sections: StatementSectionData[] = [
-    section('income', 'Sales / Revenue', (p) => p.revenue, (p) => ({ local: p.totals.revenueLocal, usd: p.totals.revenueUsd }), 'Total Sales / Revenue'),
+    salesSection,
     cogsSection,
-    expensesSection,
-    ...([total, before, ...report.byColumn].some((p) => p?.otherItems.some((l) => showZero || !dec(l.amountLocal).isZero()))
-      ? [section('other', 'Other Income / Expenses', (p) => p.otherItems, (p) => ({ local: p.totals.otherLocal, usd: p.totals.otherUsd }), 'Total Other Income / Expenses')]
+    ...(shipmentSection ? [shipmentSection] : []),
+    generalSection,
+    ...(otherShown
+      ? [section('other', 'Other Income / Expenses (exchange differences)', (p) => p.otherItems, (p) => ({ local: p.totals.otherLocal, usd: p.totals.otherUsd }), 'Total Other Income / Expenses')]
       : []),
   ];
 
-  const grand = (label: string, of: (p: ProfitAndLoss) => Pair, after: string, emphasis: 'strong' | 'final') => ({
+  const grand = (label: string, of: (p: ProfitAndLoss) => Pair, after: string, emphasis: 'strong' | 'final', extra: { href?: string; hint?: string; testId?: string } = {}) => ({
     after,
     label,
     emphasis,
+    ...extra,
     cells: [
       ...report.byColumn.map((col) => money(of(col))),
       money(of(total)),
       ...(before ? changeCells(of(total), of(before)) : []),
     ],
   });
-
+  const grossOf = (p: ProfitAndLoss): Pair =>
+    p === total ? plusPair({ local: p.totals.grossProfitLocal, usd: p.totals.grossProfitUsd }, shipmentExpenses) : { local: p.totals.grossProfitLocal, usd: p.totals.grossProfitUsd };
+  const grossTotal = grossOf(total);
   const periodLabel = `${formatDate(fromDate)} – ${formatDate(toDate)}`;
 
   return (
@@ -312,39 +357,32 @@ export default async function ProfitLossPage({
             columns={columns}
             sections={sections}
             grandTotals={[
-              grand(
-                'Gross Profit',
-                (p) => ({
-                  local: p.totals.grossProfitLocal.plus(shippingMoved?.local ?? 0),
-                  usd: p.totals.grossProfitUsd.plus(shippingMoved?.usd ?? 0),
-                }),
-                'cogs',
-                'strong',
-              ),
-              grand('Net Profit / Loss', (p) => ({ local: p.totals.netProfitLocal, usd: p.totals.netProfitUsd }), sections[sections.length - 1].key, 'final'),
+              grand('Gross Profit', grossOf, 'cogs', 'strong', { hint: 'Sales less Cost of Goods Sold', testId: 'pnl-gross' }),
+              grand('Net Profit / Loss', (p) => ({ local: p.totals.netProfitLocal, usd: p.totals.netProfitUsd }), sections[sections.length - 1].key, 'final', {
+                href: pdfView ? `/reports/profit-loss/shipments?from=${from}&to=${to}` : undefined,
+                hint: pdfView ? 'Gross Profit less Total Expenses — click for the profit of each shipment' : undefined,
+                testId: 'pnl-net',
+              }),
             ]}
           />
           <p className="mt-3 px-3 text-xs text-ink-subtle">
-            Gross margin {formatPercent(shippingMoved && !total.totals.revenueLocal.isZero() ? total.totals.grossProfitLocal.plus(shippingMoved.local).dividedBy(total.totals.revenueLocal).times(100) : total.grossMarginPct)} · net margin {formatPercent(total.netMarginPct)}. Figures in {local}, the
-            currency the books are kept in; ≈ USD under each is the equivalent at every transaction&rsquo;s own rate. Every figure
-            comes from posted journal lines; click an account to see them.
+            Gross margin {formatPercent(total.totals.revenueLocal.isZero() ? dec(0) : grossTotal.local.dividedBy(total.totals.revenueLocal).times(100))} · net margin{' '}
+            {formatPercent(total.totals.revenueLocal.isZero() ? dec(0) : total.totals.netProfitLocal.dividedBy(total.totals.revenueLocal).times(100))}, both in {local}. Figures in {local}, the currency the books
+            are kept in. The ≈ USD under each is the company&rsquo;s dollar books — every transaction at its own day&rsquo;s rate —
+            not the {local} figure divided by one rate, so a {local} total and its dollars need not share a ratio (sales are dollared at
+            the invoice day&rsquo;s rate, the coffee at its order&rsquo;s). Every figure comes from posted journal lines.
           </p>
-          {breakdown && shipmentExpenses ? (
+          {pdfView && breakdown ? (
             <div className="mx-3 mt-3 rounded-md border border-line bg-surface-sunken/40 px-3 py-2 text-xs text-ink-muted" data-testid="pnl-shipment-expenses" data-callout>
-              <p className="font-semibold text-ink">Where the shipment expenses are</p>
+              <p className="font-semibold text-ink">The same figures on Stock on Hand and Shipment Costing</p>
               <p className="mt-1">
-                All shipment expenses recorded up to {formatDate(toDate)}: <span className="tnum font-semibold text-ink">{formatMoney(shipmentExpenses.recorded, local)}</span>.
+                Cost of Goods Sold {formatMoney(breakdown.totalLocal.minus(shipmentExpenses.local), local)} (the coffee) + Shipment Expenses on the coffee
+                sold {formatMoney(shipmentExpenses.local, local)} = {formatMoney(breakdown.totalLocal, local)}, the landed cost of the coffee sold. A
+                shipment expense is deducted once: either in the landed cost or, here, under Expenses — never both.
+                {shipmentExpensesRecorded
+                  ? ` Of the ${formatMoney(shipmentExpensesRecorded.recorded, local)} of shipment expenses recorded to ${formatDate(toDate)}, ${formatMoney(shipmentExpensesRecorded.inStock, local)} is on coffee not sold yet and stays in stock until it is.`
+                  : ''}
               </p>
-              <ul className="mt-1 list-disc space-y-0.5 pl-5">
-                <li>
-                  <span className="tnum font-semibold text-ink">{formatMoney(breakdown.expensesTotal.local, local)}</span> is on the coffee sold in this
-                  period — under Operating Expenses above, line by line. In the books they are part of the coffee&rsquo;s cost; only where they are shown differs, and net profit is the same.
-                </li>
-                <li>
-                  <span className="tnum font-semibold text-ink">{formatMoney(shipmentExpenses.inStock, local)}</span> is on coffee not sold yet (in stock or
-                  in transit). It stays in Inventory on the Balance Sheet and comes into this statement when that coffee is sold.
-                </li>
-              </ul>
             </div>
           ) : null}
         </CardContent>
@@ -383,7 +421,7 @@ function ScopedStatement({ p, local, company, period }: { p: ScopedPnl; local: s
                 <td className="px-3 py-1.5 text-left text-ink-muted">Gross margin</td>
                 <td className="tnum px-3 py-1.5 text-right">{p.grossMarginPct ? formatPercent(p.grossMarginPct) : '—'}</td>
               </tr>
-              {row('Operating Expenses (shipment expenses on the coffee sold)', p.shipmentExpenses, { less: true, testId: 'scoped-shipment-expenses' })}
+              {row('Shipment Expenses (on the coffee sold)', p.shipmentExpenses, { less: true, testId: 'scoped-shipment-expenses' })}
               {p.periodCosts ? row('Other expenses allocated to the shipment', p.periodCosts, { less: true }) : null}
               {p.allocatedOverhead ? row('Allocated company overhead (management)', p.allocatedOverhead, { less: true }) : null}
               {p.netProfit ? row('Net Profit / Loss', p.netProfit, { final: true, testId: 'scoped-net' }) : null}
@@ -401,8 +439,8 @@ function ScopedStatement({ p, local, company, period }: { p: ScopedPnl; local: s
           </table>
         </div>
         <p className="mt-3 px-3 text-xs text-ink-subtle">
-          {p.periodNote} {p.netNote ?? ''} {p.usdBasis} {formatQuantityKg(p.soldKg)} sold{p.scope === 'shipment' ? ` from ${p.lines} container${p.lines === 1 ? '' : 's'}` : ` on ${p.lines} line${p.lines === 1 ? '' : 's'}`}. COGS is the landed cost of the
-          KG sold only — the stock still in hand stays an asset. Capitalised shipment costs are inside COGS and are not deducted again.
+          {p.periodNote} {p.netNote ?? ''} {p.usdBasis} {formatQuantityKg(p.soldKg)} sold{p.scope === 'shipment' ? ` from ${p.lines} container${p.lines === 1 ? '' : 's'}` : ` on ${p.lines} line${p.lines === 1 ? '' : 's'}`}. COGS is the coffee purchase cost of the
+          KG sold only — the stock still in hand stays an asset. The shipment expenses on the coffee sold are shown once, under Shipment Expenses.
         </p>
       </CardContent>
     </Card>

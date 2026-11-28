@@ -227,9 +227,10 @@ type Requirement = { title: string; text: string; links: Array<{ label: string; 
 const REQUIREMENTS: Requirement[] = [
   {
     title: '1. Profit & Loss (P&L)',
-    text: 'Sales / Revenue, Less: Cost of Goods Sold, Gross Profit, Less: Operating Expenses, Other Income / Expenses, Net Profit / Loss — for the selected period, by shipment, by customer, or as one consolidated total for all business to date.',
+    text: 'Sales, Cost of Goods Sold, Gross Profit, Expenses (Shipment Expenses by shipment and General Expenses), Net Profit — each opening its detail, and Net Profit opening the profit of each shipment. For the selected period, by shipment, by customer, or for all business to date.',
     links: [
       { label: 'Profit & Loss', href: '/reports/profit-loss' },
+      { label: 'Profit by shipment', href: '/reports/profit-loss/shipments' },
       { label: 'All business to date', href: '/reports/profit-loss?from=2000-01-01' },
     ],
   },

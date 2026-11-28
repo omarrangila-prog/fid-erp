@@ -298,7 +298,7 @@ export default async function DashboardPage() {
             tone="sales"
             deltaPct={salesDeltaPct}
             deltaLabel="vs last month"
-            note={`${formatMoneyCompact(data.sales.todayUsd, 'USD')} today · cash ${formatMoneyCompact(data.sales.cashUsd, 'USD')} / credit ${formatMoneyCompact(data.sales.creditUsd, 'USD')} this month`}
+            note={`${formatMoneyCompact(data.sales.todayLocal, local)} today · cash ${formatMoneyCompact(data.sales.cashLocal, local)} / credit ${formatMoneyCompact(data.sales.creditLocal, local)} this month`}
             href="/sales"
             linkLabel="View sales"
           />
@@ -364,8 +364,8 @@ export default async function DashboardPage() {
             equivalent={eq(data.agents.commissionPayableUsd, 'Each commission at its own rate')}
             icon={HandCoins}
             tone="payable"
-            note="Already charged to the shipments"
-            href="/ledgers/agents"
+            note="Charged to the shipments · not yet paid"
+            href="/finance/agent-commission"
           />
         ) : null}
 
@@ -409,11 +409,11 @@ export default async function DashboardPage() {
             label="Net Profit"
             currency={local}
             value={formatMoneyCompact(data.profit.netProfitLocal, local).replace(new RegExp(`^${local}\\s*`), '')}
-            equivalent={eq(data.profit.netProfitUsd, 'As on the Profit and Loss')}
+            equivalent={eq(data.profit.netProfitUsd, 'The dollar books: each transaction at its own day’s rate, not this figure ÷ one rate')}
             icon={Coins}
             tone="profit"
             deltaPct={profitDeltaPct}
-            deltaLabel={`${data.profit.netMarginPct.toString()}% margin`}
+            deltaLabel={`${data.profit.netMarginLocalPct.toString()}% margin`}
             href="/reports/profit-loss"
           />
         ) : null}
@@ -545,9 +545,9 @@ export default async function DashboardPage() {
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             <StatCard
               label="Gross Profit"
-              value={formatMoney(data.profit.grossProfitUsd, 'USD')}
-              sublabel={`${data.profit.grossMarginPct.toString()}% margin`}
-              tone={data.profit.grossProfitUsd.greaterThanOrEqualTo(0) ? 'positive' : 'negative'}
+              value={formatMoney(data.profit.statementGrossProfitLocal, local)}
+              sublabel={`${data.profit.statementGrossMarginLocalPct.toString()}% margin · sales less cost of goods sold, as on the P&L`}
+              tone={data.profit.statementGrossProfitLocal.greaterThanOrEqualTo(0) ? 'positive' : 'negative'}
             />
             <StatCard
               label="Profit per KG"

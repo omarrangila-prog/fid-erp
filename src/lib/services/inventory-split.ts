@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { prisma, transaction } from '@/lib/db';
-import { dec, sum, toMoney, type Decimal } from '@/lib/money';
+import { Decimal, dec, sum, toMoney } from '@/lib/money';
 import { postJournalEntry } from '@/lib/services/accounting';
 import { writeAudit } from '@/lib/services/audit';
 import { ACCOUNT_KEYS } from '@/lib/constants';
@@ -22,22 +22,38 @@ import { getInventoryValuation } from '@/lib/services/stock';
  *
  * After every posting that moves cost, this compares the two and — when they
  * differ — posts one dirham-only restatement, a line pair per order tagged to
- * its shipment. It never posts when the ledger and the costing disagree on the
+ * its shipment. Inventory in Transit is part of the same comparison: a goods
+ * receipt can move more out of transit than the order had there, and until
+ * that is put back the totals never agree and nothing could be restated. It never posts when the ledger and the costing disagree on the
  * total (that is not a split, and needs a person), and it re-reads the ledger
  * under a lock before writing, so two runs at once post once.
  */
 export type InventorySplit = {
   glInventory: Decimal;
   glCogs: Decimal;
+  /** Inventory in Transit: coffee bought and not yet received. */
+  glTransit: Decimal;
   costingStock: Decimal;
   costingCogs: Decimal;
+  costingTransit: Decimal;
   /** Ledger (stock + cost of sales) less costing (stock + cost of sales): must be nil. */
   totalGap: Decimal;
   /** Costing stock less ledger stock: what goes from cost of sales back to stock. */
   difference: Decimal;
   corrections: Array<{ contractId: string; reference: string; amount: Decimal }>;
+  /**
+   * In transit, order by order: the ledger's Inventory in Transit less what
+   * the costing still has on the way. A receipt moves each container's value
+   * out of transit in dollars at the order's rate, while the dirham costs
+   * capitalised on it sit there at their own amounts; on an order whose costs
+   * were paid at a different rate the receipt moves more (or less) than is
+   * there, and transit is left in credit after everything has arrived.
+   */
+  transitCorrections: Array<{ contractId: string; reference: string; amount: Decimal }>;
   /** What no order can take: ledger lines with nothing to place them by. */
   unattributed: Decimal;
+  /** In-transit lines with no order on them: cannot be placed, so nothing is posted. */
+  transitUnplaced: Decimal;
 };
 
 const TOLERANCE = dec('0.05');
@@ -51,15 +67,26 @@ async function ledgerOf(companyId: string, key: string): Promise<Decimal> {
 }
 
 export async function computeInventorySplit(companyId: string): Promise<InventorySplit> {
-  const [glInventory, glCogs, valuation, pnl] = await Promise.all([
+  const [glInventory, glCogs, glTransit, valuation, pnl] = await Promise.all([
     ledgerOf(companyId, 'INVENTORY'),
     ledgerOf(companyId, 'COST_OF_GOODS_SOLD'),
+    ledgerOf(companyId, 'INVENTORY_IN_TRANSIT'),
     getInventoryValuation(companyId),
     getShipmentProfitability({ companyId }),
   ]);
   const costingStock = sum(valuation.map((l) => l.valueLocal));
   const costingCogs = sum(pnl.map((r) => r.allocatedLandedCostLocal));
-  const totalGap = toMoney(glInventory.plus(glCogs).minus(costingStock.plus(costingCogs)));
+  // What the costing still has on the way, order by order: the KG not yet
+  // received at their landed cost. (Not "landed cost less shelf less sold":
+  // coffee written off at a stock count is neither, and is not on the way.)
+  const costingTransitByOrder = new Map<string, Decimal>();
+  for (const r of pnl) {
+    const unreceived = Decimal.max(dec(r.purchaseQuantityKg).minus(r.receivedQuantityKg), 0);
+    const onTheWay = unreceived.times(r.landedCostPerKgLocal);
+    costingTransitByOrder.set(r.contractId, (costingTransitByOrder.get(r.contractId) ?? dec(0)).plus(onTheWay));
+  }
+  const costingTransit = sum([...costingTransitByOrder.values()]);
+  const totalGap = toMoney(glInventory.plus(glCogs).plus(glTransit).minus(costingStock.plus(costingCogs).plus(costingTransit)));
   const difference = toMoney(costingStock.minus(glInventory));
 
   // Each invoice's cost, shared over the orders its lines came from.
@@ -107,8 +134,49 @@ export async function computeInventorySplit(companyId: string): Promise<Inventor
   const corrections = [...new Set([...glByOrder.keys(), ...costingByOrder.keys()])]
     .map((cid) => ({ contractId: cid, reference: reference.get(cid) ?? cid, amount: toMoney((glByOrder.get(cid) ?? dec(0)).minus(costingByOrder.get(cid) ?? dec(0))) }))
     .filter((c) => !c.amount.abs().lessThan('0.01'));
-  const unattributed = toMoney(difference.minus(sum(corrections.map((c) => c.amount))));
-  return { glInventory, glCogs, costingStock, costingCogs, totalGap, difference, corrections, unattributed: unattributed.abs().lessThan('0.01') ? dec(0) : unattributed };
+
+  // In transit by order, from the lines tagged to it.
+  const transitRows = await prisma.$queryRaw<Array<{ contractId: string | null; net: string }>>`
+    SELECT COALESCE(s."purchaseContractId", jl."purchaseContractId", b."purchaseContractId") AS "contractId",
+           SUM(jl."debitLocal" - jl."creditLocal")::text AS net
+      FROM journal_lines jl JOIN journal_entries je ON je."id" = jl."journalEntryId" JOIN accounts a ON a."id" = jl."accountId"
+      LEFT JOIN shipments s ON s."id" = jl."shipmentId"
+      LEFT JOIN batches b ON b."id" = jl."batchId"
+     WHERE je."companyId" = ${companyId} AND je."status" = 'POSTED' AND a."systemKey" = 'INVENTORY_IN_TRANSIT'
+     GROUP BY 1`;
+  const glTransitByOrder = new Map<string, Decimal>();
+  let transitUnplaced = dec(0);
+  for (const r of transitRows) {
+    if (r.contractId) glTransitByOrder.set(r.contractId, dec(r.net));
+    else transitUnplaced = transitUnplaced.plus(r.net);
+  }
+  const transitCorrections = [...new Set([...glTransitByOrder.keys(), ...costingTransitByOrder.keys()])]
+    .map((cid) => ({
+      contractId: cid,
+      reference: reference.get(cid) ?? cid,
+      amount: toMoney((glTransitByOrder.get(cid) ?? dec(0)).minus(costingTransitByOrder.get(cid) ?? dec(0))),
+    }))
+    .filter((c) => !c.amount.abs().lessThan('0.01'));
+
+  // Moving transit to the shelf changes the shelf too: what is left for the
+  // stock / cost-of-sales pairs is the rest.
+  const unattributed = toMoney(
+    difference.minus(sum(corrections.map((c) => c.amount))).minus(sum(transitCorrections.map((c) => c.amount))),
+  );
+  return {
+    glInventory,
+    glCogs,
+    glTransit,
+    costingStock,
+    costingCogs,
+    costingTransit: toMoney(costingTransit),
+    totalGap,
+    difference,
+    corrections,
+    transitCorrections,
+    unattributed: unattributed.abs().lessThan('0.01') ? dec(0) : unattributed,
+    transitUnplaced: toMoney(transitUnplaced),
+  };
 }
 
 export type RestateResult = { posted: false; reason: string; split?: InventorySplit } | { posted: true; entryId: string; split: InventorySplit };
@@ -117,13 +185,16 @@ export type RestateResult = { posted: false; reason: string; split?: InventorySp
 export async function restateInventorySplit(params: { companyId: string; userId: string; trigger: string }): Promise<RestateResult> {
   const company = await prisma.company.findUniqueOrThrow({ where: { id: params.companyId }, select: { id: true, localCurrency: true } });
   const split = await computeInventorySplit(params.companyId);
-  if (split.difference.abs().lessThan('0.01')) return { posted: false, reason: 'in step', split };
+  if (split.difference.abs().lessThan('0.01') && split.transitCorrections.length === 0) return { posted: false, reason: 'in step', split };
+  if (!split.transitUnplaced.abs().lessThan('0.01')) {
+    return { posted: false, reason: `in-transit lines with no order on them (${split.transitUnplaced.toFixed(2)}); left for review`, split };
+  }
   if (split.totalGap.abs().greaterThan(TOLERANCE)) {
     return { posted: false, reason: `the ledger and the costing differ on the total by ${split.totalGap.toFixed(2)}; not a split — left for review`, split };
   }
 
   const contracts = await prisma.purchaseContract.findMany({
-    where: { companyId: params.companyId, id: { in: split.corrections.map((c) => c.contractId) } },
+    where: { companyId: params.companyId, id: { in: [...split.corrections, ...split.transitCorrections].map((c) => c.contractId) } },
     select: { id: true, rateLocalPerUsd: true, actualRateLocalPerUsd: true, shipments: { orderBy: { createdAt: 'asc' }, take: 1, select: { id: true } } },
   });
   const byId = new Map(contracts.map((c) => [c.id, c]));
@@ -139,7 +210,21 @@ export async function restateInventorySplit(params: { companyId: string; userId:
       { ...base, accountKey: ACCOUNT_KEYS.COST_OF_GOODS_SOLD, direction: up ? 'CREDIT' : 'DEBIT' } as Line,
     ];
   };
+  // In transit to the shelf (or back): the ledger's transit above the
+  // costing's goes to Inventory, below it comes back from Inventory.
+  const transitPair = (amount: Decimal, label: string, contractId: string): Line[] => {
+    const c = byId.get(contractId);
+    const rate = c ? dec(c.actualRateLocalPerUsd ?? c.rateLocalPerUsd) : dec(1);
+    const tag = c ? { purchaseContractId: c.id, shipmentId: c.shipments[0]?.id } : {};
+    const toShelf = amount.greaterThan(0);
+    const base = { currency: company.localCurrency, amount: amount.abs(), rateToUsd: rate, description: label, localOnly: true, ...tag };
+    return [
+      { ...base, accountKey: ACCOUNT_KEYS.INVENTORY, direction: toShelf ? 'DEBIT' : 'CREDIT' } as Line,
+      { ...base, accountKey: ACCOUNT_KEYS.INVENTORY_IN_TRANSIT, direction: toShelf ? 'CREDIT' : 'DEBIT' } as Line,
+    ];
+  };
   const lines: Line[] = [
+    ...split.transitCorrections.flatMap((c) => transitPair(c.amount, `In transit restated to the costing — ${c.reference}`, c.contractId)),
     ...split.corrections.flatMap((c) => pair(c.amount, `Stock / cost of sales restated to the costing — ${c.reference}`, c.contractId)),
     ...(split.unattributed.isZero() ? [] : pair(split.unattributed, 'Stock / cost of sales restated to the costing — no order on the original lines')),
   ];
@@ -170,11 +255,12 @@ export async function restateInventorySplit(params: { companyId: string; userId:
       action: 'INVENTORY_SPLIT_RESTATED',
       entityType: 'Company',
       entityId: params.companyId,
-      before: { ledgerInventory: split.glInventory.toFixed(2), ledgerCogs: split.glCogs.toFixed(2) },
+      before: { ledgerInventory: split.glInventory.toFixed(2), ledgerCogs: split.glCogs.toFixed(2), ledgerTransit: split.glTransit.toFixed(2) },
       after: {
         costingStock: split.costingStock.toFixed(2),
         restated: split.difference.toFixed(2),
         byOrder: split.corrections.map((c) => ({ order: c.reference, amount: c.amount.toFixed(2) })),
+        transitByOrder: split.transitCorrections.map((c) => ({ order: c.reference, amount: c.amount.toFixed(2) })),
         unattributed: split.unattributed.toFixed(2),
         trigger: params.trigger,
       },

@@ -107,7 +107,18 @@ export type ItemMeasures = {
   /** Sold per the invoice lines, less coffee returned on credit notes. */
   soldKg: Decimal;
   revenue: Pair;
+  /** Landed cost of the KG sold: the coffee and its share of the shipment expenses. */
   cogs: Pair;
+  /**
+   * Of that, the coffee itself — what the Profit and Loss calls Cost of Goods
+   * Sold — and the shipment expenses on the coffee sold, which the Profit and
+   * Loss shows under Expenses. The two always add up to `cogs`.
+   */
+  coffeeCogs: Pair;
+  shipmentExpensesSold: Pair;
+  /** Sales less the coffee's cost: the Profit and Loss's Gross Profit. */
+  coffeeGrossProfit: Pair;
+  /** Sales less the landed cost: after the shipment expenses on the coffee sold. */
   grossProfit: Pair;
   /** What the invoices ask the customer for — the line value with its VAT. */
   invoiced: Pair;
@@ -235,6 +246,7 @@ type Acc = {
   soldKg: Decimal;
   revenue: Pair;
   cogs: Pair;
+  soldExpense: Pair;
   invoiced: Pair;
   collected: Record<CollectionMethod, Pair>;
   credited: Pair;
@@ -270,6 +282,7 @@ function emptyAcc(): Acc {
     soldKg: new Decimal(0),
     revenue: zeroPair(),
     cogs: zeroPair(),
+    soldExpense: zeroPair(),
     invoiced: zeroPair(),
     collected: zeroMethods(),
     credited: zeroPair(),
@@ -295,6 +308,7 @@ function addInto(target: Acc, cell: Acc) {
   target.soldKg = target.soldKg.plus(cell.soldKg);
   target.revenue = addPair(target.revenue, cell.revenue);
   target.cogs = addPair(target.cogs, cell.cogs);
+  target.soldExpense = addPair(target.soldExpense, cell.soldExpense);
   target.invoiced = addPair(target.invoiced, cell.invoiced);
   for (const m of COLLECTION_METHODS) target.collected[m] = addPair(target.collected[m], cell.collected[m]);
   target.credited = addPair(target.credited, cell.credited);
@@ -320,6 +334,9 @@ const perKg = (value: Pair, kg: Decimal): Pair | null =>
 function measure(acc: Acc): ItemMeasures {
   const revenue = moneyPair(acc.revenue);
   const cogs = moneyPair(acc.cogs);
+  const shipmentExpensesSold = moneyPair(acc.soldExpense);
+  // The coffee takes the rounding, so the two parts make the landed cost to the cent.
+  const coffeeCogs = moneyPair(subPair(cogs, shipmentExpensesSold));
   const grossProfit = moneyPair(subPair(revenue, cogs));
   const collected = Object.fromEntries(COLLECTION_METHODS.map((m) => [m, moneyPair(acc.collected[m])])) as Record<CollectionMethod, Pair>;
   const collectedTotal = moneyPair(COLLECTION_METHODS.reduce((sum, m) => addPair(sum, collected[m]), zeroPair()));
@@ -339,6 +356,9 @@ function measure(acc: Acc): ItemMeasures {
     soldKg,
     revenue,
     cogs,
+    coffeeCogs,
+    shipmentExpensesSold,
+    coffeeGrossProfit: moneyPair(subPair(revenue, coffeeCogs)),
     grossProfit,
     invoiced: moneyPair(acc.invoiced),
     collected,
@@ -787,6 +807,11 @@ export async function getItemProfitability(filters: ItemProfitFilters): Promise<
     acc.soldKg = acc.soldKg.plus(quantityKg);
     acc.revenue = addPair(acc.revenue, amount);
     acc.cogs = addPair(acc.cogs, cogs);
+    {
+      const perKgExpense = expenseOf(row.batchId);
+      const expenseLocal = toMoney(quantityKg.times(perKgExpense.local));
+      acc.soldExpense = addPair(acc.soldExpense, { local: expenseLocal, usd: atOrderRate(row.batchId, expenseLocal, quantityKg.times(perKgExpense.usd)) });
+    }
     acc.invoiced = addPair(acc.invoiced, gross);
     for (const m of COLLECTION_METHODS) acc.collected[m] = addPair(acc.collected[m], collected[m]);
     acc.credited = addPair(acc.credited, credited);
@@ -845,6 +870,11 @@ export async function getItemProfitability(filters: ItemProfitFilters): Promise<
       acc.soldKg = acc.soldKg.minus(quantityKg);
       acc.revenue = subPair(acc.revenue, value);
       acc.cogs = subPair(acc.cogs, { local: cogsLocal, usd: atOrderRate(credit.batchId, cogsLocal, dec(credit.costTotalUsd)) });
+      {
+        const perKgExpense = expenseOf(credit.batchId);
+        const expenseLocal = quantityKg.times(perKgExpense.local);
+        acc.soldExpense = subPair(acc.soldExpense, { local: expenseLocal, usd: atOrderRate(credit.batchId, expenseLocal, quantityKg.times(perKgExpense.usd)) });
+      }
       continue;
     }
     const value: Pair = { local: valueLocal, usd: storedUsd };

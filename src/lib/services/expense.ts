@@ -76,6 +76,14 @@ function computeExpenseAmounts(input: ExpenseInput & { localCurrency: string }) 
     throw new BusinessRuleError('The USD exchange rate must be exactly 1.');
   }
   if (rateToUsd.lessThanOrEqualTo(0)) throw new BusinessRuleError(`An exchange rate is required for ${currency}.`);
+  /*
+   * One is not a rate for any currency but the dollar. The entry form falls
+   * back to 1 when no rate is on file — so that it looks wrong — and Pakistan's
+   * shipment costs were saved that way, every rupee counted as a dollar.
+   */
+  if (currency !== 'USD' && rateToUsd.equals(1)) {
+    throw new BusinessRuleError(`Enter the ${currency} rate: how many ${currency} make 1 USD. 1 is not the rate for ${currency}.`);
+  }
 
   const amountUsd = convertToUsd(amount, rateToUsd, currency);
   // A voucher already in the company's own currency uses its own rate locally.

@@ -1,6 +1,7 @@
 import { getOverheadByShipment } from '@/lib/services/overhead-allocation';
 import { prisma } from '@/lib/db';
 import { getProfitAndLoss } from '@/lib/services/reports';
+import { getCostOfSalesBreakdown } from '@/lib/services/cost-of-sales-breakdown';
 import { LIVE_ENTRY_SQL } from '@/lib/services/journal-visibility';
 import { Decimal, dec, toMoney, toQuantity, toUnitCost, percentage } from '@/lib/money';
 
@@ -537,6 +538,12 @@ export async function getCompanyProfitSummary(params: { companyId: string; from?
   });
   const netProfit = toMoney(pnl.totals.netProfitUsd);
   const netProfitLocal = toMoney(pnl.totals.netProfitLocal);
+  // Gross Profit as the P&L states it: sales less the coffee's cost, the
+  // shipment expenses on the coffee sold being under Expenses.
+  const breakdown = await getCostOfSalesBreakdown({ companyId: params.companyId, from: params.from, to: params.to });
+  const shipmentExpensesSold = breakdown.byOrder.reduce((t, o) => ({ local: t.local.plus(o.expenses.local), usd: t.usd.plus(o.expenses.usd) }), { local: new Decimal(0), usd: new Decimal(0) });
+  const statementGrossLocal = toMoney(dec(pnl.totals.grossProfitLocal).plus(shipmentExpensesSold.local));
+  const statementGrossUsd = toMoney(dec(pnl.totals.grossProfitUsd).plus(shipmentExpensesSold.usd));
   /** Everything between gross and net profit: operating expenses and other items. */
   const expenses = toMoney(grossProfit.minus(netProfit));
 
@@ -552,6 +559,12 @@ export async function getCompanyProfitSummary(params: { companyId: string; from?
     profitPerKgUsd: soldKg.greaterThan(0) ? toUnitCost(netProfit.dividedBy(soldKg)) : new Decimal(0),
     grossMarginPct: percentage(grossProfit, revenue),
     netMarginPct: percentage(netProfit, revenue),
+    /** Net profit over sales in the company's own currency — what the dashboard's MAD figure is a margin of. */
+    netMarginLocalPct: percentage(netProfitLocal, revenueLocal),
+    /** The P&L's Gross Profit: sales less Cost of Goods Sold (the coffee). */
+    statementGrossProfitLocal: statementGrossLocal,
+    statementGrossProfitUsd: statementGrossUsd,
+    statementGrossMarginLocalPct: percentage(statementGrossLocal, revenueLocal),
   };
 }
 

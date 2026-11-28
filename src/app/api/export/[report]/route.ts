@@ -53,6 +53,7 @@ import { getAgentCommissionRegister } from '@/lib/services/agent-commission';
 import { getShipmentCostSheet } from '@/lib/services/landed-cost';
 import { getTaxReturn } from '@/lib/services/tax-return';
 import { reconcile } from '@/lib/services/reconciliation';
+import { getShipmentProfitList } from '@/lib/services/pnl-by-shipment';
 import { getCustomerLedger, getVendorLedger, ledgerKindToSourceType, resolvePartyLedgerQuery } from '@/lib/services/ledger';
 import {
   getShipmentProfitability,
@@ -1103,6 +1104,41 @@ const REPORTS: Record<string, Report> = {
     },
   },
 
+  'profit-by-shipment': {
+    title: 'Profit by Shipment',
+    permission: PERMISSIONS.ACCOUNTING_VIEW,
+    build: async (user, query) => {
+      const from = dateParam(query, 'from') ?? startOfYear();
+      const to = dateParam(query, 'to') ?? new Date();
+      const local = user.activeCompany.localCurrency;
+      const list = await getShipmentProfitList({ companyId: user.activeCompany.id, from, to });
+      return buildWorkbook({
+        companyName: user.activeCompany.name,
+        timeZone: user.activeCompany.timezone,
+        title: 'Profit by Shipment',
+        subtitle: `${period(from, to)} · Net Profit ${local} ${list.netProfit.local.toFixed(2)} (the Profit and Loss: ${list.statementNetProfit.local.toFixed(2)})`,
+        rows: [
+          ...list.rows.map((r) => ({ label: r.reference, kg: Number(r.soldKg), sales: Number(r.sales.local), cogs: Number(r.cogs.local), gross: Number(r.grossProfit.local), expenses: Number(r.shipmentExpenses.local), profit: Number(r.profit.local) })),
+          { label: 'All shipments', kg: Number(list.totals.soldKg), sales: Number(list.totals.sales.local), cogs: Number(list.totals.cogs.local), gross: Number(list.totals.grossProfit.local), expenses: Number(list.totals.shipmentExpenses.local), profit: Number(list.totals.profit.local) },
+          ...(list.otherSales.local.isZero() ? [] : [{ label: 'Add: sales not tied to a shipment', kg: 0, sales: 0, cogs: 0, gross: 0, expenses: 0, profit: Number(list.otherSales.local) }]),
+          ...(list.booksDifference.local.isZero() ? [] : [{ label: 'Less: difference between the books and the shipment costing', kg: 0, sales: 0, cogs: 0, gross: 0, expenses: 0, profit: -Number(list.booksDifference.local) }]),
+          { label: 'Less: General Expenses (no shipment)', kg: 0, sales: 0, cogs: 0, gross: 0, expenses: 0, profit: -Number(list.generalExpenses.local) },
+          ...(list.otherIncome.local.isZero() ? [] : [{ label: 'Add: Other income / expenses', kg: 0, sales: 0, cogs: 0, gross: 0, expenses: 0, profit: Number(list.otherIncome.local) }]),
+          { label: 'Net Profit', kg: 0, sales: 0, cogs: 0, gross: 0, expenses: 0, profit: Number(list.netProfit.local) },
+        ],
+        columns: [
+          { header: 'Shipment', value: (r) => r.label, width: 40 },
+          { header: 'KG sold', value: (r) => r.kg, type: 'quantity' },
+          { header: `Sales ${local}`, value: (r) => r.sales, type: 'money' },
+          { header: `COGS ${local}`, value: (r) => r.cogs, type: 'money' },
+          { header: `Gross profit ${local}`, value: (r) => r.gross, type: 'money' },
+          { header: `Shipment expenses ${local}`, value: (r) => r.expenses, type: 'money' },
+          { header: `Profit ${local}`, value: (r) => r.profit, type: 'money' },
+        ],
+      });
+    },
+  },
+
   'profit-loss': {
     title: 'Profit and Loss',
     permission: PERMISSIONS.ACCOUNTING_VIEW,
@@ -1113,77 +1149,76 @@ const REPORTS: Record<string, Report> = {
       const pnl = await getProfitAndLoss({ companyId: user.activeCompany.id, from, to });
       const t = pnl.totals;
 
-      // As on screen: the Cost of Goods Sold line opened into the coffee and
-      // each shipment expense on the coffee sold, adding up to the ledger.
+      // As on screen, the client's P&L: Sales, Cost of Goods Sold (the coffee),
+      // Gross Profit, Expenses — Shipment Expenses by shipment and General
+      // Expenses by account — and Net Profit. The shipment expenses on the
+      // coffee sold come out of the ledger's cost of sales and are shown once,
+      // under Expenses; net profit is the ledger's.
       const [breakdown, cogsAccount] = await Promise.all([
         getCostOfSalesBreakdown({ companyId: user.activeCompany.id, from, to }),
         prisma.account.findFirst({ where: { companyId: user.activeCompany.id, systemKey: 'COST_OF_GOODS_SOLD' }, select: { id: true } }),
       ]);
-      // As on screen, the shipment expenses on the coffee sold are listed with
-      // the operating expenses; the books keep them in the coffee's cost.
       const ledgerCogs = pnl.costOfSales.find((l) => l.accountId === cogsAccount?.id);
-      const moved = ledgerCogs ? breakdown.expensesTotal : { local: dec(0), usd: dec(0) };
+      const orders = ledgerCogs ? breakdown.byOrder.filter((o) => !o.expenses.local.isZero() || !o.expenses.usd.isZero()) : [];
+      const moved = orders.reduce((m, o) => ({ local: m.local.plus(o.expenses.local), usd: m.usd.plus(o.expenses.usd) }), { local: dec(0), usd: dec(0) });
       const cogsLocal = t.costOfSalesLocal.minus(moved.local);
       const cogsUsd = t.costOfSalesUsd.minus(moved.usd);
-      const opexLocal = t.operatingExpensesLocal.plus(moved.local);
-      const opexUsd = t.operatingExpensesUsd.plus(moved.usd);
       const grossLocal = t.grossProfitLocal.plus(moved.local);
       const grossUsd = t.grossProfitUsd.plus(moved.usd);
-      const cogsRows = pnlSection('Less: Cost of Goods Sold', pnl.costOfSales, { usd: cogsUsd, local: cogsLocal }, 'Total Cost of Goods Sold');
-      const expenseRows = pnlSection('Less: Operating Expenses', pnl.operatingExpenses, { usd: opexUsd, local: opexLocal }, 'Total Operating Expenses');
+      const expensesLocal = t.operatingExpensesLocal.plus(moved.local);
+      const expensesUsd = t.operatingExpensesUsd.plus(moved.usd);
+      const cogsRows = pnlSection('Cost of Goods Sold (COGS)', pnl.costOfSales, { usd: cogsUsd, local: cogsLocal }, 'Total Cost of Goods Sold');
       if (ledgerCogs) {
         const timingLocal = dec(ledgerCogs.amountLocal).minus(breakdown.totalLocal);
         const timingUsd = dec(ledgerCogs.amountUsd).minus(breakdown.totalUsd);
         const parts: StatementRow[] = [
-          { kind: 'line', label: 'Coffee purchase cost (coffee sold)', values: [Number(breakdown.purchase.local), Number(breakdown.purchase.usd)] },
+          { kind: 'line', label: 'Coffee purchase cost of the coffee sold', values: [Number(breakdown.totalLocal.minus(moved.local)), Number(breakdown.totalUsd.minus(moved.usd))] },
           ...(timingLocal.abs().greaterThanOrEqualTo('0.01')
-            ? [{ kind: 'line', label: 'Stock / cost of sales correction dated in this period', values: [Number(timingLocal), Number(timingUsd)] } as StatementRow]
+            ? [{ kind: 'line', label: 'Difference between the books and the shipment costing', values: [Number(timingLocal), Number(timingUsd)] } as StatementRow]
             : []),
         ];
         const at = cogsRows.findIndex((r) => r.kind === 'line' && r.label === ledgerCogs.name);
         if (at >= 0) cogsRows.splice(at, 1, ...parts);
-        // After the section heading, before the other expense accounts.
-        expenseRows.splice(
-          1,
-          0,
-          ...breakdown.expenses.map((e): StatementRow => ({ kind: 'line', label: `Shipment expense — ${e.label}`, values: [Number(e.local), Number(e.usd)] })),
-        );
       }
+      const shipmentRows: StatementRow[] = orders.length
+        ? [
+            { kind: 'note', label: 'Shipment Expenses' },
+            ...orders.map((o): StatementRow => ({ kind: 'line', label: o.reference, values: [Number(o.expenses.local), Number(o.expenses.usd)] })),
+            { kind: 'total', label: 'Total Shipment Expenses', values: [Number(moved.local), Number(moved.usd)] },
+          ]
+        : [];
+      const generalRows = pnlSection('General Expenses', pnl.operatingExpenses, { usd: t.operatingExpensesUsd, local: t.operatingExpensesLocal }, 'Total General Expenses');
 
       const pair = (local: unknown, usd: unknown) => [Number(local), Number(usd)];
       const rows: StatementRow[] = [
-        // The requirements' statement first, one line per heading, as on screen.
         { kind: 'section', label: 'Profit & Loss (P&L)' },
-        { kind: 'line', label: 'Sales / Revenue', values: pair(t.revenueLocal, t.revenueUsd) },
-        { kind: 'line', label: 'Less: Cost of Goods Sold', values: pair(cogsLocal, cogsUsd) },
+        { kind: 'line', label: 'Sales', values: pair(t.revenueLocal, t.revenueUsd) },
+        { kind: 'line', label: 'Cost of Goods Sold (COGS)', values: pair(cogsLocal, cogsUsd) },
         { kind: 'total', label: 'Gross Profit', values: pair(grossLocal, grossUsd) },
-        { kind: 'line', label: 'Less: Operating Expenses', values: pair(opexLocal, opexUsd) },
-        { kind: 'line', label: 'Other Income / Expenses', values: pair(t.otherLocal, t.otherUsd) },
+        { kind: 'line', label: 'Expenses (Shipment + General)', values: pair(expensesLocal, expensesUsd) },
+        ...(pnl.otherItems.some((l) => !dec(l.amountLocal).isZero()) ? [{ kind: 'line', label: 'Other Income / Expenses (exchange differences)', values: pair(t.otherLocal, t.otherUsd) } as StatementRow] : []),
         { kind: 'total', label: 'Net Profit / Loss', values: pair(t.netProfitLocal, t.netProfitUsd) },
         { kind: 'spacer' },
         { kind: 'section', label: 'What each heading is made of' },
         { kind: 'spacer' },
-        // The headings the statement on screen uses, so the file and the
-        // screen read as one report rather than two namings of it.
-        ...pnlSection('Sales / Revenue', pnl.revenue, { usd: t.revenueUsd, local: t.revenueLocal }, 'Total Sales / Revenue'),
+        ...pnlSection('Sales', pnl.revenue, { usd: t.revenueUsd, local: t.revenueLocal }, 'Total Sales'),
         ...cogsRows,
-        {
-          kind: 'total',
-          label: 'Gross Profit',
-          values: [Number(grossLocal), Number(grossUsd)],
-        },
-        { kind: 'note', label: `Gross margin ${t.revenueLocal.isZero() ? '0.0' : grossLocal.dividedBy(t.revenueLocal).times(100).toFixed(1)}% of revenue` },
+        { kind: 'total', label: 'Gross Profit', values: [Number(grossLocal), Number(grossUsd)] },
+        { kind: 'note', label: `Gross margin ${t.revenueLocal.isZero() ? '0.0' : grossLocal.dividedBy(t.revenueLocal).times(100).toFixed(1)}% of sales` },
         { kind: 'spacer' },
-        ...expenseRows,
+        { kind: 'section', label: 'Expenses' },
+        ...shipmentRows,
+        ...generalRows,
+        { kind: 'total', label: 'Total Expenses', values: [Number(expensesLocal), Number(expensesUsd)] },
       ];
 
       if (pnl.otherItems.some((l) => !dec(l.amountLocal).isZero())) {
-        rows.push(...pnlSection('Other Income / Expenses', pnl.otherItems, { usd: t.otherUsd, local: t.otherLocal }, 'Total Other Income / Expenses'));
+        rows.push(...pnlSection('Other Income / Expenses (exchange differences)', pnl.otherItems, { usd: t.otherUsd, local: t.otherLocal }, 'Total Other Income / Expenses'));
       }
 
       rows.push(
         { kind: 'grand', label: 'Net Profit / Loss', values: [Number(t.netProfitLocal), Number(t.netProfitUsd)] },
-        { kind: 'note', label: `Net margin ${Number(pnl.netMarginPct).toFixed(1)}% of revenue` },
+        { kind: 'note', label: `Net margin ${t.revenueLocal.isZero() ? '0.0' : t.netProfitLocal.dividedBy(t.revenueLocal).times(100).toFixed(1)}% of sales. USD: the dollar books, each transaction at its own rate.` },
       );
 
       return buildStatementWorkbook({

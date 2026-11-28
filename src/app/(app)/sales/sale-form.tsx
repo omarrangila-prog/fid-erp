@@ -864,13 +864,18 @@ export function SaleForm({
         <CardContent className="grid gap-4 sm:grid-cols-2">
           <Field
             label="Payment type"
-            hint={isPosted ? 'Cash or credit cannot be changed on a posted invoice.' : undefined}
+            hint={isPosted ? 'Entered the wrong way? Change it here — the cash and the customer balance are corrected together.' : undefined}
           >
             <Select
               value={header.paymentType}
-              disabled={isPosted}
+              data-testid="invoice-payment-type"
               onChange={(e) =>
-                setHeader({ ...header, paymentType: e.target.value as 'CASH' | 'CREDIT', cashBankAccountId: '' })
+                setHeader({
+                  ...header,
+                  paymentType: e.target.value as 'CASH' | 'CREDIT',
+                  // Back to the invoice's own drawer when it returns to cash.
+                  cashBankAccountId: e.target.value === defaults?.paymentType ? (defaults?.cashBankAccountId ?? '') : '',
+                })
               }
             >
               <option value="CREDIT">Credit — pay later</option>
@@ -882,16 +887,11 @@ export function SaleForm({
             <Field
               label="Paid into"
               required
-              hint={
-                isPosted
-                  ? 'The cash account on a posted invoice cannot be changed.'
-                  : `Only ${header.currency} accounts are shown.`
-              }
+              hint={`Only ${header.currency} accounts are shown.`}
               error={fieldIssues.cashBankAccountId}
             >
               <Select
                 value={header.cashBankAccountId}
-                disabled={isPosted}
                 onChange={(e) => setHeader({ ...header, cashBankAccountId: e.target.value })}
               >
                 <option value="">Choose an account…</option>
@@ -904,6 +904,18 @@ export function SaleForm({
                   ))}
               </Select>
             </Field>
+          ) : null}
+          {isPosted && defaults?.paymentType && header.paymentType !== defaults.paymentType ? (
+            <div className="sm:col-span-2" data-testid="payment-type-correction">
+              <Callout
+                tone="warning"
+                title={header.paymentType === 'CREDIT' ? 'Correcting a cash sale to a credit sale' : 'Correcting a credit sale to a cash sale'}
+              >
+                {header.paymentType === 'CREDIT'
+                  ? 'Saving reverses the cash receipt this invoice wrote — the money comes out of the account it was put into — and the customer owes the invoice again. Use this only if the money was not received when the invoice was posted; the reversal stays on the audit trail.'
+                  : 'Saving records the invoice as paid into the account you choose, and the customer no longer owes it. Not possible once a payment has been recorded against the invoice.'}
+              </Callout>
+            </div>
           ) : null}
         </CardContent>
       </Card>

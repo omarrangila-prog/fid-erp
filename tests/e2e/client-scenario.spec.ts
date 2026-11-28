@@ -607,7 +607,7 @@ test('the statements lead with the figures they exist to give', async ({ page })
     // The statement is laid out the way an accountant expects: Income, Cost
     // of goods sold, Gross profit, Expenses, Net profit — collapsible, with
     // a total row under each section.
-    ['/reports/profit-loss', ['Sales / Revenue', 'Less: Cost of Goods Sold', 'Gross Profit', 'Less: Operating Expenses', 'Net Profit / Loss', 'Where the shipment expenses are']],
+    ['/reports/profit-loss', ['Sales', 'Cost of Goods Sold (COGS)', 'Gross Profit', 'Expenses', 'Net Profit / Loss', 'The same figures on Stock on Hand']],
     ['/reports/balance-sheet', ['Cash and bank balances', 'Accounts Payable - suppliers we owe', 'Total Assets', 'Total Liabilities', 'Total Equity', 'Total Liabilities plus Total Equity']],
   ] as const) {
     await page.goto(path, { waitUntil: 'domcontentloaded' });

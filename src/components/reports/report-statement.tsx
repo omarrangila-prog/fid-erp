@@ -230,6 +230,13 @@ export type StatementSectionData = {
   total: { label: string; cells: StatementCell[] };
   /** Opened by default unless the reader closed it last time. */
   defaultOpen?: boolean;
+  /**
+   * A heading above this section that several sections share — "EXPENSES"
+   * over Shipment Expenses and General Expenses — with their total beside it.
+   */
+  groupHeader?: { label: string; cells: StatementCell[]; testId?: string };
+  /** Indents the section under its group heading. */
+  nested?: boolean;
 };
 
 const OPEN_KEY = (report: string) => `fid.reports.${report}.open`;
@@ -259,7 +266,7 @@ export function Statement({
   columns: string[];
   sections: StatementSectionData[];
   /** Rows that sit between or after sections — GROSS PROFIT, NET PROFIT. */
-  grandTotals?: Array<{ after: string; label: string; cells: StatementCell[]; emphasis?: 'strong' | 'final' }>;
+  grandTotals?: Array<{ after: string; label: string; cells: StatementCell[]; emphasis?: 'strong' | 'final'; href?: string; hint?: string; testId?: string }>;
 }) {
   const [open, setOpen] = React.useState<Record<string, boolean>>({});
   const hydrated = React.useSyncExternalStore(
@@ -346,9 +353,17 @@ export function Statement({
             const empty = section.lines.length === 0;
             return (
               <React.Fragment key={section.key}>
+                {section.groupHeader ? (
+                  <tr className="grid-total border-t border-line-strong" data-testid={section.groupHeader.testId}>
+                    <td className="px-3 py-2.5 text-sm font-bold uppercase tracking-wide">{section.groupHeader.label}</td>
+                    {section.groupHeader.cells.map((c, i) => (
+                      <React.Fragment key={i}>{cell(c, 'font-bold')}</React.Fragment>
+                    ))}
+                  </tr>
+                ) : null}
                 {empty ? null : /* Closed, a section is one line: its heading and its total. */ !shown ? (
                   <tr className="grid-total border-t border-line">
-                    <td className="px-1 py-2">{toggleButton}</td>
+                    <td className={cn('px-1 py-2', section.nested && 'pl-5')}>{toggleButton}</td>
                     {section.total.cells.map((c, i) => (
                       <React.Fragment key={i}>{cell(c, 'font-semibold')}</React.Fragment>
                     ))}
@@ -356,7 +371,7 @@ export function Statement({
                 ) : (
                 <>
                 <tr className="border-t border-line">
-                  <td colSpan={columns.length + 1} className="px-1 py-2">
+                  <td colSpan={columns.length + 1} className={cn('px-1 py-2', section.nested && 'pl-5')}>
                     {toggleButton}
                   </td>
                 </tr>
@@ -370,7 +385,7 @@ export function Statement({
                       )
                     : section.lines.map((line) => (
                         <tr key={line.key} className="hover:bg-surface-sunken/40">
-                          <td className={cn('px-3 py-1.5 text-sm', line.indent !== false && 'pl-8')}>
+                          <td className={cn('px-3 py-1.5 text-sm', line.indent !== false && (section.nested ? 'pl-12' : 'pl-8'))}>
                             {line.href ? (
                               <Link href={line.href} className="text-ink hover:text-gold-700 hover:underline">
                                 {line.label}
@@ -385,7 +400,7 @@ export function Statement({
                         </tr>
                       ))}
                 <tr className="grid-total">
-                  <td className="px-3 py-2 text-sm font-semibold uppercase tracking-wide">{section.total.label}</td>
+                  <td className={cn('px-3 py-2 text-sm font-semibold uppercase tracking-wide', section.nested && 'pl-8')}>{section.total.label}</td>
                   {section.total.cells.map((c, i) => (
                     <React.Fragment key={i}>{cell(c, 'font-semibold')}</React.Fragment>
                   ))}
@@ -398,8 +413,18 @@ export function Statement({
                     <tr
                       key={g.label}
                       className={cn('grid-total', g.emphasis === 'final' && 'grid-final')}
+                      data-testid={g.testId}
                     >
-                      <td className="px-3 py-2.5 text-sm font-bold uppercase tracking-wide">{g.label}</td>
+                      <td className="px-3 py-2.5 text-sm font-bold uppercase tracking-wide">
+                        {g.href ? (
+                          <Link href={g.href} className="hover:text-gold-700 hover:underline">
+                            {g.label}
+                          </Link>
+                        ) : (
+                          g.label
+                        )}
+                        {g.hint ? <span className="block text-[11px] font-normal normal-case tracking-normal text-ink-subtle">{g.hint}</span> : null}
+                      </td>
                       {g.cells.map((c, i) => (
                         <React.Fragment key={i}>{cell(c, 'font-bold')}</React.Fragment>
                       ))}

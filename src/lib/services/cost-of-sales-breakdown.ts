@@ -21,8 +21,22 @@ import { getBatchCostingIndex } from '@/lib/services/landed-cost';
  */
 export type CostOfSalesPart = { key: string; label: string; local: Decimal; usd: Decimal };
 
+/** One purchase order's coffee sold in the period: what it sold for and what it cost. */
+export type CostOfSalesByOrder = {
+  contractId: string | null;
+  reference: string;
+  soldKg: Decimal;
+  revenue: { local: Decimal; usd: Decimal };
+  /** The coffee itself: the Profit and Loss's Cost of Goods Sold. */
+  coffee: { local: Decimal; usd: Decimal };
+  /** The order's shipment expenses on the coffee sold. */
+  expenses: { local: Decimal; usd: Decimal };
+};
+
 export type CostOfSalesBreakdown = {
   purchase: CostOfSalesPart;
+  /** The same, order by order — for the expenses by shipment and the profit by shipment. */
+  byOrder: CostOfSalesByOrder[];
   /** One per expense category, largest first. */
   expenses: CostOfSalesPart[];
   expensesTotal: { local: Decimal; usd: Decimal };
@@ -71,15 +85,31 @@ export async function getCostOfSalesBreakdown(params: {
     parts.set(key, part);
   };
 
+  const orders = new Map<string, { contractId: string | null; reference: string; soldKg: Decimal; revenueLocal: Decimal; revenueUsd: Decimal; cogsLocal: Decimal; cogsUsd: Decimal; expenseLocal: Decimal; expenseUsd: Decimal }>();
+  const orderOf = (line: (typeof lines)[number]) => {
+    const key = line.contractId ?? 'none';
+    const o = orders.get(key) ?? { contractId: line.contractId, reference: line.contractReference || 'No purchase order', soldKg: dec(0), revenueLocal: dec(0), revenueUsd: dec(0), cogsLocal: dec(0), cogsUsd: dec(0), expenseLocal: dec(0), expenseUsd: dec(0) };
+    orders.set(key, o);
+    return o;
+  };
+
   for (const line of lines) {
     const c = line.batchId ? costing.get(line.batchId) : undefined;
     const kg = toQuantity(line.quantityKg);
+    const order = orderOf(line);
+    order.soldKg = order.soldKg.plus(kg);
+    order.revenueLocal = order.revenueLocal.plus(line.revenueLocal);
+    order.revenueUsd = order.revenueUsd.plus(line.revenueUsd);
+    order.cogsLocal = order.cogsLocal.plus(line.cogsLocal);
+    order.cogsUsd = order.cogsUsd.plus(line.cogsUsd);
     // No costing to split by: the whole line is the coffee.
     if (!c || c.orderedKg.isZero()) continue;
     // The charges' share of this line, per KG as the costing prices it; the
     // coffee is the rest, so the two always make the line's cost exactly.
     const expenseLocal = kg.times(c.allocatedExpenseLocal).dividedBy(c.orderedKg);
     const expenseUsd = kg.times(c.allocatedExpenseUsd).dividedBy(c.orderedKg);
+    order.expenseLocal = order.expenseLocal.plus(expenseLocal);
+    order.expenseUsd = order.expenseUsd.plus(expenseUsd);
 
     const cats = byBatch.get(c.batchId) ?? [];
     const whole = cats.reduce((t, x) => t.plus(x.usd), dec(0));
@@ -101,7 +131,21 @@ export async function getCostOfSalesBreakdown(params: {
   const totalUsd = toMoney(lines.reduce((t, l) => t.plus(l.cogsUsd), dec(0)));
   const expensesLocal = expenses.reduce((t, p) => t.plus(p.local), dec(0));
   const expensesUsd = expenses.reduce((t, p) => t.plus(p.usd), dec(0));
+  const byOrder: CostOfSalesByOrder[] = [...orders.values()]
+    .map((o) => {
+      const expenses = { local: toMoney(o.expenseLocal), usd: toMoney(o.expenseUsd) };
+      return {
+        contractId: o.contractId,
+        reference: o.reference,
+        soldKg: toQuantity(o.soldKg),
+        revenue: { local: toMoney(o.revenueLocal), usd: toMoney(o.revenueUsd) },
+        coffee: { local: toMoney(toMoney(o.cogsLocal).minus(expenses.local)), usd: toMoney(toMoney(o.cogsUsd).minus(expenses.usd)) },
+        expenses,
+      };
+    })
+    .sort((a, b) => a.reference.localeCompare(b.reference));
   return {
+    byOrder,
     // The coffee takes the rounding, so the parts sum to the total to the cent.
     purchase: { key: 'purchase', label: 'Coffee purchase cost', local: toMoney(totalLocal.minus(expensesLocal)), usd: toMoney(totalUsd.minus(expensesUsd)) },
     expenses,

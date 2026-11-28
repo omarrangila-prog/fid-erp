@@ -3,6 +3,9 @@ import { Decimal, dec, toMoney } from '@/lib/money';
 import { getTrialBalanceReport, getBalanceSheet, getFinancialPosition, getProfitAndLoss, getSalesRegister, getExpenseSplit } from '@/lib/services/reports';
 import { getUnpaidExpenseLedger } from '@/lib/services/unpaid-expenses';
 import { getOrderCostSheets } from '@/lib/services/order-cost';
+import { getItemProfitability } from '@/lib/services/item-profitability';
+import { getShipmentProfitList } from '@/lib/services/pnl-by-shipment';
+import { computeInventorySplit } from '@/lib/services/inventory-split';
 import { getAgentSummaries } from '@/lib/services/agent-account';
 import { getAgentStatement } from '@/lib/services/agent-statement';
 import { LIVE_ENTRY_SQL } from '@/lib/services/journal-visibility';
@@ -522,6 +525,10 @@ async function reportChecks(companyId: string): Promise<ReconciliationCheck[]> {
     getOrderCostSheets(companyId),
     getAgentSummaries(companyId),
   ]);
+  const [stock, byShipment] = await Promise.all([
+    getItemProfitability({ companyId }),
+    getShipmentProfitList({ companyId, ...allTime }),
+  ]);
   const local = company.localCurrency;
   const add = (
     id: string,
@@ -593,6 +600,28 @@ async function reportChecks(companyId: string): Promise<ReconciliationCheck[]> {
   add('shipment-costs-ledger', 'Shipment costs on the vouchers agree with the ledger',
     'The same vouchers against what they wrote into stock, coffee on the way and cost of sales.',
     'Expense vouchers', dec(split.capitalisedLocal), 'Ledger', dec(ledgerCap[0]?.v ?? 0));
+
+  // The P&L against Stock on Hand — the client's own complaint: the same
+  // Cost of Goods Sold and the same Gross Profit on both. A difference
+  // between the books and the costing is a line of its own on the P&L, and
+  // is checked next.
+  add('pnl-cogs-stock', 'Profit & Loss COGS agrees with Stock on Hand',
+    'Cost of Goods Sold (the coffee) on the Profit & Loss against the same figure on Stock on Hand. The shipment expenses on the coffee sold are under Expenses on both.',
+    'Profit & Loss', dec(byShipment.totals.cogs.local), 'Stock on Hand', dec(stock.total.coffeeCogs.local));
+  add('pnl-gross-stock', 'Profit & Loss Gross Profit agrees with Stock on Hand',
+    'Sales less Cost of Goods Sold, on the Profit & Loss and on Stock on Hand.',
+    'Profit & Loss', dec(pnl.totals.revenueLocal).minus(byShipment.totals.cogs.local), 'Stock on Hand', dec(stock.total.coffeeGrossProfit.local));
+  // The books hold the same total cost of coffee as the costing — on the
+  // shelf, on the way and sold. How it divides between the three is put back
+  // where the costing has it after every posting that moves cost; a total
+  // that differs cannot be, and stops that from running.
+  const costSplit = await computeInventorySplit(companyId);
+  add('books-costing-total', 'The books hold the coffee at the costing’s total cost',
+    'Inventory + Inventory in Transit + Cost of Goods Sold in the books against stock + on the way + sold in the shipment costing. While they agree, the split between them is restated automatically.',
+    'Books', costSplit.glInventory.plus(costSplit.glTransit).plus(costSplit.glCogs), 'Shipment costing', costSplit.costingStock.plus(costSplit.costingTransit).plus(costSplit.costingCogs));
+  add('shipment-profit-net', 'Profit by Shipment adds up to Net Profit',
+    'The profit of each shipment, less the general expenses that belong to no shipment, against the Profit & Loss Net Profit.',
+    'Profit by Shipment', dec(byShipment.netProfit.local), 'Profit & Loss', dec(pnl.totals.netProfitLocal));
 
   // Unpaid expenses: the schedule against its control account.
   // Agent commission is left to the agent checks: a journal entry can

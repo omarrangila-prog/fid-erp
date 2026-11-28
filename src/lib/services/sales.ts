@@ -421,15 +421,35 @@ export async function updateSalesInvoice(id: string, input: SalesInvoiceInput, u
     }
 
     const wasPosted = existing.status === 'POSTED';
+    /*
+     * Cash or credit on a posted invoice can be corrected.
+     *
+     * A sale entered as "Cash — paid now" that was in fact sold on credit
+     * leaves money in a drawer that never came in. The correction takes the
+     * cash receipt the invoice wrote back out of the books (reversed, kept on
+     * the audit trail) and re-posts the invoice as a credit sale, so the
+     * customer owes it again. The other way, credit to cash, writes the cash
+     * receipt — but only while no payment has been recorded against the
+     * invoice: a payment that really came in is never made to disappear, and
+     * a second settlement is never written on top of it.
+     */
+    const requestedType = input.paymentType ?? existing.paymentType;
     const workingInput: SalesInvoiceInput = wasPosted
       ? {
           ...input,
-          paymentType: existing.paymentType,
-          cashBankAccountId: existing.cashBankAccountId,
+          paymentType: requestedType,
+          cashBankAccountId:
+            requestedType === 'CASH' ? (input.cashBankAccountId || existing.cashBankAccountId) : null,
         }
       : input;
+    const paymentTypeChanged = wasPosted && requestedType !== existing.paymentType;
 
     const liveReceipts = existing.allocations.some((allocation) => allocation.receipt.status === 'POSTED');
+    if (paymentTypeChanged && existing.paymentType === 'CREDIT' && liveReceipts) {
+      throw new BusinessRuleError(
+        'Payments are already recorded against this invoice, so it cannot be turned into a cash sale. Record the rest as a payment instead, or reverse those payments first.',
+      );
+    }
     if (wasPosted && liveReceipts && existing.paymentType !== 'CASH') {
       if (workingInput.customerId !== existing.customerId) {
         throw new BusinessRuleError(
@@ -536,18 +556,18 @@ export async function updateSalesInvoice(id: string, input: SalesInvoiceInput, u
         companyId: input.companyId,
         invoice,
         userId,
-        settleCash: existing.paymentType === 'CASH',
+        settleCash: workingInput.paymentType === 'CASH',
         keepPostedAt: existing.postedAt,
       });
 
       await writeAudit(tx, {
         companyId: input.companyId,
         userId,
-        action: 'SALES_INVOICE_UPDATED',
+        action: paymentTypeChanged ? 'SALES_INVOICE_PAYMENT_TYPE_CORRECTED' : 'SALES_INVOICE_UPDATED',
         entityType: 'SalesInvoice',
         entityId: id,
-        before: { totalAmount: existing.totalAmount, lines: existing.lines.length, status: existing.status },
-        after: { totalAmount: posted.totalAmount, lines: posted.lines.length, status: 'POSTED' },
+        before: { totalAmount: existing.totalAmount, lines: existing.lines.length, status: existing.status, paymentType: existing.paymentType, cashBankAccountId: existing.cashBankAccountId },
+        after: { totalAmount: posted.totalAmount, lines: posted.lines.length, status: 'POSTED', paymentType: workingInput.paymentType, cashBankAccountId: workingInput.cashBankAccountId ?? null },
       });
 
       return posted;

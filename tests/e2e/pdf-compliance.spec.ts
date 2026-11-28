@@ -78,7 +78,8 @@ async function statementFigure(page: Page, measure: RegExp): Promise<number> {
 async function companyExpenses(page: Page, from: string, to: string): Promise<number> {
   await page.goto(`/reports/profit-loss?from=${from}&to=${to}`, { waitUntil: 'domcontentloaded' });
   await expect(page.getByRole('heading', { name: /^Profit and Loss$/ })).toBeVisible({ timeout: 45_000 });
-  const row = page.getByRole('row').filter({ hasText: /^Less: Operating Expenses/ }).first();
+  // The statement's Expenses heading: shipment expenses plus general expenses.
+  const row = page.getByTestId('pnl-expenses-total');
   await expect(row).toBeVisible();
   return money(await row.locator('td, th').last().textContent());
 }
@@ -188,13 +189,13 @@ test('14.8 the optional overhead allocation can be made and withdrawn without mo
 test('14.9/14.10 the P&L answers any date range, including one day', async ({ page }) => {
   await page.goto(`/reports/profit-loss?from=${YEAR.from}&to=${YEAR.to}`, { waitUntil: 'domcontentloaded' });
   await expect(page.getByRole('heading', { name: /^Profit and Loss$/ })).toBeVisible({ timeout: 45_000 });
-  const yearRevenue = money(await page.getByRole('row').filter({ hasText: /^Sales \/ Revenue/ }).first().locator('td, th').last().textContent());
+  const yearRevenue = money(await page.getByRole('row').filter({ hasText: /^Sales/ }).first().locator('td, th').last().textContent());
 
   // One day only: never more than the year that contains it.
   await page.goto('/reports/profit-loss?from=2026-07-03&to=2026-07-03', { waitUntil: 'domcontentloaded' });
   await expect(page.getByRole('heading', { name: /^Profit and Loss$/ })).toBeVisible({ timeout: 45_000 });
   await expect(page.locator('main').getByText(/3 Jul 2026|Jul 3, 2026/).first()).toBeVisible({ timeout: 45_000 });
-  const dayExpenses = money(await page.getByRole('row').filter({ hasText: /^Less: Operating Expenses/ }).first().locator('td, th').last().textContent());
+  const dayExpenses = money(await page.getByTestId('pnl-expenses-total').locator('td, th').last().textContent());
   // In the company's own currency, as the statement now leads: the MAD 9,000 overhead booked that day.
   expect(dayExpenses).toBeCloseTo(9_000, 2);
   expect(Number.isNaN(yearRevenue)).toBe(false);
@@ -275,7 +276,7 @@ test('14.18–14.20 the exports carry the same totals as the screen', async ({ p
   await page.goto(`/reports/profit-loss?from=${YEAR.from}&to=${YEAR.to}`, { waitUntil: 'domcontentloaded' });
   await expect(page.getByRole('heading', { name: /^Profit and Loss$/ })).toBeVisible({ timeout: 45_000 });
   // The total cell reads MAD first, the USD equivalent under it; the MAD figure is the one compared.
-  const screenIncome = money((await page.getByRole('row').filter({ hasText: /^Sales \/ Revenue/ }).first().locator('td, th').last().innerText()).split('\n')[0]);
+  const screenIncome = money((await page.getByRole('row').filter({ hasText: /^Sales/ }).first().locator('td, th').last().innerText()).split('\n')[0]);
 
   const excel = page.getByRole('link', { name: /^Excel$/ }).first();
   await expect(excel).toBeVisible();
@@ -289,7 +290,7 @@ test('14.18–14.20 the exports carry the same totals as the screen', async ({ p
   const text = await csv.text();
   expect(text).toMatch(/FID Trading International/);
   expect(text).toMatch(/2026/);
-  const incomeLine = text.split('\n').find((line) => /total sales \/ revenue/i.test(line));
+  const incomeLine = text.split('\n').find((line) => /total sales/i.test(line));
   expect(incomeLine, 'the export names the same total as the screen').toBeTruthy();
   // The export leads with the books' currency, the USD equivalent in the next column.
   const firstFigure = (incomeLine ?? '').split(',').map((cell) => cell.replace(/"/g, '').trim()).find((cell) => /^-?[\d.]+$/.test(cell));

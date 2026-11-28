@@ -326,6 +326,12 @@ describe('a late cost when the documents sold less than the batch says', () => {
     const inventoryMoved = (await control('INVENTORY')).minus(inventoryBefore);
     expect(cogsMoved.plus(inventoryMoved).toFixed(2)).toBe('1000.00');
 
+    // The batch's sold KG was made wrong on purpose above, and the shipment
+    // costing reads it: with it, the monitor rightly says the costing's total
+    // no longer meets the books. Put back to what the invoices say, every
+    // check passes — the ledger itself was never wrong.
+    expect(await failedChecks()).toEqual([expect.stringMatching(/costing’s total cost/)]);
+    await prisma.batch.update({ where: { id: batch.id }, data: { soldQuantityKg: dec(documentKg._sum.quantityKg ?? 0) } });
     expect(await failedChecks()).toEqual([]);
   }, 300_000);
 });

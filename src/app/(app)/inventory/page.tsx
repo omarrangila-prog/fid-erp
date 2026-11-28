@@ -55,6 +55,7 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
   const itemRows = report.items.map((item) => toItemStockRow(item, local, { showCost: showValue, showSales, showProfit }, itemQuery ? `?${itemQuery}` : ''));
   const t = report.total;
   const profit = profitText(t.grossProfit, local);
+  const coffeeProfit = profitText(t.coffeeGrossProfit, local);
   const periodLabel = values.from || values.to ? `${values.from ? formatDate(values.from) : 'Start'} – ${values.to ? formatDate(values.to) : 'today'}` : undefined;
   const siteTotals = new Map<string, { name: string; available: typeof t.availableKg; value: typeof t.stockValue.local }>();
   for (const item of report.items) {
@@ -305,7 +306,7 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
           <h2 id="sales-summary" className="text-sm font-semibold text-ink-muted">
             Sales and customer money — what customers owe is a receivable, separate from the stock
           </h2>
-          <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             <Figure
               testId="total-revenue"
               label="Sales revenue"
@@ -331,14 +332,38 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
             />
             {showProfit ? (
               <>
-                <Figure testId="total-cogs" label="Cost of goods sold" value={pairText(t.cogs, local)!.primary} equivalent={pairText(t.cogs, local)!.equivalent} />
+                {/* The Profit and Loss's own headings: Cost of Goods Sold is the
+                    coffee, Gross Profit is sales less it, and the shipment
+                    expenses on the coffee sold come after — once. */}
+                <Figure
+                  testId="total-cogs"
+                  label="Cost of goods sold"
+                  value={pairText(t.coffeeCogs, local)!.primary}
+                  equivalent={pairText(t.coffeeCogs, local)!.equivalent}
+                  sub="The coffee's purchase cost — as on the Profit & Loss"
+                />
+                <Figure
+                  testId="total-gross-profit"
+                  label={coffeeProfit.label}
+                  value={coffeeProfit.primary}
+                  equivalent={coffeeProfit.equivalent}
+                  tone={coffeeProfit.loss ? 'negative' : t.coffeeGrossProfit.local.isZero() ? 'default' : 'positive'}
+                  sub={!t.revenue.local.isZero() ? `Sales less cost of goods sold · margin ${formatPercent(t.coffeeGrossProfit.local.dividedBy(t.revenue.local).times(100))}` : undefined}
+                />
+                <Figure
+                  testId="total-shipment-expenses"
+                  label="Shipment expenses on the coffee sold"
+                  value={pairText(t.shipmentExpensesSold, local)!.primary}
+                  equivalent={pairText(t.shipmentExpensesSold, local)!.equivalent}
+                  sub={`Landed cost of the coffee sold: ${pairText(t.cogs, local)!.primary}`}
+                />
                 <Figure
                   testId="total-profit"
-                  label={profit.label}
+                  label={profit.loss ? 'Loss after shipment expenses' : 'Profit after shipment expenses'}
                   value={profit.primary}
                   equivalent={profit.equivalent}
                   tone={profit.loss ? 'negative' : t.grossProfit.local.isZero() ? 'default' : 'positive'}
-                  sub={t.marginPct ? `Margin ${formatPercent(t.marginPct)}` : undefined}
+                  sub={`${t.marginPct ? `Margin ${formatPercent(t.marginPct)} · ` : ''}before general expenses (on the Profit & Loss)`}
                 />
               </>
             ) : null}

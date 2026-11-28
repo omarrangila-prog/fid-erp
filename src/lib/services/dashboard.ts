@@ -269,15 +269,21 @@ async function getSalesSnapshot(companyId: string) {
   const startOfMonth = new Date(Date.UTC(startOfToday.getUTCFullYear(), startOfToday.getUTCMonth(), 1));
   const startOfNextMonth = new Date(Date.UTC(startOfToday.getUTCFullYear(), startOfToday.getUTCMonth() + 1, 1));
 
+  // In the company's own currency too: Morocco's invoices are dirham
+  // invoices, and calling them dollars on the card was simply wrong.
   const rows = await prisma.$queryRaw<
-    Array<{ paymentType: string; todayUsd: string; monthUsd: string; todayCount: number; monthCount: number }>
+    Array<{ paymentType: string; todayUsd: string; monthUsd: string; todayLocal: string; monthLocal: string; todayCount: number; monthCount: number }>
   >`
     SELECT si."paymentType"::text AS "paymentType",
            COALESCE(SUM(si."totalAmountUsd") FILTER (WHERE si."invoiceDate" >= ${startOfToday} AND si."invoiceDate" < ${startOfTomorrow}), 0)::text AS "todayUsd",
            COALESCE(SUM(si."totalAmountUsd"), 0)::text AS "monthUsd",
+           COALESCE(SUM(CASE WHEN si."currency" = c."localCurrency" THEN si."totalAmount" ELSE si."totalAmountUsd" * si."rateLocalPerUsd" END)
+                    FILTER (WHERE si."invoiceDate" >= ${startOfToday} AND si."invoiceDate" < ${startOfTomorrow}), 0)::text AS "todayLocal",
+           COALESCE(SUM(CASE WHEN si."currency" = c."localCurrency" THEN si."totalAmount" ELSE si."totalAmountUsd" * si."rateLocalPerUsd" END), 0)::text AS "monthLocal",
            COUNT(*) FILTER (WHERE si."invoiceDate" >= ${startOfToday} AND si."invoiceDate" < ${startOfTomorrow})::int AS "todayCount",
            COUNT(*)::int AS "monthCount"
       FROM sales_invoices si
+      JOIN companies c ON c."id" = si."companyId"
      WHERE si."companyId" = ${companyId}
        AND si."status" = 'POSTED'
        AND si."invoiceDate" >= ${startOfMonth}
@@ -295,6 +301,10 @@ async function getSalesSnapshot(companyId: string) {
     monthUsd,
     cashUsd: toMoney(cash?.monthUsd ?? 0),
     creditUsd: toMoney(credit?.monthUsd ?? 0),
+    todayLocal: toMoney(dec(cash?.todayLocal ?? 0).plus(credit?.todayLocal ?? 0)),
+    monthLocal: toMoney(dec(cash?.monthLocal ?? 0).plus(credit?.monthLocal ?? 0)),
+    cashLocal: toMoney(cash?.monthLocal ?? 0),
+    creditLocal: toMoney(credit?.monthLocal ?? 0),
     todayCount: (cash?.todayCount ?? 0) + (credit?.todayCount ?? 0),
     monthCount: (cash?.monthCount ?? 0) + (credit?.monthCount ?? 0),
   };
