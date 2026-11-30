@@ -7,6 +7,7 @@ import { BusinessRuleError, NotFoundError } from '@/lib/errors';
 import { nextReference } from '@/lib/services/numbering';
 import { postJournalEntry, reverseJournalEntry } from '@/lib/services/accounting';
 import { getCompanyContext } from '@/lib/services/company';
+import { customerCurrencyProblem } from '@/lib/company-currencies';
 import { resolveSubledgerLeg } from '@/lib/services/subledger';
 import type { PaymentMethod } from '@prisma/client';
 import { writeAudit } from '@/lib/services/audit';
@@ -603,6 +604,8 @@ export async function createReceiptIn(tx: Tx, input: ReceiptInput, userId: strin
     select: { id: true, customerName: true },
   });
   if (!customer) throw new NotFoundError('Customer');
+  const currencyProblem = customerCurrencyProblem(company.localCurrency, input.currency);
+  if (currencyProblem) throw new BusinessRuleError(currencyProblem);
 
   const method = await validateSettlement(tx, input);
 
@@ -692,6 +695,12 @@ export async function updateReceipt(id: string, input: ReceiptInput, userId: str
     if (existing.status !== 'DRAFT' && existing.status !== 'POSTED') {
       throw new BusinessRuleError('This receipt has been deleted, so it can no longer be edited.');
     }
+    const currencyProblem = customerCurrencyProblem(
+      (await getCompanyContext(tx, input.companyId)).localCurrency,
+      input.currency,
+      existing.currency,
+    );
+    if (currencyProblem) throw new BusinessRuleError(currencyProblem);
 
     /*
      * A posted receipt is corrected in place, like a cost and like an invoice.

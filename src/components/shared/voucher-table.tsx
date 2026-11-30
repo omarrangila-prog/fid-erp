@@ -40,6 +40,7 @@ export function VoucherTable({
   kind,
   canPost = false,
   canDelete = false,
+  hideRate = false,
 }: {
   rows: VoucherRow[];
   basePath: string;
@@ -52,6 +53,8 @@ export function VoucherTable({
   kind?: 'receipt' | 'payment';
   canPost?: boolean;
   canDelete?: boolean;
+  /** No rate column: vouchers in the company's own money only (Morocco and Pakistan receipts). */
+  hideRate?: boolean;
 }) {
   const columns: DataColumn<VoucherRow>[] = [
     {
@@ -82,7 +85,7 @@ export function VoucherTable({
         </span>
       ),
     },
-    { id: 'rate', header: 'Rate', numeric: true, hideable: true, cell: (r) => r.rate },
+    ...(hideRate ? [] : [{ id: 'rate', header: 'Rate', numeric: true, hideable: true, cell: (r: VoucherRow) => r.rate } satisfies DataColumn<VoucherRow>]),
     {
       id: 'method',
       header: 'Method',

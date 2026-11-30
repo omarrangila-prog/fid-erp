@@ -18,6 +18,7 @@ import { effectiveLocalRate } from '@/lib/purchase-fx';
 import { PageHeader } from '@/components/shared/page-header';
 import { Metric, MetricGrid, DetailRow } from '@/components/shared/stat-card';
 import { getSupplierPaymentRate } from '@/lib/services/supplier-payment-rate';
+import { getPurchaseRateLock } from '@/lib/services/purchase-rate-lock';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { StatusBadge, Badge } from '@/components/ui/badge';
 import { Table, TableWrap, TBody, TD, TFoot, TH, THead, TR } from '@/components/ui/table';
@@ -82,6 +83,9 @@ export default async function PurchaseDetailPage({ params }: { params: Promise<{
   // What the supplier payments against this order were bought at — shown
   // beside the order's rate, never instead of it.
   const paidRate = showCost ? await getSupplierPaymentRate({ companyId: user.activeCompany.id, contractId: contract.id }) : null;
+  // The paid part's rate is locked; only the unpaid part's can still be corrected.
+  const rateLock = showCost && contract.status === 'POSTED' ? await getPurchaseRateLock(prisma, contract.id) : null;
+  const lockShown = rateLock?.applies && rateLock.paidUsd.greaterThan(0) ? rateLock : null;
 
   const attachments = can(user, PERMISSIONS.ATTACHMENTS_VIEW)
     ? await loadAttachments(user.activeCompany.id, 'PurchaseContract', contract.id)
@@ -422,9 +426,24 @@ export default async function PurchaseDetailPage({ params }: { params: Promise<{
                     <DetailRow label="Rate to USD">{formatRate(contract.rateToUsd)}</DetailRow>
                     <DetailRow label={`USD/${user.activeCompany.localCurrency} rate`}>
                       {formatRate(costingRate)}
-                      <span className="block text-xs text-ink-subtle">
-                        Costs this order&rsquo;s shipment. Edit the order to change it.
-                      </span>
+                      {lockShown ? (
+                        <span className="block text-xs text-ink-subtle" data-testid="po-rate-lock">
+                          {lockShown.fullyPaid ? (
+                            <>Locked — the supplier has been paid in full.</>
+                          ) : (
+                            <>
+                              {formatMoney(lockShown.paidUsd, 'USD')} paid, locked at{' '}
+                              {formatRate(lockShown.paidLocal.dividedBy(lockShown.paidUsd))} ·{' '}
+                              {formatMoney(lockShown.unpaidUsd, 'USD')} unpaid at {formatRate(lockShown.unpaidRate)} — edit the
+                              order to correct the unpaid part.
+                            </>
+                          )}
+                        </span>
+                      ) : (
+                        <span className="block text-xs text-ink-subtle">
+                          Costs this order&rsquo;s shipment. Edit the order to change it.
+                        </span>
+                      )}
                     </DetailRow>
                     {paidRate ? (
                       <DetailRow label="Paid to supplier at">
@@ -432,7 +451,7 @@ export default async function PurchaseDetailPage({ params }: { params: Promise<{
                         <span className="block text-xs text-ink-subtle">
                           Weighted over {formatMoney(paidRate.paidUsd, 'USD')} paid:{' '}
                           {paidRate.payments.map((p) => `${formatMoney(p.usd, 'USD')} @ ${formatRate(p.rate)}`).join(' · ')}.
-                          {paidRate.weightedRate.equals(costingRate) ? '' : ' Edit the order to use this rate.'}
+                          {paidRate.weightedRate.equals(costingRate) || lockShown ? '' : ' Edit the order to use this rate.'}
                         </span>
                       </DetailRow>
                     ) : null}

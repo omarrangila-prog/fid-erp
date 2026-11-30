@@ -1685,6 +1685,12 @@ model PaymentAllocation {
   expenseId          String?
   amount             Decimal @db.Decimal(18, 4)
   amountUsd          Decimal @db.Decimal(18, 4)
+  /// The purchase order's USD/local rate these dollars were settled at: the
+  /// order's rate for its unpaid part when the payment was posted. Locked —
+  /// a later correction of the order's rate moves only the part still unpaid.
+  /// Null on a payment posted before locking existed; it is locked at the
+  /// order's rate the next time the order is corrected.
+  lockedRateLocalPerUsd Decimal? @db.Decimal(18, 8)
 
   payment          Payment           @relation(fields: [paymentId], references: [id], onDelete: Cascade)
   purchaseContract PurchaseContract? @relation(fields: [purchaseContractId], references: [id])

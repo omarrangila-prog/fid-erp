@@ -16,6 +16,35 @@ export function transactionCurrencies(localCurrency: string, keep?: string | nul
   return keep && !list.includes(keep) ? [...list, keep] : list;
 }
 
+/**
+ * Morocco sells in dirhams and Pakistan in rupees: their customers are
+ * invoiced and pay in the company's own currency only, and the invoice and
+ * the receipt show no exchange rate and no dollars (client's instruction,
+ * 30 Nov). Every other screen and report keeps its USD figures. Dubai sells
+ * in dollars and keeps every currency it had.
+ */
+export function sellsInLocalCurrencyOnly(localCurrency: string): boolean {
+  return ['MAD', 'PKR'].includes(localCurrency.toUpperCase());
+}
+
+/** The currencies a customer document may be in; `keep` as on transactionCurrencies. */
+export function customerCurrencies(localCurrency: string, keep?: string | null): string[] {
+  const local = localCurrency.toUpperCase();
+  if (!sellsInLocalCurrencyOnly(local)) return transactionCurrencies(local, keep);
+  return keep && keep.toUpperCase() !== local ? [local, keep.toUpperCase()] : [local];
+}
+
+/**
+ * Why a customer document cannot be in this currency, or null when it can.
+ * `existing` is the currency the record already has: an old record keeps it.
+ */
+export function customerCurrencyProblem(localCurrency: string, currency: string, existing?: string | null): string | null {
+  const local = localCurrency.toUpperCase();
+  const code = currency.toUpperCase();
+  if (!sellsInLocalCurrencyOnly(local) || code === local || code === existing?.toUpperCase()) return null;
+  return `This company invoices its customers and receives from them in ${local} only — not ${code}.`;
+}
+
 export const CURRENCY_NAMES: Record<string, string> = {
   USD: 'US Dollar',
   AED: 'UAE Dirham',
@@ -27,9 +56,9 @@ export const CURRENCY_NAMES: Record<string, string> = {
 /** The same list as select options, "MAD — Moroccan Dirham" or just "MAD". */
 export function currencyOptions(
   localCurrency: string,
-  { keep, short = false }: { keep?: string | null; short?: boolean } = {},
+  { keep, short = false, customer = false }: { keep?: string | null; short?: boolean; customer?: boolean } = {},
 ): Array<{ value: string; label: string }> {
-  return transactionCurrencies(localCurrency, keep).map((code) => ({
+  return (customer ? customerCurrencies(localCurrency, keep) : transactionCurrencies(localCurrency, keep)).map((code) => ({
     value: code,
     label: short ? code : `${code} — ${CURRENCY_NAMES[code] ?? code}`,
   }));

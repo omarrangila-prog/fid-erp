@@ -83,6 +83,7 @@ export function PurchaseForm({
   canCreateItem = false,
   ports = [],
   approved = false,
+  rateLock = null,
 }: {
   vendors: ComboOption[];
   items: ItemOption[];
@@ -96,6 +97,8 @@ export function PurchaseForm({
   ports?: string[];
   /** Correcting an approved order: every field, and the books follow. */
   approved?: boolean;
+  /** Part or all of the order paid: what is locked, and whether anything is left to correct. */
+  rateLock?: { fullyPaid: boolean; text: string } | null;
 }) {
   const router = useRouter();
   const { busy, start, opening } = useSaveAndOpen();
@@ -427,17 +430,23 @@ export function PurchaseForm({
               </Field>
 
               <Field
-                label={`Local rate (${localCurrency} per USD)`}
+                label={
+                  rateLock && !rateLock.fullyPaid
+                    ? `Rate for the unpaid part (${localCurrency} per USD)`
+                    : `Local rate (${localCurrency} per USD)`
+                }
                 htmlFor="rateLocalPerUsd"
                 required
                 error={errors.rateLocalPerUsd}
-                hint="Used for this company's own reporting."
+                hint={rateLock ? rateLock.text : "Used for this company's own reporting."}
               >
                 <Input
                   id="rateLocalPerUsd"
                   inputMode="decimal"
                   className="tnum text-right"
                   value={header.rateLocalPerUsd}
+                  disabled={rateLock?.fullyPaid}
+                  data-testid="po-local-rate"
                   onChange={(e) => setField('rateLocalPerUsd', e.target.value)}
                 />
               </Field>

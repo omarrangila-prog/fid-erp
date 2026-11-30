@@ -10,6 +10,7 @@ import { effectiveLocalRate } from '@/lib/purchase-fx';
 import { lockBatch } from '@/lib/services/inventory';
 import { documentSoldKg, restateSoldCost } from '@/lib/services/landed-cost';
 import { supplierGrossPayable } from '@/lib/services/tax';
+import { correctedOrderRate, getPurchaseRateLock, lockPaidPortions } from '@/lib/services/purchase-rate-lock';
 import {
   addContainerToOrder,
   applyServerTaxRates,
@@ -218,7 +219,28 @@ export async function editApprovedPurchase(input: EditApprovedOrderInput) {
       );
     }
 
+    /*
+     * --- the rate: the paid part is locked, the unpaid part may be corrected ---
+     *
+     * The rate on the form is the rate of the part not yet paid. The order's
+     * own rate — what costs its coffee — is the paid dollars at the rates they
+     * were locked at and the rest at this one. Paid in full, it cannot change.
+     */
+    const rateLock = await getPurchaseRateLock(tx, before.id);
+    const corrected = correctedOrderRate(rateLock, {
+      totalUsd: totals.totalValueUsd,
+      requestedRate: dec(input.rateLocalPerUsd),
+      localCurrency: company.localCurrency,
+    });
+    await lockPaidPortions(tx, rateLock);
+    const localRate = corrected.rate;
+
     const changes: string[] = [];
+    if (rateLock.applies && rateLock.paidUsd.greaterThan(0) && corrected.rateChanged) {
+      changes.push(
+        `rate of the unpaid USD ${toMoney(totals.totalValueUsd).minus(rateLock.paidUsd).toFixed(2)}: ${rateLock.unpaidRate.toFixed(4)} → ${corrected.unpaidRate.toFixed(4)}; the paid USD ${rateLock.paidUsd.toFixed(2)} stays at its locked rate`,
+      );
+    }
     const describe = (n: number) => `Container ${n}`;
     /*
      * Whether the order's posting has to be taken back and posted again. A
@@ -230,7 +252,7 @@ export async function editApprovedPurchase(input: EditApprovedOrderInput) {
       currencyChanged ||
       before.contractDate.getTime() !== input.contractDate.getTime() ||
       !dec(before.rateToUsd).equals(dec(input.rateToUsd)) ||
-      !dec(before.rateLocalPerUsd).equals(dec(input.rateLocalPerUsd)) ||
+      !dec(before.rateLocalPerUsd).equals(localRate) ||
       !toMoney(before.totalValue).equals(toMoney(totals.totalValue)) ||
       !toMoney(before.taxAmount).equals(toMoney(totals.taxAmount));
 
@@ -428,7 +450,7 @@ export async function editApprovedPurchase(input: EditApprovedOrderInput) {
         origin: input.origin ?? null,
         currency,
         rateToUsd: dec(input.rateToUsd),
-        rateLocalPerUsd: dec(input.rateLocalPerUsd),
+        rateLocalPerUsd: localRate,
         // One rate per order: whatever is saved here is the rate. A second rate
         // left from the earlier two-rate model is folded in and cleared.
         actualRateLocalPerUsd: null,
@@ -475,7 +497,7 @@ export async function editApprovedPurchase(input: EditApprovedOrderInput) {
       rateToUsd: dec(input.rateToUsd),
       lines: after.lines,
       oldLocalRate: dec(before.rateLocalPerUsd),
-      newLocalRate: dec(input.rateLocalPerUsd),
+      newLocalRate: localRate,
     });
 
     // --- the books ------------------------------------------------------------
@@ -496,7 +518,7 @@ export async function editApprovedPurchase(input: EditApprovedOrderInput) {
         contractId: before.id,
         reference,
         localCurrency: company.localCurrency,
-        rateLocalPerUsd: dec(input.rateLocalPerUsd),
+        rateLocalPerUsd: localRate,
         byShipment: moved.byShipment,
       });
     }
@@ -509,7 +531,7 @@ export async function editApprovedPurchase(input: EditApprovedOrderInput) {
       ['currency', before.currency, currency],
       ['rate to USD', before.rateToUsd.toString(), dec(input.rateToUsd).toString()],
       // The rate the client saw on the order before, and the one saved now.
-      ['USD/local rate', effectiveLocalRate(before).toString(), dec(input.rateLocalPerUsd).toString()],
+      ['USD/local rate', effectiveLocalRate(before).toString(), localRate.toString()],
       ['total', before.totalValue.toString(), totals.totalValue.toString()],
     ];
     for (const [field, was, now] of header) {
@@ -539,7 +561,7 @@ export async function editApprovedPurchase(input: EditApprovedOrderInput) {
         date: input.contractDate,
         currency,
         rateToUsd: dec(input.rateToUsd).toString(),
-        rateLocalPerUsd: dec(input.rateLocalPerUsd).toString(),
+        rateLocalPerUsd: localRate.toString(),
         totalValue: totals.totalValue.toString(),
         lines: after.lines.map((l) => ({ line: l.lineNumber, itemId: l.itemId, kg: l.quantityKg.toString(), price: l.unitPrice.toString() })),
         changes,

@@ -6,7 +6,8 @@ import { z } from 'zod';
 import { prisma, transaction } from '@/lib/db';
 import { requirePermission, assertPermission, requireAnyPermission } from '@/lib/auth/guards';
 import { PERMISSIONS, type PermissionCode } from '@/lib/constants';
-import { ConflictError, NotFoundError } from '@/lib/errors';
+import { BusinessRuleError, ConflictError, NotFoundError } from '@/lib/errors';
+import { customerCurrencyProblem } from '@/lib/company-currencies';
 import { writeAudit } from '@/lib/services/audit';
 import {
   createCashBankAccount,
@@ -184,6 +185,16 @@ async function saveMaster<S extends z.ZodTypeAny>(
      * Morocco balance on a Dubai page, which is the one thing these two sets
      * of books must never do to each other.
      */
+    // Morocco and Pakistan keep every customer in the company's own currency.
+    if (delegate === 'customer' && typeof data.primaryCurrency === 'string') {
+      const problem = customerCurrencyProblem(
+        user.activeCompany.localCurrency,
+        data.primaryCurrency,
+        (before as { primaryCurrency?: string } | null)?.primaryCurrency,
+      );
+      if (problem) throw new BusinessRuleError(problem);
+    }
+
     if (delegate === 'customer' && data.agentId) {
       const agent = await prisma.agent.findFirst({
         where: { id: String(data.agentId), companyId },
@@ -283,6 +294,8 @@ export async function quickCreateCustomerAction(
         paymentTermDays: z.coerce.number().int().min(0).max(365).default(0),
       })
       .parse(JSON.parse(payload) as unknown);
+    const currencyProblem = customerCurrencyProblem(user.activeCompany.localCurrency, input.primaryCurrency);
+    if (currencyProblem) throw new BusinessRuleError(currencyProblem);
 
     const existing = await prisma.customer.findFirst({
       where: { companyId, customerName: { equals: input.customerName, mode: 'insensitive' } },

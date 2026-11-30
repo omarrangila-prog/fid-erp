@@ -21,8 +21,8 @@ import {
 const CURRENCIES = ['USD', 'MAD', 'AED', 'EUR'].map((code) => ({ value: code, label: code }));
 
 /** Morocco keeps to dirhams and dollars, Pakistan to rupees and dollars; elsewhere the full list. */
-const currencyChoices = (localCurrency: string | undefined, current: string) =>
-  ['MAD', 'PKR'].includes(localCurrency?.toUpperCase() ?? '') ? currencyOptions(localCurrency!, { keep: current, short: true }) : CURRENCIES;
+const currencyChoices = (localCurrency: string | undefined, current: string, customer = false) =>
+  ['MAD', 'PKR'].includes(localCurrency?.toUpperCase() ?? '') ? currencyOptions(localCurrency!, { keep: customer ? null : current, short: true, customer }) : CURRENCIES;
 
 export function vendorCreateSpec(
   defaultCurrency: string,
@@ -73,7 +73,7 @@ export function customerCreateSpec(
         label: 'Account currency',
         kind: 'select',
         required: true,
-        options: currencyChoices(localCurrency, defaultCurrency),
+        options: currencyChoices(localCurrency, defaultCurrency, true),
         defaultValue: defaultCurrency,
         hint: 'The currency this customer’s balance is stated in.',
       },

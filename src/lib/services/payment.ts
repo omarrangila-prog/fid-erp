@@ -10,6 +10,7 @@ import { getCompanyContext } from '@/lib/services/company';
 import { resolveSubledgerLeg } from '@/lib/services/subledger';
 import type { PaymentMethod } from '@prisma/client';
 import { writeAudit } from '@/lib/services/audit';
+import { getPurchaseRateLock, lockPaidPortions } from '@/lib/services/purchase-rate-lock';
 import { accruedJournalSettlements } from '@/lib/services/expense-settlement';
 import { supplierGrossPayable } from '@/lib/services/tax';
 import { resolveLedgerSettlement } from '@/lib/services/ledger-settlement';
@@ -713,6 +714,16 @@ export async function updatePayment(id: string, input: PaymentInput, userId: str
       keepRemainderAsAdvance: input.keepRemainderAsAdvance,
     });
 
+    // The rates this payment's dollars were locked at, by order, to give back when it is posted again.
+    const keepRateLocks = new Map<string, Decimal>();
+    if (wasPosted) {
+      for (const old of await tx.paymentAllocation.findMany({
+        where: { paymentId: id, purchaseContractId: { not: null }, lockedRateLocalPerUsd: { not: null } },
+        select: { purchaseContractId: true, lockedRateLocalPerUsd: true },
+      })) {
+        keepRateLocks.set(old.purchaseContractId!, dec(old.lockedRateLocalPerUsd!));
+      }
+    }
     await tx.paymentAllocation.deleteMany({ where: { paymentId: id } });
 
     const payment = await tx.payment.update({
@@ -762,7 +773,7 @@ export async function updatePayment(id: string, input: PaymentInput, userId: str
 
     if (!wasPosted) return payment;
 
-    await postPaymentIn(tx, { id, companyId: input.companyId, userId });
+    await postPaymentIn(tx, { id, companyId: input.companyId, userId, keepRateLocks });
     // Same payment, same day it reached the books.
     return tx.payment.update({
       where: { id },
@@ -777,7 +788,16 @@ export async function postPayment(params: { id: string; companyId: string; userI
 }
 
 /** The body of postPayment, for a caller already inside a transaction. */
-export async function postPaymentIn(tx: Tx, params: { id: string; companyId: string; userId: string }) {
+export async function postPaymentIn(
+  tx: Tx,
+  params: {
+    id: string;
+    companyId: string;
+    userId: string;
+    /** A posted payment corrected in place keeps the rate its dollars were locked at, by order. */
+    keepRateLocks?: Map<string, Decimal>;
+  },
+) {
   const locked = await tx.$queryRaw<Array<{ id: string; status: string }>>`
     SELECT "id", "status"::text FROM payments
     WHERE "id" = ${params.id} AND "companyId" = ${params.companyId}
@@ -1002,6 +1022,17 @@ export async function postPaymentIn(tx: Tx, params: { id: string; companyId: str
     where: { id: payment.id },
     data: { status: 'POSTED', postedAt: new Date() },
   });
+
+  /*
+   * The dollars paid against a purchase order are locked at the order's rate
+   * for its unpaid part, as it stands now. Nothing is restated: the order's
+   * rate is unchanged by a payment. A later correction of the order's rate
+   * moves only what is still unpaid; paid in full, the rate is locked.
+   */
+  for (const contractId of new Set(payment.allocations.map((a) => a.purchaseContractId).filter((id): id is string => Boolean(id)))) {
+    const kept = params.keepRateLocks?.get(contractId);
+    await lockPaidPortions(tx, await getPurchaseRateLock(tx, contractId), kept ? new Map([[payment.id, kept]]) : undefined);
+  }
 
   await writeAudit(tx, {
     companyId: params.companyId,

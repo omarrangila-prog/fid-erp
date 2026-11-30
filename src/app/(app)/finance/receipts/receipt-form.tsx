@@ -1,6 +1,6 @@
 'use client';
 
-import { transactionCurrencies, CURRENCY_NAMES } from '@/lib/company-currencies';
+import { customerCurrencies, sellsInLocalCurrencyOnly, CURRENCY_NAMES } from '@/lib/company-currencies';
 import * as React from 'react';
 import { MasterSelect } from '@/components/shared/master-select';
 import { customerCreateSpec, cashBankCreateSpec } from '@/components/shared/master-specs';
@@ -210,6 +210,8 @@ export function ReceiptForm({
    * is for, instead of offering "I agreed a rate / I agreed a USD amount".
    */
   const isHomeMoney = form.currency === localCurrency && localCurrency !== 'USD';
+  const localOnly = sellsInLocalCurrencyOnly(localCurrency);
+  const receiptCurrencies = customerCurrencies(localCurrency, initial?.currency);
   const isCheque = form.paymentMethod === 'CHEQUE';
 
   // Cash goes into the drawer without asking; a bank transfer still needs to
@@ -395,7 +397,8 @@ export function ReceiptForm({
               value={form.customerId}
               onChange={(value) => {
                 const customer = customers.find((c) => c.value === value);
-                const nextCurrency = customer?.currency ?? form.currency;
+                // Morocco and Pakistan receive in their own money only, whoever pays.
+                const nextCurrency = localOnly ? form.currency : (customer?.currency ?? form.currency);
                 setForm({
                   ...form,
                   customerId: value,
@@ -413,8 +416,8 @@ export function ReceiptForm({
                 setForm((prev) => ({
                   ...prev,
                   customerId: created.id,
-                  currency: created.currency,
-                  rateToUsd: rateFor(created.currency),
+                  currency: localOnly ? prev.currency : created.currency,
+                  rateToUsd: rateFor(localOnly ? prev.currency : created.currency),
                 }));
                 setAllocations({});
               }}
@@ -438,6 +441,13 @@ export function ReceiptForm({
             </Select>
           </Field>
 
+          {receiptCurrencies.length === 1 ? (
+            <Field label="Currency received" hint="Customers pay this company in this currency only.">
+              <div className="tnum flex h-10 items-center rounded-lg border border-line bg-paper px-3 text-sm font-medium text-ink" data-testid="receipt-currency">
+                {receiptCurrencies[0]} — {CURRENCY_NAMES[receiptCurrencies[0]] ?? receiptCurrencies[0]}
+              </div>
+            </Field>
+          ) : (
           <Field
             label="Currency received"
             required
@@ -455,13 +465,14 @@ export function ReceiptForm({
                 })
               }
             >
-              {transactionCurrencies(localCurrency).map((code) => (
+              {receiptCurrencies.map((code) => (
                 <option key={code} value={code}>
                   {code} — {CURRENCY_NAMES[code] ?? code}
                 </option>
               ))}
             </Select>
           </Field>
+          )}
 
           <Field label="Amount received" required error={fieldIssues.amount}>
             <MoneyInput

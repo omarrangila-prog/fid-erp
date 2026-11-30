@@ -53,7 +53,7 @@ const FIELDS = (
     name: 'primaryCurrency',
     label: 'Ledger currency',
     required: true,
-    options: currencyOptions(localCurrency, { keep }),
+    options: currencyOptions(localCurrency, { keep, customer: true }),
     hint: `This customer's ledger is kept in this currency. ${defaultCurrency} is normal here.`,
   },
 

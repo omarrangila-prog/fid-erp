@@ -1,6 +1,6 @@
 'use client';
 
-import { transactionCurrencies, CURRENCY_NAMES } from '@/lib/company-currencies';
+import { customerCurrencies, sellsInLocalCurrencyOnly, CURRENCY_NAMES } from '@/lib/company-currencies';
 import * as React from 'react';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
@@ -171,6 +171,9 @@ export function SaleForm({
     notes: defaults?.notes ?? '',
   });
   const isPosted = defaults?.status === 'POSTED';
+  // The customer's ledger currency, unless the company sells in its own money only.
+  const pickCurrency = (customerCurrency: string | undefined, current: string) =>
+    sellsInLocalCurrencyOnly(localCurrency) ? current : (customerCurrency ?? current);
 
   const [lines, setLines] = React.useState<LineState[]>(() =>
     atLeastTwo(
@@ -391,6 +394,7 @@ export function SaleForm({
    * are one field here, and the invoice is simply in dirhams.
    */
   const isHomeSale = header.currency === localCurrency && localCurrency !== 'USD';
+  const invoiceCurrencies = customerCurrencies(localCurrency, defaults?.currency);
 
   return (
     <div className="space-y-5">
@@ -421,7 +425,7 @@ export function SaleForm({
                     setHeader((prev) => ({
                       ...prev,
                       customerId: value,
-                      currency: customer?.currency ?? prev.currency,
+                      currency: pickCurrency(customer?.currency, prev.currency),
                       rateToUsd: customer?.currency === 'USD' ? '1' : prev.rateToUsd,
                     }));
                   }}
@@ -477,7 +481,7 @@ export function SaleForm({
                   setHeader((prev) => ({
                     ...prev,
                     customerId: customer.id,
-                    currency: customer.currency,
+                    currency: pickCurrency(customer.currency, prev.currency),
                     rateToUsd:
                       customer.currency === 'USD'
                         ? '1'
@@ -517,6 +521,14 @@ export function SaleForm({
             />
           </Field>
 
+          {invoiceCurrencies.length === 1 ? (
+            // Morocco and Pakistan sell in their own money only: nothing to choose, no rate to give.
+            <Field label="Currency" hint="Customers are invoiced in this currency only.">
+              <div className="tnum flex h-10 items-center rounded-lg border border-line bg-paper px-3 text-sm font-medium text-ink" data-testid="invoice-currency">
+                {invoiceCurrencies[0]} — {CURRENCY_NAMES[invoiceCurrencies[0]] ?? invoiceCurrencies[0]}
+              </div>
+            </Field>
+          ) : (
           <Field label="Currency" htmlFor="currency" hint="Defaults to the customer's ledger currency.">
             <Select
               id="currency"
@@ -535,13 +547,14 @@ export function SaleForm({
                 });
               }}
             >
-              {transactionCurrencies(localCurrency).map((code) => (
+              {invoiceCurrencies.map((code) => (
                 <option key={code} value={code}>
                   {code} — {CURRENCY_NAMES[code] ?? code}
                 </option>
               ))}
             </Select>
           </Field>
+          )}
 
           <Field label="Customer reference" htmlFor="reference">
             <Input

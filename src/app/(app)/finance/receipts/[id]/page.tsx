@@ -18,6 +18,7 @@ import { getWarehouseLabels } from '@/lib/services/stock';
 import { settledThrough } from '@/lib/ledger-target';
 import { receiptScopeWhere } from '@/lib/auth/scope';
 import { RecordHistory } from '@/components/shared/record-history';
+import { sellsInLocalCurrencyOnly } from '@/lib/company-currencies';
 
 export const dynamic = 'force-dynamic';
 
@@ -65,8 +66,19 @@ export default async function ReceiptDetailPage({ params }: { params: Promise<{ 
   if (!receipt) notFound();
 
   const warehouses = await getWarehouseLabels(user.activeCompany.id);
-  const applied = sum(receipt.allocations.map((a) => dec(a.amountUsd)));
-  const onAccount = dec(receipt.amountUsd).minus(applied);
+  /*
+   * Morocco and Pakistan receive in their own money against invoices in their
+   * own money: the voucher reads in that currency only — no rate, no dollars.
+   * Elsewhere (Dubai) it keeps its rate and USD figures, as it always has.
+   */
+  const local = user.activeCompany.localCurrency;
+  const localOnly =
+    sellsInLocalCurrencyOnly(local) &&
+    receipt.currency === local &&
+    receipt.allocations.every((a) => a.salesInvoice.currency === receipt.currency);
+  const money = localOnly ? receipt.currency : 'USD';
+  const applied = sum(receipt.allocations.map((a) => dec(localOnly ? a.amount : a.amountUsd)));
+  const onAccount = dec(localOnly ? receipt.amount : receipt.amountUsd).minus(applied);
 
   return (
     <div className="space-y-6">
@@ -132,23 +144,27 @@ export default async function ReceiptDetailPage({ params }: { params: Promise<{ 
 
       <MetricGrid>
         <Metric label="Amount received" value={formatMoney(receipt.amount, receipt.currency)} />
-        <Metric label="USD equivalent" value={formatMoney(receipt.amountUsd, 'USD')} />
-        <Metric
-          label={`In ${user.activeCompany.localCurrency}`}
-          value={formatMoney(receipt.amountLocal, user.activeCompany.localCurrency)}
-          tone="muted"
-        />
-        <Metric
-          label="Rate used"
-          value={receipt.currency === 'USD' ? '1.00000000' : formatRate(receipt.rateToUsd)}
-          hint={`${receipt.currency} per 1 USD`}
-        />
-        <Metric label="Applied to invoices" value={formatMoney(applied, 'USD')} />
+        {localOnly ? null : (
+          <>
+            <Metric label="USD equivalent" value={formatMoney(receipt.amountUsd, 'USD')} />
+            <Metric
+              label={`In ${local}`}
+              value={formatMoney(receipt.amountLocal, local)}
+              tone="muted"
+            />
+            <Metric
+              label="Rate used"
+              value={receipt.currency === 'USD' ? '1.00000000' : formatRate(receipt.rateToUsd)}
+              hint={`${receipt.currency} per 1 USD`}
+            />
+          </>
+        )}
+        <Metric label="Applied to invoices" value={formatMoney(applied, money)} />
         {/* A tip is not held for anybody: calling it "held on account" would
             claim the company owes money back that it does not. */}
         <Metric
           label={receipt.overpayment === 'TIP' ? 'Kept as a tip' : 'Held on account'}
-          value={formatMoney(onAccount, 'USD')}
+          value={formatMoney(onAccount, money)}
           hint={receipt.overpayment === 'TIP' ? (receipt.tipReason ?? undefined) : undefined}
           tone={onAccount.greaterThan(0) ? 'muted' : 'default'}
         />
@@ -197,9 +213,11 @@ export default async function ReceiptDetailPage({ params }: { params: Promise<{ 
                     <span className="tnum block text-sm font-semibold">
                       {formatMoney(allocation.amount, allocation.salesInvoice.currency)}
                     </span>
-                    <span className="tnum block text-xs text-ink-subtle">
-                      {formatMoney(allocation.amountUsd, 'USD')}
-                    </span>
+                    {localOnly ? null : (
+                      <span className="tnum block text-xs text-ink-subtle">
+                        {formatMoney(allocation.amountUsd, 'USD')}
+                      </span>
+                    )}
                   </span>
                 </Link>
               ))
@@ -237,9 +255,9 @@ export default async function ReceiptDetailPage({ params }: { params: Promise<{ 
                 <DetailRow label="Warehouse">
                   {warehouses.byReceipt.get(receipt.id) || '—'}
                 </DetailRow>
-                <DetailRow label={`Rate to ${user.activeCompany.localCurrency}`}>
-                  {formatRate(receipt.rateLocalPerUsd)}
-                </DetailRow>
+                {localOnly ? null : (
+                  <DetailRow label={`Rate to ${local}`}>{formatRate(receipt.rateLocalPerUsd)}</DetailRow>
+                )}
                 <DetailRow label="Created by">
                   {receipt.createdBy.name}
                   <span className="block text-xs text-ink-subtle">{formatDateTime(receipt.createdAt)}</span>

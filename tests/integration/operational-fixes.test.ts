@@ -41,7 +41,8 @@ let customerId: string;
 beforeAll(async () => {
   await resetDatabase();
   ctx = await getContext();
-  masters = await createMasters(ctx.morocco.id, { currency: 'USD' });
+  // Morocco sells to its customers in MAD only (client, 30 Nov).
+  masters = await createMasters(ctx.morocco.id, { currency: 'MAD' });
   warehouseId = masters.warehouse.id;
   customerId = masters.customer.id;
 
@@ -85,8 +86,8 @@ function saleInput(overrides: Partial<SalesInvoiceInput> = {}): SalesInvoiceInpu
     companyId: ctx.morocco.id,
     invoiceDate: utcDate('2026-03-01'),
     customerId,
-    currency: 'USD',
-    rateToUsd: '1',
+    currency: 'MAD',
+    rateToUsd: '9.85',
     rateLocalPerUsd: '9.85',
     lines: [{ batchId, warehouseId, quantity: '500', unit: 'KG', unitPrice: '6.00' }],
     ...overrides,
@@ -244,7 +245,7 @@ describe('delete invoice reverses stock, AR and the ledger', () => {
 
 describe('credit invoice then Record Payment', () => {
   it('posts the receipt, reduces what the customer owes, and refuses to delete the invoice until the receipt is reversed', async () => {
-    const bank = await getCashAccount(ctx.morocco.id, 'USD');
+    const bank = await getCashAccount(ctx.morocco.id, 'MAD');
     const invoice = await createSalesInvoice(saleInput(), ctx.admin.id);
     await postSalesInvoice({ id: invoice.id, companyId: ctx.morocco.id, userId: ctx.admin.id });
 
@@ -258,9 +259,9 @@ describe('credit invoice then Record Payment', () => {
         companyId: ctx.morocco.id,
         receiptDate: utcDate('2026-03-05'),
         customerId,
-        currency: 'USD',
+        currency: 'MAD',
         amount: '3000',
-        rateToUsd: '1',
+        rateToUsd: '9.85',
         rateLocalPerUsd: '9.85',
         paymentMethod: 'BANK_TRANSFER',
         cashBankAccountId: bank.id,

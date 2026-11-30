@@ -14,6 +14,7 @@ import { allocateSalesInvoiceNumber, retireSalesInvoiceNumber } from '@/lib/serv
 import { getSystemAccount, postJournalEntry, reverseJournalEntry, type JournalLineInput } from '@/lib/services/accounting';
 import { consumeStock, releaseReservations, reserveStock, returnStock } from '@/lib/services/inventory';
 import { getCompanyContext } from '@/lib/services/company';
+import { customerCurrencyProblem } from '@/lib/company-currencies';
 import { computeSalesLine } from '@/lib/calc/sales';
 import { writeAudit } from '@/lib/services/audit';
 import { resolveTaxCode, computeLineTax } from '@/lib/services/tax';
@@ -309,6 +310,13 @@ function lineCreates(lines: ResolvedLine[]) {
   }));
 }
 
+/** Morocco and Pakistan invoice in their own currency only; an old invoice keeps what it has. */
+async function assertCustomerCurrency(tx: Tx, companyId: string, currency: string, existing?: string | null) {
+  const company = await getCompanyContext(tx, companyId);
+  const problem = customerCurrencyProblem(company.localCurrency, currency, existing);
+  if (problem) throw new BusinessRuleError(problem);
+}
+
 export async function createSalesInvoice(input: SalesInvoiceInput, userId: string) {
   return transaction(async (tx) => {
     const customer = await tx.customer.findFirst({
@@ -316,6 +324,7 @@ export async function createSalesInvoice(input: SalesInvoiceInput, userId: strin
       select: { id: true, customerName: true, paymentTermDays: true },
     });
     if (!customer) throw new NotFoundError('Customer');
+    await assertCustomerCurrency(tx, input.companyId, input.currency);
 
     const { dueDate, termDays } = resolveDueDate(input.invoiceDate, input.dueDate, customer.paymentTermDays);
     await assertCashSaleIsComplete(tx, input);
@@ -410,6 +419,7 @@ export async function updateSalesInvoice(id: string, input: SalesInvoiceInput, u
       },
     });
     if (!existing) throw new NotFoundError('Sales invoice');
+    await assertCustomerCurrency(tx, input.companyId, input.currency, existing.currency);
 
     const postedCredits = await tx.creditNote.count({
       where: { salesInvoiceId: id, status: 'POSTED' },

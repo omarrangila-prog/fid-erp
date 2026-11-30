@@ -13,6 +13,7 @@ import { VoucherTable, type VoucherRow } from '@/components/shared/voucher-table
 import { EmptyAction } from '@/components/shared/empty-action';
 import { settledThrough } from '@/lib/ledger-target';
 import { receiptScopeWhere } from '@/lib/auth/scope';
+import { sellsInLocalCurrencyOnly } from '@/lib/company-currencies';
 
 export const metadata: Metadata = { title: 'Receipts' };
 export const dynamic = 'force-dynamic';
@@ -36,6 +37,9 @@ export default async function ReceiptsPage() {
     getWarehouseLabels(companyId),
   ]);
 
+  // Morocco and Pakistan receive in their own money: no rate, no dollar figure on a receipt.
+  const local = user.activeCompany.localCurrency;
+  const localOnly = sellsInLocalCurrencyOnly(local);
   const rows: VoucherRow[] = receipts.map((r) => ({
     id: r.id,
     number: r.receiptNumber,
@@ -46,10 +50,13 @@ export default async function ReceiptsPage() {
     method: PAYMENT_METHOD_LABELS[r.paymentMethod] ?? r.paymentMethod,
     currency: r.currency,
     amount: formatMoney(r.amount, r.currency),
-    amountSort: Number(r.amountUsd),
+    amountSort: Number(localOnly ? r.amountLocal : r.amountUsd),
     amountUsd: formatMoney(r.amountUsd, 'USD'),
-    amountEquivalent: equivalentText({ amount: r.amount, currency: r.currency, localCurrency: user.activeCompany.localCurrency, amountUsd: r.amountUsd, amountLocal: r.amountLocal, rateLocalPerUsd: r.rateLocalPerUsd }),
-    rate: r.currency === 'USD' ? '—' : formatRate(r.rateToUsd),
+    amountEquivalent:
+      localOnly && r.currency === local
+        ? null
+        : equivalentText({ amount: r.amount, currency: r.currency, localCurrency: local, amountUsd: r.amountUsd, amountLocal: r.amountLocal, rateLocalPerUsd: r.rateLocalPerUsd }),
+    rate: r.currency === 'USD' || (localOnly && r.currency === local) ? '—' : formatRate(r.rateToUsd),
     reference: r.reference,
     allocationCount: r.allocations.length,
     status: r.status,
@@ -60,7 +67,11 @@ export default async function ReceiptsPage() {
     <div className="space-y-6">
       <PageHeader
         title="Receipts"
-        description="Money in from customers. Each voucher keeps the exchange rate it was agreed at, permanently."
+        description={
+          localOnly
+            ? `Money in from customers, in ${local}.`
+            : 'Money in from customers. Each voucher keeps the exchange rate it was agreed at, permanently.'
+        }
         breadcrumbs={[{ label: 'Finance' }, { label: 'Receipts' }]}
         actions={
           can(user, PERMISSIONS.RECEIPTS_CREATE) ? (
@@ -83,6 +94,7 @@ export default async function ReceiptsPage() {
         rows={rows}
         basePath="/finance/receipts"
         kind="receipt"
+        hideRate={localOnly}
         canPost={can(user, PERMISSIONS.RECEIPTS_POST)}
         canDelete={can(user, PERMISSIONS.RECEIPTS_DELETE)}
         partyLabel="Customer"

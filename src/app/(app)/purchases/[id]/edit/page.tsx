@@ -7,6 +7,8 @@ import { prisma } from '@/lib/db';
 import { toDateInputValue } from '@/lib/format';
 import { PageHeader } from '@/components/shared/page-header';
 import { PurchaseForm, type ItemOption } from '@/app/(app)/purchases/purchase-form';
+import { getPurchaseRateLock } from '@/lib/services/purchase-rate-lock';
+import { formatMoney } from '@/lib/format';
 
 export const metadata: Metadata = { title: 'Edit Purchase Contract' };
 export const dynamic = 'force-dynamic';
@@ -102,6 +104,23 @@ export default async function EditPurchasePage({ params }: { params: Promise<{ i
     }),
   ]);
 
+  /*
+   * Once the supplier has been paid, the paid dollars keep the rate they were
+   * locked at: the form's rate is the unpaid part's, and paid in full there is
+   * no rate left to correct.
+   */
+  const lock = approved ? await getPurchaseRateLock(prisma, id) : null;
+  const locked = lock?.applies && lock.paidUsd.greaterThan(0) ? lock : null;
+  const local = user.activeCompany.localCurrency;
+  const rateLock = locked
+    ? {
+        fullyPaid: locked.fullyPaid,
+        text: locked.fullyPaid
+          ? `Paid in full: locked at ${locked.orderRate.toFixed(4)} ${local} per USD. Take back the supplier payment to change it.`
+          : `${formatMoney(locked.paidUsd, 'USD')} paid is locked at ${locked.paidLocal.dividedBy(locked.paidUsd).toFixed(4)}. This rate is for the ${formatMoney(locked.unpaidUsd, 'USD')} not yet paid; the order's rate becomes the two weighted.`,
+      }
+    : null;
+
   const itemOptions: ItemOption[] = items.map((i) => ({
     value: i.id,
     label: i.itemName,
@@ -138,6 +157,7 @@ export default async function EditPurchasePage({ params }: { params: Promise<{ i
         defaultLocalRate={effectiveLocalRate(contract).toString()}
         canApprove={can(user, PERMISSIONS.PURCHASES_APPROVE)}
         approved={approved}
+        rateLock={rateLock}
         canCreateItem={can(user, PERMISSIONS.ITEMS_CREATE)}
         ports={ports.map((p) => p.name)}
         defaults={{
@@ -151,8 +171,9 @@ export default async function EditPurchasePage({ params }: { params: Promise<{ i
           containers: contract.containers != null ? String(contract.containers) : '',
           currency: contract.currency,
           rateToUsd: contract.rateToUsd.toString(),
-          // The order's one USD/MAD rate — the one its costing uses today.
-          rateLocalPerUsd: effectiveLocalRate(contract).toString(),
+          // The order's one USD/MAD rate — the one its costing uses today; once
+          // part is paid, the rate of the part still unpaid.
+          rateLocalPerUsd: locked && !locked.fullyPaid ? locked.unpaidRate.toDecimalPlaces(6).toString() : effectiveLocalRate(contract).toString(),
           freightAmount: contract.freightAmount.toString(),
           otherCharges: contract.otherCharges.toString(),
           incoterm: contract.incoterm,
