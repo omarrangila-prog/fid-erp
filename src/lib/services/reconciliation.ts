@@ -6,6 +6,9 @@ import { getOrderCostSheets } from '@/lib/services/order-cost';
 import { getItemProfitability } from '@/lib/services/item-profitability';
 import { getShipmentProfitList } from '@/lib/services/pnl-by-shipment';
 import { computeInventorySplit } from '@/lib/services/inventory-split';
+import { getDashboard } from '@/lib/services/dashboard';
+import { getConsolidatedPoRate } from '@/lib/services/management-fx';
+import { getInventoryValuation } from '@/lib/services/stock';
 import { getAgentSummaries } from '@/lib/services/agent-account';
 import { getAgentStatement } from '@/lib/services/agent-statement';
 import { LIVE_ENTRY_SQL } from '@/lib/services/journal-visibility';
@@ -16,6 +19,7 @@ import {
   getPayables,
   getUnappliedCredits,
   getUnappliedCreditsByParty,
+  getCustomerReceivablesSummary,
 } from '@/lib/services/receivables';
 
 /**
@@ -622,6 +626,48 @@ async function reportChecks(companyId: string): Promise<ReconciliationCheck[]> {
   add('shipment-profit-net', 'Profit by Shipment adds up to Net Profit',
     'The profit of each shipment, less the general expenses that belong to no shipment, against the Profit & Loss Net Profit.',
     'Profit by Shipment', dec(byShipment.netProfit.local), 'Profit & Loss', dec(pnl.totals.netProfitLocal));
+
+  // The dashboard against the pages its cards open.
+  const [dash, customers, fx, valuation] = await Promise.all([
+    getDashboard({ companyId }),
+    getCustomerReceivablesSummary(companyId),
+    getConsolidatedPoRate(companyId),
+    getInventoryValuation(companyId),
+  ]);
+  add('dashboard-receivables-ledger', 'Dashboard Customer Receivables agrees with the Customer Ledger total',
+    'The dashboard card against the TOTAL on the Customer Ledger page: open invoices less what was received and credited.',
+    'Dashboard', dec(dash.customerReceivables.totalLocal), 'Customer Ledger', dec(customers.totalOutstandingLocal));
+  // In the company's own currency this is exact only when the invoices are
+  // in it: a foreign-currency invoice's local value moves with each receipt's
+  // rate, which is why the dollar receivables check compares those.
+  if (customers.byCurrency.every((c) => c.currency.toUpperCase() === local.toUpperCase())) {
+    const [arControl] = await prisma.$queryRaw<Array<{ v: string }>>`
+      SELECT COALESCE(SUM(jl."debitLocal" - jl."creditLocal"), 0)::text AS v
+        FROM journal_lines jl JOIN journal_entries je ON je."id" = jl."journalEntryId" JOIN accounts a ON a."id" = jl."accountId"
+       WHERE je."companyId" = ${companyId} AND je."status" = 'POSTED' AND a."systemKey" = 'ACCOUNTS_RECEIVABLE'`;
+    const unappliedCustomerCredits = [...(await getUnappliedCreditsByParty(companyId)).entries()]
+      .filter(([key]) => key.startsWith('CUSTOMER|'))
+      .reduce((t, [, v]) => t.plus(v), dec(0));
+    add('customer-ledger-ar-control', 'Customer Ledger total agrees with the Accounts Receivable account',
+      'What the customers owe on open invoices, less invoices credited beyond their value and credit notes not yet set against an invoice, against the receivables control account in the books.',
+      'Customer Ledger', dec(customers.totalOutstandingLocal).minus(customers.overCreditedLocal).minus(unappliedCustomerCredits), 'Accounts Receivable', dec(arControl?.v ?? 0));
+  }
+  add('dashboard-inventory-stock', 'Dashboard Inventory Value agrees with Stock on Hand',
+    'The dashboard card against the stock value on Stock on Hand: each container on hand at its landed cost.',
+    'Dashboard', dec(dash.inventoryValueLocal), 'Stock on Hand', dec(stock.total.stockValue.local));
+  if (fx.rate) {
+    const independentRate = fx.totalUsd.greaterThan(0) ? fx.totalLocal.dividedBy(fx.totalUsd).toDecimalPlaces(4) : dec(0);
+    add('dashboard-net-usd', 'Dashboard net profit in USD is the local figure ÷ the average PO rate',
+      `The dollars under Net Profit against ${local} net profit ÷ the purchase orders' average rate, worked out again from the orders.`,
+      'Dashboard (USD)', dec(dash.profit.netProfitLocal).dividedBy(fx.rate).toDecimalPlaces(2), 'Recalculated (USD)', dec(pnl.totals.netProfitLocal).dividedBy(independentRate).toDecimalPlaces(2));
+  }
+  const [commissionControl] = await prisma.$queryRaw<Array<{ v: string }>>`
+    SELECT COALESCE(SUM(jl."creditLocal" - jl."debitLocal"), 0)::text AS v
+      FROM journal_lines jl JOIN journal_entries je ON je."id" = jl."journalEntryId" JOIN accounts a ON a."id" = jl."accountId"
+     WHERE je."companyId" = ${companyId} AND je."status" = 'POSTED' AND a."systemKey" = 'AGENT_COMMISSION_PAYABLE'`;
+  add('dashboard-commission', 'Dashboard Commission Due agrees with the commission still owed in the books',
+    'The dashboard card against the Agent Commission Payable account: commission charged less what was paid or set off.',
+    'Dashboard', dec(dash.agents.commissionPayableLocal), 'Commission payable account', Decimal.max(dec(commissionControl?.v ?? 0), dec(0)));
 
   // Unpaid expenses: the schedule against its control account.
   // Agent commission is left to the agent checks: a journal entry can

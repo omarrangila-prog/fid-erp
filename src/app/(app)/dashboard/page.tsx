@@ -185,6 +185,22 @@ export default async function DashboardPage() {
     text: `≈ ${formatMoneyCompact(usd, 'USD')}`,
     title: source,
   });
+  /*
+   * The client's rule for the dashboard: the figure in the company's own
+   * currency first, then its dollars at ONE rate — the average of the
+   * purchase orders' rates, weighted by their dollar value — and the rate
+   * named under the card, opening the orders it came from.
+   */
+  const fxRate = data.fx.rate;
+  const fxText = fxRate ? `Average PO FX ${fxRate.toFixed(4)} ${local}/USD` : `No purchase-order rate yet — USD not shown`;
+  const fxNote = { text: fxText, href: '/reports/po-exchange-rate' };
+  const atPo = (amountLocal: ReturnType<typeof dec>, compact = true) =>
+    fxRate
+      ? {
+          text: `≈ ${(compact ? formatMoneyCompact : formatMoney)(amountLocal.dividedBy(fxRate), 'USD')}`,
+          title: `${formatMoney(amountLocal, local)} ÷ ${fxRate.toFixed(4)} (average purchase-order rate)`,
+        }
+      : null;
 
   // Nothing has been traded yet. Charts of nothing help no one, so the screen
   // becomes a set of next steps instead.
@@ -293,7 +309,7 @@ export default async function DashboardPage() {
             label="Sales"
             currency={local}
             value={formatMoneyCompact(data.profit.revenueLocal, local).replace(new RegExp(`^${local}\\s*`), '')}
-            equivalent={eq(data.profit.revenueUsd, 'Each invoice at its own rate')}
+            equivalent={atPo(data.profit.revenueLocal)}
             icon={TrendingUp}
             tone="sales"
             deltaPct={salesDeltaPct}
@@ -307,8 +323,8 @@ export default async function DashboardPage() {
         <KpiCard
           label="Customer Receivables"
           currency={local}
-          value={formatMoneyCompact(data.position.receivableLocal, local).replace(new RegExp(`^${local}\\s*`), '')}
-          equivalent={eq(data.position.receivableUsd, 'Each invoice at its own rate')}
+          value={formatMoneyCompact(data.customerReceivables.totalLocal, local).replace(new RegExp(`^${local}\\s*`), '')}
+          equivalent={atPo(data.customerReceivables.totalLocal)}
           icon={CircleDollarSign}
           tone="receivable"
           note={
@@ -317,14 +333,14 @@ export default async function DashboardPage() {
               : 'Nothing overdue'
           }
           noteTone={data.receivables.overdueCount > 0 ? 'danger' : 'muted'}
-          href="/finance/receivables"
+          href="/ledgers/customers"
         />
 
         <KpiCard
           label="Supplier Payables"
           currency={local}
           value={formatMoneyCompact(data.position.payableLocal, local).replace(new RegExp(`^${local}\\s*`), '')}
-          equivalent={eq(data.position.payableUsd, 'Each order at its own rate')}
+          equivalent={eq(data.position.payableUsd, 'What the suppliers are owed in dollars — the orders are in USD')}
           icon={HandCoins}
           tone="payable"
           note={`${data.payables.count} open contract${data.payables.count === 1 ? '' : 's'}`}
@@ -341,7 +357,7 @@ export default async function DashboardPage() {
             label="Agent Collections"
             currency={local}
             value={formatMoneyCompact(data.agents.holdingLocal, local).replace(new RegExp(`^${local}\\s*`), '')}
-            equivalent={eq(data.agents.holdingUsd, 'Each collection at its own rate')}
+            equivalent={atPo(data.agents.holdingLocal)}
             icon={HandCoins}
             tone="receivable"
             note={
@@ -361,7 +377,7 @@ export default async function DashboardPage() {
               new RegExp(`^${local}\\s*`),
               '',
             )}
-            equivalent={eq(data.agents.commissionPayableUsd, 'Each commission at its own rate')}
+            equivalent={atPo(data.agents.commissionPayableLocal)}
             icon={HandCoins}
             tone="payable"
             note="Charged to the shipments · not yet paid"
@@ -374,17 +390,10 @@ export default async function DashboardPage() {
           currency={showCost ? local : undefined}
           value={
             showCost
-              ? formatMoneyCompact(data.position.inventoryValueLocal, local).replace(new RegExp(`^${local}\\s*`), '')
+              ? formatMoneyCompact(data.inventoryValueLocal, local).replace(new RegExp(`^${local}\\s*`), '')
               : formatQuantityKg(data.position.availableKg)
           }
-          equivalent={
-            showCost
-              ? eq(
-                  data.position.inventoryValueUsd,
-                  'At historical cost: the purchase at its rate, each cost at its own',
-                )
-              : null
-          }
+          equivalent={showCost ? atPo(data.inventoryValueLocal) : null}
           icon={Boxes}
           tone="inventory"
           note={`${formatQuantityKg(data.position.availableKg)} on hand`}
@@ -408,8 +417,9 @@ export default async function DashboardPage() {
           <KpiCard
             label="Net Profit"
             currency={local}
-            value={formatMoneyCompact(data.profit.netProfitLocal, local).replace(new RegExp(`^${local}\\s*`), '')}
-            equivalent={eq(data.profit.netProfitUsd, 'The dollar books: each transaction at its own day’s rate, not this figure ÷ one rate')}
+            value={formatMoney(data.profit.netProfitLocal, local).replace(new RegExp(`^${local}\\s*`), '')}
+            equivalent={atPo(data.profit.netProfitLocal, false)}
+            fxNote={fxNote}
             icon={Coins}
             tone="profit"
             deltaPct={profitDeltaPct}

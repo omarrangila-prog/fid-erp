@@ -60,8 +60,15 @@ export default async function ReceivablesPage() {
     };
   });
 
-  const total = receivables.reduce((a, r) => a.plus(r.outstandingAmountUsd), ageing[0].amountUsd.minus(ageing[0].amountUsd));
-  const overdue = ageing.filter((a) => a.bucket !== 'CURRENT').reduce((a, b) => a.plus(b.amountUsd), total.minus(total));
+  // In the company's own currency — the figure the Customer Ledger and the
+  // dashboard show — each invoice at its own amount (a foreign-currency
+  // invoice at its own rate). Never a dollar total.
+  const local = user.activeCompany.localCurrency;
+  const localOf = (r: (typeof owed)[number]) => (r.currency === local ? r.outstandingAmount : r.outstandingAmountUsd.times(r.rateLocalPerUsd));
+  const bucketLocal = new Map<string, ReturnType<typeof toMoney>>();
+  for (const r of owed) bucketLocal.set(r.bucket, toMoney((bucketLocal.get(r.bucket) ?? toMoney(0)).plus(localOf(r))));
+  const total = toMoney(owed.reduce((a, r) => a.plus(localOf(r)), toMoney(0)));
+  const overdue = toMoney(owed.filter((r) => r.bucket !== 'CURRENT').reduce((a, r) => a.plus(localOf(r)), toMoney(0)));
 
   return (
     <div className="space-y-6">
@@ -72,10 +79,10 @@ export default async function ReceivablesPage() {
       />
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-6">
-        <StatCard label="Total outstanding" value={formatMoney(total, 'USD')} />
-        <StatCard label="Overdue" value={formatMoney(overdue, 'USD')} tone={overdue.greaterThan(0) ? 'negative' : 'default'} />
+        <StatCard label="Total outstanding" value={formatMoney(total, local)} />
+        <StatCard label="Overdue" value={formatMoney(overdue, local)} tone={overdue.greaterThan(0) ? 'negative' : 'default'} />
         {ageing.map((bucket) => (
-          <StatCard key={bucket.bucket} label={AGEING_LABELS[bucket.bucket]} value={formatMoney(bucket.amountUsd, 'USD')} />
+          <StatCard key={bucket.bucket} label={AGEING_LABELS[bucket.bucket]} value={formatMoney(bucketLocal.get(bucket.bucket) ?? 0, local)} />
         ))}
       </div>
 

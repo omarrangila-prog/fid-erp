@@ -35,6 +35,7 @@ export function KpiCard({
   href,
   linkLabel,
   equivalent,
+  fxNote,
 }: {
   label: string;
   /** Shown small before the figure, because a bare number is ambiguous here. */
@@ -50,6 +51,8 @@ export function KpiCard({
   linkLabel?: string;
   /** "≈ USD …" under the figure: the other currency, each document at its own rate. */
   equivalent?: { text: string; title: string } | null;
+  /** The rate the equivalent was worked out at, and where it comes from. */
+  fxNote?: { text: string; href: string } | null;
 }) {
   const rising = (deltaPct ?? 0) >= 0;
 
@@ -73,7 +76,8 @@ export function KpiCard({
       </div>
 
       <p className="mt-3 text-xs font-medium text-ink-muted">{label}</p>
-      <p className="tnum mt-0.5 text-xl font-semibold tracking-tight text-ink">
+      {/* A full figure (to the dirham) is longer than a compact one: smaller, so it stays inside the card. */}
+      <p className={cn('tnum mt-0.5 font-semibold tracking-tight text-ink', value.length > 9 ? 'text-base' : 'text-xl')}>
         {currency ? <span className="mr-1 text-sm font-medium text-ink-muted">{currency}</span> : null}
         {value}
       </p>
@@ -81,6 +85,11 @@ export function KpiCard({
         <p className="tnum text-[11px] text-ink-subtle" title={equivalent.title}>
           {equivalent.text}
         </p>
+      ) : null}
+      {fxNote ? (
+        <Link href={fxNote.href} className="tnum text-[11px] font-medium text-forest-700 hover:underline" data-testid="kpi-fx-note">
+          {fxNote.text}
+        </Link>
       ) : null}
 
       <div className="mt-auto pt-2">

@@ -3,6 +3,9 @@ import { VISIBLE_DOCUMENT_STATUSES } from '@/lib/constants';
 import { Decimal, dec, toMoney, toQuantity } from '@/lib/money';
 import { getFinancialPosition } from '@/lib/services/reports';
 import { getCompanyProfitSummary, getMonthlyProfitability } from '@/lib/services/profitability';
+import { getConsolidatedPoRate } from '@/lib/services/management-fx';
+import { getCustomerReceivablesSummary } from '@/lib/services/receivables';
+import { getInventoryValuation } from '@/lib/services/stock';
 import { getReceivables, getPayables, summariseAgeing } from '@/lib/services/receivables';
 import { SHIPMENT_STATUSES_IN_TRANSIT } from '@/lib/constants';
 import { getAgentSummaries, agentRelationship } from '@/lib/services/agent-account';
@@ -98,6 +101,19 @@ export async function getDashboard(params: { companyId: string; from?: Date; to?
       getAgentSummaries(params.companyId),
       getSalesSnapshot(params.companyId),
     ]);
+  /*
+   * The dashboard's own figures come from the same services as the pages
+   * they open — never a second formula: Customer Receivables is the Customer
+   * Ledger's total, Inventory Value is Stock on Hand's. Every dollar figure on
+   * the cards is the company-currency figure ÷ one rate, the average of the
+   * purchase orders' rates, which the dashboard names.
+   */
+  const [fx, customerReceivables, valuation] = await Promise.all([
+    getConsolidatedPoRate(params.companyId),
+    getCustomerReceivablesSummary(params.companyId),
+    getInventoryValuation(params.companyId),
+  ]);
+  const inventoryValueLocal = toMoney(valuation.reduce((t, l) => t.plus(l.valueLocal), new Decimal(0)));
 
   const startOfToday = (await getCompanyDay(prisma, params.companyId)).getTime();
 
@@ -133,6 +149,13 @@ export async function getDashboard(params: { companyId: string; from?: Date; to?
   const agentCommissionUsd = owed.reduce((sum, a) => sum.plus(a.commissionUsd), new Decimal(0));
 
   return {
+    fx,
+    customerReceivables: {
+      totalLocal: customerReceivables.totalOutstandingLocal,
+      overdueLocal: customerReceivables.totalOverdueLocal,
+      customersWithBalance: customerReceivables.customersWithBalance,
+    },
+    inventoryValueLocal,
     agents: {
       /** Agents holding collections, for the tile's note. */
       positions: holding.map((a) => ({ agentId: a.agentId, agentName: a.agentName })),

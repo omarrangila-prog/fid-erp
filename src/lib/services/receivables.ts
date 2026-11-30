@@ -751,3 +751,149 @@ function summarise(
     }))
     .sort((a, b) => a.partyName.localeCompare(b.partyName) || a.currency.localeCompare(b.currency));
 }
+
+// ---------------------------------------------------------------------------
+// Customer receivables summary: the Customer Ledger's total and its rows
+// ---------------------------------------------------------------------------
+
+export type CustomerReceivableSummaryRow = {
+  customerId: string;
+  customerName: string;
+  /** The currency the invoices are in. A customer invoiced in two currencies has two rows. */
+  currency: string;
+  invoiceCount: number;
+  openInvoiceCount: number;
+  invoiced: Decimal;
+  /** Payments (and write-offs) received against the invoices. */
+  received: Decimal;
+  /** Credit notes against the invoices: not money, but no longer owed. */
+  credited: Decimal;
+  outstanding: Decimal;
+  overdue: Decimal;
+  /** The same in the company's currency, each invoice at its own rate. */
+  outstandingLocal: Decimal;
+  overdueLocal: Decimal;
+};
+
+export type CustomerReceivablesSummary = {
+  localCurrency: string;
+  rows: CustomerReceivableSummaryRow[];
+  /** What customers owe on open invoices, in the company's currency. */
+  totalOutstandingLocal: Decimal;
+  totalOverdueLocal: Decimal;
+  customersWithBalance: number;
+  /** Per invoice currency, never added across currencies. */
+  byCurrency: Array<{ currency: string; outstanding: Decimal; overdue: Decimal }>;
+  /** Money customers paid ahead, held on Customer Advances — not set against anyone's invoices. */
+  advancesLocal: Decimal;
+  advancesByCustomer: Map<string, Decimal>;
+  /**
+   * Invoices credited (or paid) beyond their value: the customer is owed the
+   * excess back. Shown as a credit, never netted off another invoice's balance.
+   */
+  overCreditedLocal: Decimal;
+};
+
+/**
+ * Every customer's open balance and the company's total — the one figure the
+ * Customer Ledger, the dashboard and the reconciliation monitor all read.
+ *
+ * Built from the same open-invoice rows as the receivables page: each invoice
+ * less what was received and credited against it, so a part-paid invoice
+ * counts for what is left, a paid one not at all, and an agent's collection
+ * settles the customer like any receipt. Advances are kept apart, customer by
+ * customer, and never used to reduce someone else's balance.
+ */
+export async function getCustomerReceivablesSummary(companyId: string): Promise<CustomerReceivablesSummary> {
+  const [company, rows, today] = await Promise.all([
+    prisma.company.findUniqueOrThrow({ where: { id: companyId }, select: { localCurrency: true } }),
+    getReceivables({ companyId }),
+    getCompanyDay(prisma, companyId),
+  ]);
+  const local = company.localCurrency.toUpperCase();
+  const toLocal = (r: ReceivableRow, amount: Decimal, usd: Decimal) => (r.currency.toUpperCase() === local ? amount : usd.times(r.rateLocalPerUsd));
+
+  const byKey = new Map<string, CustomerReceivableSummaryRow>();
+  let overCredited = new Decimal(0);
+  for (const r of rows) {
+    if (r.outstandingAmount.isNegative()) overCredited = overCredited.plus(toLocal(r, r.outstandingAmount.negated(), r.outstandingAmountUsd.negated()));
+    const key = `${r.customerId}|${r.currency}`;
+    const row =
+      byKey.get(key) ??
+      ({
+        customerId: r.customerId,
+        customerName: r.customerName,
+        currency: r.currency,
+        invoiceCount: 0,
+        openInvoiceCount: 0,
+        invoiced: new Decimal(0),
+        received: new Decimal(0),
+        credited: new Decimal(0),
+        outstanding: new Decimal(0),
+        overdue: new Decimal(0),
+        outstandingLocal: new Decimal(0),
+        overdueLocal: new Decimal(0),
+      } satisfies CustomerReceivableSummaryRow);
+    const outstanding = Decimal.max(r.outstandingAmount, 0);
+    const outstandingLocal = toLocal(r, outstanding, Decimal.max(r.outstandingAmountUsd, 0));
+    const isOverdue = r.dueDate !== null && r.dueDate.getTime() < today.getTime() && outstanding.greaterThan(0);
+    row.invoiceCount += 1;
+    if (outstanding.greaterThan(0)) row.openInvoiceCount += 1;
+    row.invoiced = row.invoiced.plus(r.originalAmount);
+    row.received = row.received.plus(r.paidAmount).minus(r.creditedAmount);
+    row.credited = row.credited.plus(r.creditedAmount);
+    row.outstanding = row.outstanding.plus(outstanding);
+    row.outstandingLocal = row.outstandingLocal.plus(outstandingLocal);
+    if (isOverdue) {
+      row.overdue = row.overdue.plus(outstanding);
+      row.overdueLocal = row.overdueLocal.plus(outstandingLocal);
+    }
+    byKey.set(key, row);
+  }
+  const summaryRows = [...byKey.values()]
+    .map((r) => ({
+      ...r,
+      invoiced: toMoney(r.invoiced),
+      received: toMoney(r.received),
+      credited: toMoney(r.credited),
+      outstanding: toMoney(r.outstanding),
+      overdue: toMoney(r.overdue),
+      outstandingLocal: toMoney(r.outstandingLocal),
+      overdueLocal: toMoney(r.overdueLocal),
+    }))
+    .sort((a, b) => b.outstandingLocal.comparedTo(a.outstandingLocal) || a.customerName.localeCompare(b.customerName));
+
+  const currencies = new Map<string, { currency: string; outstanding: Decimal; overdue: Decimal }>();
+  for (const r of summaryRows) {
+    const c = currencies.get(r.currency) ?? { currency: r.currency, outstanding: new Decimal(0), overdue: new Decimal(0) };
+    c.outstanding = c.outstanding.plus(r.outstanding);
+    c.overdue = c.overdue.plus(r.overdue);
+    currencies.set(r.currency, c);
+  }
+
+  // Advances: what each customer paid ahead, on the Customer Advances account.
+  const advanceRows = await prisma.$queryRaw<Array<{ customerId: string; local: string }>>`
+    SELECT jl."customerId", SUM(jl."creditLocal" - jl."debitLocal")::text AS local
+      FROM journal_lines jl
+      JOIN journal_entries je ON je."id" = jl."journalEntryId" AND je."status" = 'POSTED'
+      JOIN accounts a ON a."id" = jl."accountId"
+     WHERE je."companyId" = ${companyId} AND a."systemKey" = 'CUSTOMER_ADVANCES' AND jl."customerId" IS NOT NULL
+     GROUP BY jl."customerId"`;
+  const advancesByCustomer = new Map<string, Decimal>();
+  for (const a of advanceRows) {
+    const v = toMoney(a.local);
+    if (v.greaterThan('0.004')) advancesByCustomer.set(a.customerId, v);
+  }
+
+  return {
+    localCurrency: company.localCurrency,
+    rows: summaryRows,
+    totalOutstandingLocal: toMoney(summaryRows.reduce((t, r) => t.plus(r.outstandingLocal), new Decimal(0))),
+    totalOverdueLocal: toMoney(summaryRows.reduce((t, r) => t.plus(r.overdueLocal), new Decimal(0))),
+    customersWithBalance: new Set(summaryRows.filter((r) => r.outstanding.greaterThan(0)).map((r) => r.customerId)).size,
+    byCurrency: [...currencies.values()].map((c) => ({ ...c, outstanding: toMoney(c.outstanding), overdue: toMoney(c.overdue) })),
+    advancesLocal: toMoney([...advancesByCustomer.values()].reduce((t, v) => t.plus(v), new Decimal(0))),
+    advancesByCustomer,
+    overCreditedLocal: toMoney(overCredited),
+  };
+}
