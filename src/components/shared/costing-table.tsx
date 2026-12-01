@@ -3,6 +3,12 @@ import type { BatchCosting } from '@/lib/services/landed-cost';
 import { formatMoney, formatQuantityKg } from '@/lib/format';
 import { dec, sum, type DecimalInput } from '@/lib/money';
 import { Table, TableWrap, TBody, TD, TFoot, TH, THead, TR } from '@/components/ui/table';
+import { orderUsd } from '@/lib/management-usd';
+
+/** A batch's dollars for a local figure — at its order's rate in Morocco and Pakistan. */
+function usdFor(row: BatchCosting, local: DecimalInput, stored: DecimalInput) {
+  return orderUsd({ localCurrency: row.localCurrency, rateLocalPerUsd: row.rateLocalPerUsd, local, stored });
+}
 
 /**
  * What this coffee cost, wherever the coffee appears.
@@ -36,7 +42,7 @@ export function CostingTable({
   const totalKg = sum(rows.map((r) => dec(r.orderedKg)));
   const totalPurchase = sum(rows.map((r) => dec(r.purchaseUsd)));
   const totalExpenseLocal = sum(rows.map((r) => dec(r.allocatedExpenseLocal)));
-  const totalExpenseUsd = sum(rows.map((r) => dec(r.allocatedExpenseUsd)));
+  const totalExpenseUsd = sum(rows.map((r) => usdFor(r, r.allocatedExpenseLocal, r.allocatedExpenseUsd)));
   /*
    * Each figure in the company's currency with its dollars underneath, in one
    * cell. Both are the batch's own — its purchase at the contract rate and its
@@ -50,7 +56,7 @@ export function CostingTable({
       )}
     </>
   );
-  const totalLandedUsd = sum(rows.map((r) => dec(r.landedUsd)));
+  const totalLandedUsd = sum(rows.map((r) => usdFor(r, r.landedLocal, r.landedUsd)));
   const totalLandedLocal = sum(rows.map((r) => dec(r.landedLocal)));
   /*
    * Each line's real share of the job's charges.
@@ -62,7 +68,7 @@ export function CostingTable({
    * total, or nothing when the job carries no charges to share.
    */
   const shareOf = (row: BatchCosting) =>
-    totalExpenseUsd.isZero() ? null : dec(row.allocatedExpenseUsd).dividedBy(totalExpenseUsd).times(100);
+    totalExpenseUsd.isZero() ? null : usdFor(row, row.allocatedExpenseLocal, row.allocatedExpenseUsd).dividedBy(totalExpenseUsd).times(100);
 
   return (
     <TableWrap>
@@ -104,16 +110,16 @@ export function CostingTable({
               <TD numeric>{formatQuantityKg(row.orderedKg)}</TD>
               <TD numeric>{formatMoney(row.purchaseUsd, 'USD')}</TD>
               <TD numeric>
-                {both(row.allocatedExpenseLocal, row.allocatedExpenseUsd)}
+                {both(row.allocatedExpenseLocal, usdFor(row, row.allocatedExpenseLocal, row.allocatedExpenseUsd))}
                 {rows.length > 1 && shareOf(row) ? (
                   <span className="block text-[11px] text-ink-subtle">
                     {shareOf(row)!.toFixed(shareOf(row)!.lessThan(10) ? 1 : 0)}% of the job
                   </span>
                 ) : null}
               </TD>
-              <TD numeric>{both(row.landedLocal, row.landedUsd)}</TD>
+              <TD numeric>{both(row.landedLocal, usdFor(row, row.landedLocal, row.landedUsd))}</TD>
               <TD numeric className="font-semibold text-forest-800">
-                {both(row.landedPerKgLocal, row.landedPerKgUsd)}
+                {both(row.landedPerKgLocal, usdFor(row, row.landedPerKgLocal, row.landedPerKgUsd))}
               </TD>
             </TR>
           ))}
@@ -147,12 +153,12 @@ export function CostingSummary({ row }: { row: BatchCosting }) {
         {
           label: `Shared shipment cost`,
           value: formatMoney(row.allocatedExpenseLocal, local),
-          sub: `${formatMoney(row.allocatedExpenseUsd, 'USD')} of the job's charges`,
+          sub: `${formatMoney(usdFor(row, row.allocatedExpenseLocal, row.allocatedExpenseUsd), 'USD')} of the job's charges`,
         },
         {
           label: `Landed cost / KG`,
           value: formatMoney(row.landedPerKgLocal, local),
-          sub: `${formatMoney(row.landedPerKgUsd, 'USD')} per KG`,
+          sub: `${formatMoney(usdFor(row, row.landedPerKgLocal, row.landedPerKgUsd), 'USD')} per KG`,
         },
         {
           label: 'Stock value',

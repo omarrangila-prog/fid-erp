@@ -4,7 +4,7 @@ import { PERMISSIONS } from '@/lib/constants';
 import { prisma } from '@/lib/db';
 import { formatDate, formatMoney } from '@/lib/format';
 import { equivalentText } from '@/lib/dual-currency';
-import { getRateDefaults } from '@/lib/services/exchange-rate';
+import { getFormRateDefaults } from '@/lib/services/exchange-rate';
 import { getUnpaidExpenseLedger, getSetOffSources, UNPAID_STATUS_LABEL, type AgeBucket } from '@/lib/services/unpaid-expenses';
 import { PageHeader } from '@/components/shared/page-header';
 import { PrintButton } from '@/components/shared/print-button';
@@ -55,7 +55,7 @@ export default async function UnpaidExpensesPage({
           select: { id: true, name: true, currency: true, accountType: true },
         })
       : Promise.resolve([]),
-    getRateDefaults(companyId),
+    getFormRateDefaults(companyId),
     canSettle
       ? Promise.all(openCurrencies.map(async (code) => [code, await getSetOffSources(companyId, code)] as const))
       : Promise.resolve([]),

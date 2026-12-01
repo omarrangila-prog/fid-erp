@@ -23,6 +23,7 @@ export default async function NewExpensePage({ searchParams }: { searchParams: P
       <ExpenseForm
         categories={options.categories}
         shipments={options.shipments}
+        shipmentRates={options.shipmentRates}
         agents={options.agents}
         vendors={options.vendors}
         ledgerAccounts={options.ledgerAccounts}

@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import { requirePageAccess, can } from '@/lib/auth/guards';
 import { PERMISSIONS } from '@/lib/constants';
-import { getRateDefaults } from '@/lib/services/exchange-rate';
+import { getFormRateDefaults } from '@/lib/services/exchange-rate';
 import { prisma } from '@/lib/db';
 import { PageHeader } from '@/components/shared/page-header';
 import { PrerequisiteGate, anyMissing, type Prerequisite } from '@/components/shared/prerequisite-gate';
@@ -82,7 +82,7 @@ export default async function NewPurchasePage() {
     defaultUnit: i.defaultUnit,
   }));
 
-  const rates = await getRateDefaults(user.activeCompany.id);
+  const rates = await getFormRateDefaults(user.activeCompany.id);
 
   return (
     <div className="space-y-6">

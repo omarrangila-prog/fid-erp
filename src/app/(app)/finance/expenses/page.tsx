@@ -9,6 +9,9 @@ import { dec, type Decimal } from '@/lib/money';
 import { getWarehouseLabels } from '@/lib/services/stock';
 import { listDueRecurring } from '@/lib/services/recurring-expense';
 import { equivalentText } from '@/lib/dual-currency';
+import { sellsInLocalCurrencyOnly } from '@/lib/company-currencies';
+import { getConsolidatedPoRate } from '@/lib/services/management-fx';
+import { effectiveLocalRate } from '@/lib/purchase-fx';
 import { getExpenseSettlements, type ExpenseSettlement } from '@/lib/services/expense-settlement';
 import { Callout } from '@/components/ui/feedback';
 import { PageHeader } from '@/components/shared/page-header';
@@ -45,7 +48,7 @@ export default async function ExpensesPage({
           select: {
             id: true,
             jobNumber: true,
-            purchaseContract: { select: { contractReference: true } },
+            purchaseContract: { select: { contractReference: true, rateLocalPerUsd: true, actualRateLocalPerUsd: true } },
           },
         },
         cashBankAccount: { select: { name: true } },
@@ -68,6 +71,15 @@ export default async function ExpensesPage({
    */
   const settlements = await getExpenseSettlements(companyId, expenses);
   const local = user.activeCompany.localCurrency;
+  /*
+   * Morocco and Pakistan: a cost in their own money reads its dollars at the
+   * purchase-order rate — its shipment's own order, or the orders' average
+   * for a general cost — so they follow the order when its rate is corrected.
+   */
+  const localOnly = sellsInLocalCurrencyOnly(local);
+  const poFx = localOnly ? await getConsolidatedPoRate(companyId) : null;
+  const orderRateOf = (e: (typeof expenses)[number]) =>
+    e.shipment?.purchaseContract ? effectiveLocalRate(e.shipment.purchaseContract) : (poFx?.rate ?? e.rateLocalPerUsd);
 
   const rows: ExpenseRow[] = expenses.map((e) => ({
     id: e.id,
@@ -82,7 +94,10 @@ export default async function ExpensesPage({
     amount: formatMoney(e.amount, e.currency),
     amountSort: Number(e.amountUsd),
     amountUsd: formatMoney(e.amountUsd, 'USD'),
-    amountEquivalent: equivalentText({ amount: e.amount, currency: e.currency, localCurrency: local, amountUsd: e.amountUsd, amountLocal: e.amountLocal, rateLocalPerUsd: e.rateLocalPerUsd }),
+    amountEquivalent:
+      localOnly && e.currency === local
+        ? equivalentText({ amount: e.amount, currency: local, localCurrency: local, rateLocalPerUsd: orderRateOf(e) })
+        : equivalentText({ amount: e.amount, currency: e.currency, localCurrency: local, amountUsd: e.amountUsd, amountLocal: e.amountLocal, rateLocalPerUsd: e.rateLocalPerUsd }),
     ...paymentFields(settlements.get(e.id), e),
     // Owed to an agent is settled through the agent's account, not here.
     needsPayment: Boolean(

@@ -16,6 +16,7 @@ import { FormError } from '@/components/shared/form-error';
 import { DualText } from '@/components/shared/dual-text';
 import { dec, tryDec } from '@/lib/money';
 import { formatMoney, todayInputValue } from '@/lib/format';
+import { sellsInLocalCurrencyOnly } from '@/lib/company-currencies';
 import { settleUnpaidExpenseAction } from '@/server/actions/finance-actions';
 
 type Equivalent = { text: string; title: string } | null;
@@ -368,11 +369,13 @@ function SettleDialog({
   const [chequeDate, setChequeDate] = React.useState('');
   const [bankName, setBankName] = React.useState('');
   const [beneficiary, setBeneficiary] = React.useState(row.partyKind === 'GENERAL' ? '' : row.partyName);
-  const [rate, setRate] = React.useState(defaultRate);
+  const usd = row.currency === 'USD';
+  // Morocco and Pakistan type no rate: a cost is settled at the rate it was booked at.
+  const autoRate = sellsInLocalCurrencyOnly(localCurrency) && (usd || row.currency === localCurrency);
+  const [rate, setRate] = React.useState(autoRate ? row.rateLocalPerUsd : defaultRate);
   const [memo, setMemo] = React.useState('');
 
   const agentOwed = row.partyKind === 'AGENT';
-  const usd = row.currency === 'USD';
   const drawers = accounts.filter((a) =>
     method === 'CASH' ? a.accountType === 'CASH' || a.accountType === 'PETTY_CASH' : a.accountType === 'BANK',
   );
@@ -574,14 +577,22 @@ function SettleDialog({
             <Field label="Amount" htmlFor="settleAmount" required hint={`Up to ${row.outstanding}. Less leaves the rest outstanding.`}>
               <MoneyInput id="settleAmount" currency={row.currency} value={amount} onChange={(e) => setAmount(e.target.value)} />
             </Field>
-            <Field
-              label={usd ? `Rate (${localCurrency} per 1 USD)` : `Rate (${row.currency} per 1 USD)`}
-              htmlFor="settleRate"
-              required
-              hint="The rate on the settlement date. The cost keeps its own."
-            >
-              <Input id="settleRate" inputMode="decimal" value={rate} onChange={(e) => setRate(e.target.value)} />
-            </Field>
+            {autoRate ? (
+              <Field label="USD rate" hint="The cost's own rate, from its purchase order.">
+                <div className="tnum flex h-10 items-center rounded-lg border border-line bg-paper px-3 text-sm text-ink-muted">
+                  {Number(rate).toFixed(4)} {localCurrency} per USD
+                </div>
+              </Field>
+            ) : (
+              <Field
+                label={usd ? `Rate (${localCurrency} per 1 USD)` : `Rate (${row.currency} per 1 USD)`}
+                htmlFor="settleRate"
+                required
+                hint="The rate on the settlement date. The cost keeps its own."
+              >
+                <Input id="settleRate" inputMode="decimal" value={rate} onChange={(e) => setRate(e.target.value)} />
+              </Field>
+            )}
           </div>
 
           <Field label="Memo" htmlFor="settleMemo">

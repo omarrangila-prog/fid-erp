@@ -1,6 +1,6 @@
 'use client';
 
-import { transactionCurrencies, CURRENCY_NAMES } from '@/lib/company-currencies';
+import { transactionCurrencies, sellsInLocalCurrencyOnly, CURRENCY_NAMES } from '@/lib/company-currencies';
 import * as React from 'react';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
@@ -316,7 +316,14 @@ function SettlementSheet({
             />
           </Field>
 
-          {form.currency !== 'USD' ? (
+          {form.currency !== 'USD' && sellsInLocalCurrencyOnly(localCurrency) && form.currency === localCurrency ? (
+            // Morocco and Pakistan: the rate comes from the purchase orders, never typed here.
+            <Field label="USD rate" hint="The purchase orders’ average rate.">
+              <div className="tnum flex h-10 items-center rounded-lg border border-line bg-paper px-3 text-sm text-ink-muted">
+                {Number(form.rateToUsd).toFixed(4)} {localCurrency} per USD
+              </div>
+            </Field>
+          ) : form.currency !== 'USD' ? (
             <Field label={`Rate (${form.currency} per USD)`} required>
               <Input value={form.rateToUsd} onChange={(e) => set({ rateToUsd: e.target.value })} className="tnum" />
             </Field>

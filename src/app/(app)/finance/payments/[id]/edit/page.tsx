@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import { notFound, redirect } from 'next/navigation';
 import { requirePageAccess, can } from '@/lib/auth/guards';
 import { PERMISSIONS } from '@/lib/constants';
-import { getRateDefaults } from '@/lib/services/exchange-rate';
+import { getFormRateDefaults } from '@/lib/services/exchange-rate';
 import { prisma } from '@/lib/db';
 import { getPayables } from '@/lib/services/receivables';
 import { toDateInputValue } from '@/lib/format';
@@ -52,7 +52,7 @@ export default async function EditPaymentPage({ params }: { params: Promise<{ id
       select: { id: true, name: true, code: true, currency: true, accountType: true },
     }),
     getPayables({ companyId, onlyOutstanding: true }),
-    getRateDefaults(companyId),
+    getFormRateDefaults(companyId),
     prisma.purchaseContract.findMany({
       where: { id: { in: allocatedContractIds } },
       select: { id: true, contractNumber: true, contractReference: true, contractDate: true, currency: true, vendorId: true, totalValue: true },
@@ -74,6 +74,7 @@ export default async function EditPaymentPage({ params }: { params: Promise<{ id
       currency: p.currency,
       outstanding: p.outstandingAmount.toString(),
       vendorId: p.vendorId,
+      rateLocalPerUsd: p.rateLocalPerUsd.toString(),
     }));
 
   // What this payment already settled, which the outstanding list no longer has.

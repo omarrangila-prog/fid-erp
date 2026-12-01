@@ -16,7 +16,7 @@ import { dec, tryDec, toMoney, sum, Decimal } from '@/lib/money';
 import { formatMoney, formatQuantityKg, todayInputValue } from '@/lib/format';
 import { saveCreditNoteAction } from '@/server/actions/compliance-actions';
 import { useSaveAndOpen } from '@/lib/use-save-and-open';
-import { transactionCurrencies } from '@/lib/company-currencies';
+import { transactionCurrencies, sellsInLocalCurrencyOnly } from '@/lib/company-currencies';
 
 export type CreditParty = { id: string; name: string; currency: string };
 export type CreditDocument = {
@@ -115,6 +115,7 @@ export function CreditNoteForm({
   const [currency, setCurrency] = React.useState(parties[0]?.currency ?? 'USD');
   const [rateToUsd, setRateToUsd] = React.useState('1');
   const [rateLocalPerUsd, setRateLocalPerUsd] = React.useState(defaultRateLocalPerUsd);
+  const autoRate = sellsInLocalCurrencyOnly(localCurrency) && currency === localCurrency;
   const [reason, setReason] = React.useState('');
   const [reference, setReference] = React.useState('');
   const [notes, setNotes] = React.useState('');
@@ -274,7 +275,8 @@ export function CreditNoteForm({
       salesInvoiceId: type === 'CUSTOMER' ? (documentId ?? '') : '',
       purchaseContractId: type === 'VENDOR' ? (documentId ?? '') : '',
       currency,
-      rateToUsd,
+      // Morocco and Pakistan: a note in their own money carries the purchase orders' rate, never typed.
+      rateToUsd: autoRate ? rateLocalPerUsd : rateToUsd,
       rateLocalPerUsd,
       reason,
       reference,
@@ -407,17 +409,27 @@ export function CreditNoteForm({
                 ))}
               </Select>
             </Field>
-            <Field label="Rate to USD" required hint={`Units of ${currency} per 1 USD.`}>
-              <Input
-                value={rateToUsd}
-                onChange={(e) => setRateToUsd(e.target.value)}
-                inputMode="decimal"
-                disabled={currency === 'USD'}
-              />
-            </Field>
-            <Field label={`Rate to ${localCurrency}`} required hint={`Units of ${localCurrency} per 1 USD.`}>
-              <Input value={rateLocalPerUsd} onChange={(e) => setRateLocalPerUsd(e.target.value)} inputMode="decimal" />
-            </Field>
+            {autoRate ? (
+              <Field label="USD rate" hint="The purchase orders’ average rate.">
+                <div className="tnum flex h-10 items-center rounded-lg border border-line bg-paper px-3 text-sm text-ink-muted">
+                  {Number(rateLocalPerUsd).toFixed(4)} {localCurrency} per USD
+                </div>
+              </Field>
+            ) : (
+              <>
+                <Field label="Rate to USD" required hint={`Units of ${currency} per 1 USD.`}>
+                  <Input
+                    value={rateToUsd}
+                    onChange={(e) => setRateToUsd(e.target.value)}
+                    inputMode="decimal"
+                    disabled={currency === 'USD'}
+                  />
+                </Field>
+                <Field label={`Rate to ${localCurrency}`} required hint={`Units of ${localCurrency} per 1 USD.`}>
+                  <Input value={rateLocalPerUsd} onChange={(e) => setRateLocalPerUsd(e.target.value)} inputMode="decimal" />
+                </Field>
+              </>
+            )}
           </FieldGroup>
         </CardContent>
       </Card>

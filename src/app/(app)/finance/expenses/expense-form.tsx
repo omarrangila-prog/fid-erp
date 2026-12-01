@@ -1,6 +1,6 @@
 'use client';
 
-import { transactionCurrencies, CURRENCY_NAMES } from '@/lib/company-currencies';
+import { transactionCurrencies, sellsInLocalCurrencyOnly, CURRENCY_NAMES } from '@/lib/company-currencies';
 import * as React from 'react';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
@@ -80,6 +80,7 @@ export function ExpenseForm({
   localCurrency,
   defaultLocalRate,
   ratesByCurrency,
+  shipmentRates = {},
   defaultShipmentId,
   canPost = true,
   traceByShipment,
@@ -101,6 +102,8 @@ export function ExpenseForm({
   localCurrency: string;
   defaultLocalRate: string;
   ratesByCurrency: Record<string, string>;
+  /** Each shipment record's purchase-order rate (local per USD). */
+  shipmentRates?: Record<string, string>;
   defaultShipmentId?: string;
   canPost?: boolean;
   traceByShipment?: Record<string, ShipmentTrace>;
@@ -201,6 +204,15 @@ export function ExpenseForm({
   }
 
   const isForeign = form.currency !== 'USD';
+  /*
+   * Morocco and Pakistan enter the dollar rate once, on the purchase order. A
+   * cost in dirhams or rupees (or in dollars) asks for none: it carries its
+   * shipment's order rate, or the orders' average for a general cost. An
+   * expense being corrected keeps the rate it was saved with.
+   */
+  const autoRate = sellsInLocalCurrencyOnly(localCurrency) && (form.currency === localCurrency || form.currency === 'USD');
+  const orderRate = kind === 'SHIPMENT' && form.shipmentId ? shipmentRates[form.shipmentId] : undefined;
+  const autoLocalRate = (initial?.id ? initial.rateLocalPerUsd : undefined) || orderRate || defaultLocalRate;
   // Paid, but settled against another account in the books: no drawer moves.
   const isLedger = form.paymentMethod === 'LEDGER_TRANSFER';
   /** Who an unpaid cost is owed to: nobody yet, an agent, or a supplier. */
@@ -239,11 +251,12 @@ export function ExpenseForm({
   const amountUsd = React.useMemo(() => {
     if (!form.amount) return dec(0);
     try {
-      return isForeign ? convertToUsd(form.amount, form.rateToUsd || '1', form.currency) : tryDec(form.amount);
+      const rate = autoRate && form.currency === localCurrency ? autoLocalRate : form.rateToUsd;
+      return isForeign ? convertToUsd(form.amount, rate || '1', form.currency) : tryDec(form.amount);
     } catch {
       return dec(0);
     }
-  }, [form.amount, form.rateToUsd, form.currency, isForeign]);
+  }, [form.amount, form.rateToUsd, form.currency, isForeign, autoRate, autoLocalRate, localCurrency]);
 
   /**
    * `thenWhat` decides where the user lands.
@@ -299,11 +312,11 @@ export function ExpenseForm({
       payableToAgentId: settlement === 'UNPAID' ? (form.payableToAgentId ?? '') : '',
       currency: form.currency,
       amount: form.amount,
-      rateToUsd: isForeign ? form.rateToUsd : '1',
+      rateToUsd: !isForeign ? '1' : autoRate ? autoLocalRate : form.rateToUsd,
       // A voucher in the company's own currency carries one rate, and it is
       // the voucher's. Sending the other would be sending a number the user
       // was never shown.
-      rateLocalPerUsd: form.currency === localCurrency ? form.rateToUsd || '1' : form.rateLocalPerUsd,
+      rateLocalPerUsd: autoRate ? autoLocalRate : form.currency === localCurrency ? form.rateToUsd || '1' : form.rateLocalPerUsd,
       paymentMethod: form.paymentMethod,
       cashBankAccountId: paidFrom,
       ...ledgerTargetPayload(
@@ -784,7 +797,13 @@ export function ExpenseForm({
             </Field>
           ) : null}
 
-          {isForeign ? (
+          {autoRate ? (
+            <Field label="USD rate" hint={orderRate ? "This shipment's purchase-order rate." : 'The purchase orders’ average rate.'}>
+              <div className="tnum flex h-10 items-center rounded-lg border border-line bg-paper px-3 text-sm text-ink-muted" data-testid="expense-auto-rate">
+                {Number(autoLocalRate).toFixed(4)} {localCurrency} per USD
+              </div>
+            </Field>
+          ) : isForeign ? (
             <Field label={`Rate (${form.currency} per 1 USD)`} required error={fieldIssues.rateToUsd}>
               <Input value={form.rateToUsd} onChange={(e) => setForm({ ...form, rateToUsd: e.target.value })} className="tnum text-right" />
             </Field>
@@ -800,7 +819,7 @@ export function ExpenseForm({
             only when the voucher is in neither USD nor the company's currency,
             which is the one case where the two genuinely differ.
           */}
-          {form.currency !== localCurrency ? (
+          {form.currency !== localCurrency && !autoRate ? (
             <Field
               label={`Rate (${localCurrency} per 1 USD)`}
               required

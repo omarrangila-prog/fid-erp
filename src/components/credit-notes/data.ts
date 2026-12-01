@@ -4,7 +4,7 @@ import { VISIBLE_DOCUMENT_STATUSES } from '@/lib/constants';
 import { dec, toMoney } from '@/lib/money';
 import { formatMoney, formatDate, formatQuantityKg } from '@/lib/format';
 import { getTaxSettings, listTaxCodes, supplierGrossPayable } from '@/lib/services/tax';
-import { getRateDefaults } from '@/lib/services/exchange-rate';
+import { getFormRateDefaults } from '@/lib/services/exchange-rate';
 import { getWarehouseLabels, joinWarehouseNames } from '@/lib/services/stock';
 import type { CreditNoteRow } from '@/components/credit-notes/credit-notes-client';
 import type {
@@ -70,7 +70,7 @@ export async function loadCreditNoteFormData(companyId: string, type: 'CUSTOMER'
   const taxSettings = await getTaxSettings(companyId);
 
   const [rates, parties, warehouses, taxCodes, company] = await Promise.all([
-    getRateDefaults(companyId),
+    getFormRateDefaults(companyId),
     type === 'CUSTOMER'
       ? prisma.customer
           .findMany({

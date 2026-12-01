@@ -16,7 +16,7 @@ import { windowLedger } from '@/lib/ledger-window';
 
 const AGENT_LEDGER_COLUMNS: LedgerColumnKey[] = ['reference', 'jv', 'type', 'shipment', 'invoice', 'party', 'status', 'createdBy'];
 import Link from 'next/link';
-import { getRateDefaults } from '@/lib/services/exchange-rate';
+import { getFormRateDefaults } from '@/lib/services/exchange-rate';
 import { formatMoney } from '@/lib/format';
 import { PageHeader } from '@/components/shared/page-header';
 import { PrintButton } from '@/components/shared/print-button';
@@ -68,7 +68,7 @@ export default async function AgentLedgerPage({
       orderBy: [{ accountType: 'asc' }, { name: 'asc' }],
       select: { id: true, name: true, code: true, currency: true },
     }),
-    getRateDefaults(companyId),
+    getFormRateDefaults(companyId),
     // The same man's customer record, where he also buys for himself.
     prisma.customer.findFirst({
       where: { companyId, agentId: id },

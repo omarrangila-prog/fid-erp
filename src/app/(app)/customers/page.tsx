@@ -5,7 +5,7 @@ import { prisma } from '@/lib/db';
 import { getReceivables } from '@/lib/services/receivables';
 import { formatMoney, formatDate } from '@/lib/format';
 import { PageHeader } from '@/components/shared/page-header';
-import { getRateDefaults } from '@/lib/services/exchange-rate';
+import { getFormRateDefaults } from '@/lib/services/exchange-rate';
 import { CustomersClient, type CustomerRow } from '@/app/(app)/customers/customers-client';
 import { agentScope, customerScopeWhere } from '@/lib/auth/scope';
 
@@ -53,7 +53,7 @@ export default async function CustomersPage({
       FROM sales_invoices si
       WHERE si."companyId" = ${companyId} AND si."status" = 'POSTED'
       GROUP BY si."customerId", si."currency"`,
-    getRateDefaults(companyId),
+    getFormRateDefaults(companyId),
   ]);
 
   const tradedByCustomer = new Map(traded.map((row) => [row.customerId, row]));

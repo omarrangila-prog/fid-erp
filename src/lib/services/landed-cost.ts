@@ -6,6 +6,7 @@ import { batchLandedLocal, getCapitalisedRates, getOrderFxTransactions, summaris
 import { getShipmentProfitability } from '@/lib/services/profitability';
 import { Decimal, dec, toMoney, toUnitCost, allocateProportionally, sum, toQuantity, convertFromUsd, KG_PER_MT } from '@/lib/money';
 import { effectiveLocalRate } from '@/lib/purchase-fx';
+import { orderUsd } from '@/lib/management-usd';
 import { BusinessRuleError } from '@/lib/errors';
 import { lockBatch } from '@/lib/services/inventory';
 
@@ -919,9 +920,10 @@ export async function getShipmentCostingIndex(companyId: string): Promise<Map<st
   const index = new Map<string, ShipmentListCosting>();
   for (const row of rows) {
     const goodsUsd = toMoney(row.goodsUsd);
-    const expenseUsd = toMoney(row.expenseUsd);
     const expenseLocal = toMoney(row.expenseLocal);
     const rateLocalPerUsd = dec(row.rateLocalPerUsd);
+    // Morocco and Pakistan: the shipment's costs in dollars at its own order's rate.
+    const expenseUsd = toMoney(orderUsd({ localCurrency: company.localCurrency, rateLocalPerUsd, local: expenseLocal, stored: row.expenseUsd }));
     const goodsLocal = convertFromUsd(goodsUsd, rateLocalPerUsd, company.localCurrency);
     const receivedKg = toQuantity(row.receivedKg);
     const orderedKg = toQuantity(row.orderedKg);

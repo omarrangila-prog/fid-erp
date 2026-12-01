@@ -11,7 +11,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { FormError } from '@/components/shared/form-error';
 import { dec, toMoney, tryDec } from '@/lib/money';
 import { formatMoney } from '@/lib/format';
-import { transactionCurrencies } from '@/lib/company-currencies';
+import { transactionCurrencies, sellsInLocalCurrencyOnly } from '@/lib/company-currencies';
 import { postJournalVoucherAction } from '@/server/actions/finance-actions';
 import { AddJournalAccountDialog, type CreatedJournalAccount } from '@/app/(app)/accounting/journal/new/add-account';
 
@@ -298,7 +298,14 @@ export function SimpleEntryForm({
               </Select>
             </Field>
           ) : null}
-          {currency !== 'USD' ? (
+          {currency !== 'USD' && currency === localCurrency && !crossCurrency && sellsInLocalCurrencyOnly(localCurrency) ? (
+            // Morocco and Pakistan: an entry in their own money takes the purchase orders' rate.
+            <Field label="USD rate" hint="The purchase orders’ average rate.">
+              <div className="tnum flex h-10 items-center rounded-lg border border-line bg-paper px-3 text-sm text-ink-muted">
+                {Number(rate).toFixed(4)} {localCurrency} per USD
+              </div>
+            </Field>
+          ) : currency !== 'USD' ? (
             <Field label={`Rate (${currency} per 1 USD)`} htmlFor="ge-rate" required hint="The rate on the day of the entry.">
               <Input id="ge-rate" inputMode="decimal" value={rate} onChange={(e) => setRate(e.target.value)} />
             </Field>

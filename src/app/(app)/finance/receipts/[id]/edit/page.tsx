@@ -3,7 +3,7 @@ import { notFound, redirect } from 'next/navigation';
 import { requirePageAccess, can } from '@/lib/auth/guards';
 import { PERMISSIONS } from '@/lib/constants';
 import { prisma } from '@/lib/db';
-import { getRateDefaults, getQuietLocalRate } from '@/lib/services/exchange-rate';
+import { getFormRateDefaults, getQuietLocalRate } from '@/lib/services/exchange-rate';
 import { getReceivables } from '@/lib/services/receivables';
 import { toDateInputValue } from '@/lib/format';
 import { PageHeader } from '@/components/shared/page-header';
@@ -62,7 +62,7 @@ export default async function EditReceiptPage({ params }: { params: Promise<{ id
       orderBy: { agentName: 'asc' },
       select: { id: true, agentName: true },
     }),
-    getRateDefaults(companyId),
+    getFormRateDefaults(companyId),
     // The invoices this receipt is already against: without these the form
     // would open with its own allocations missing from the list.
     prisma.salesInvoice.findMany({

@@ -1,5 +1,7 @@
 import { prisma } from '@/lib/db';
 import { Decimal, dec } from '@/lib/money';
+import { sellsInLocalCurrencyOnly } from '@/lib/company-currencies';
+import { getConsolidatedPoRate } from '@/lib/services/management-fx';
 
 /**
  * The rate a document should default to.
@@ -131,4 +133,29 @@ export async function getLocalRateForPosting(params: {
 export async function getQuietLocalRate(companyId: string, rates: { localCurrency: string; local: string; missing: boolean }): Promise<string> {
   if (!rates.missing) return rates.local;
   return (await getLocalRateForPosting({ companyId, localCurrency: rates.localCurrency, asOf: new Date() })).toString();
+}
+
+/**
+ * The rates a voucher form starts from.
+ *
+ * Morocco and Pakistan enter the dollar rate once, on the purchase order
+ * (client, 1 Dec): their local vouchers ask for no rate, and the one they
+ * carry for the books is the purchase orders' — the shipment's own order
+ * where the voucher names one, otherwise the orders' average weighted by
+ * their dollars. Only when no order carries a rate yet does it fall back to
+ * the rate table. Dubai keeps the rate table and its rate boxes.
+ */
+export async function getFormRateDefaults(companyId: string) {
+  const rates = await getRateDefaults(companyId);
+  if (!sellsInLocalCurrencyOnly(rates.localCurrency)) return { ...rates, fromPurchaseOrders: false };
+  const fx = await getConsolidatedPoRate(companyId);
+  if (!fx.rate) return { ...rates, fromPurchaseOrders: false };
+  const rate = fx.rate.toString();
+  return {
+    ...rates,
+    local: rate,
+    byCurrency: { ...rates.byCurrency, [rates.localCurrency.toUpperCase()]: rate },
+    missing: false,
+    fromPurchaseOrders: true,
+  };
 }

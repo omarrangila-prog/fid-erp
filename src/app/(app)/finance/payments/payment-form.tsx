@@ -1,6 +1,6 @@
 'use client';
 
-import { transactionCurrencies, CURRENCY_NAMES } from '@/lib/company-currencies';
+import { transactionCurrencies, sellsInLocalCurrencyOnly, CURRENCY_NAMES } from '@/lib/company-currencies';
 import * as React from 'react';
 import { MasterSelect } from '@/components/shared/master-select';
 import { vendorCreateSpec, cashBankCreateSpec } from '@/components/shared/master-specs';
@@ -36,6 +36,8 @@ export type OpenContract = {
   outstanding: string;
   /** Null for a cost booked without a supplier — it is settled from the cost itself. */
   vendorId: string | null;
+  /** The document's own local-per-USD rate: an order's rate, a cost's rate. */
+  rateLocalPerUsd?: string;
 };
 
 export type PaymentInitial = {
@@ -130,6 +132,21 @@ export function PaymentForm({
   );
 
   const isForeign = form.currency !== 'USD';
+  /*
+   * Morocco and Pakistan enter the dollar rate once, on the purchase order. A
+   * payment in their own money for a cost in their own money (or in dollars
+   * for a dollar bill) asks for no rate: it carries the document's own rate,
+   * else the orders' average. Local money paying a dollar bill is a real
+   * conversion, and the bank's rate for it is still asked for.
+   */
+  const appliedDocs = Object.entries(allocations)
+    .filter(([, amount]) => amount && Number(amount) > 0)
+    .map(([id]) => contracts.find((c) => c.id === id))
+    .filter((c): c is OpenContract => Boolean(c));
+  const crossCurrency = appliedDocs.some((c) => c.currency !== form.currency);
+  const autoRate =
+    sellsInLocalCurrencyOnly(localCurrency) && !crossCurrency && (form.currency === localCurrency || form.currency === 'USD');
+  const autoLocalRate = initial?.rateLocalPerUsd || appliedDocs[0]?.rateLocalPerUsd || defaultLocalRate;
   const isCheque = form.paymentMethod === 'CHEQUE';
   // Settled against another account in the books: no drawer to choose.
   const isLedger = form.paymentMethod === 'LEDGER_TRANSFER';
@@ -144,11 +161,12 @@ export function PaymentForm({
   const amountUsd = React.useMemo(() => {
     if (!form.amount) return dec(0);
     try {
-      return isForeign ? convertToUsd(form.amount, form.rateToUsd || '1', form.currency) : dec(form.amount);
+      const rate = autoRate && form.currency === localCurrency ? autoLocalRate : form.rateToUsd;
+      return isForeign ? convertToUsd(form.amount, rate || '1', form.currency) : dec(form.amount);
     } catch {
       return dec(0);
     }
-  }, [form.amount, form.rateToUsd, form.currency, isForeign]);
+  }, [form.amount, form.rateToUsd, form.currency, isForeign, autoRate, autoLocalRate, localCurrency]);
 
   const allocatedTotal = sum(Object.values(allocations).filter(Boolean).map((v) => tryDec(v)));
   /*
@@ -174,8 +192,8 @@ export function PaymentForm({
       vendorId: accruedCost ? '' : (form.vendorId ?? ''),
       currency: form.currency,
       amount: form.amount,
-      rateToUsd: isForeign ? form.rateToUsd : '1',
-      rateLocalPerUsd: form.currency === localCurrency ? form.rateToUsd || '1' : form.rateLocalPerUsd,
+      rateToUsd: !isForeign ? '1' : autoRate ? autoLocalRate : form.rateToUsd,
+      rateLocalPerUsd: autoRate ? autoLocalRate : form.currency === localCurrency ? form.rateToUsd || '1' : form.rateLocalPerUsd,
       paymentMethod: form.paymentMethod,
       cashBankAccountId: isLedger ? '' : (cashBankAccountId ?? ''),
       ...ledgerTargetPayload(isLedger ? form.ledgerAccountId : null),
@@ -344,9 +362,20 @@ export function PaymentForm({
             </Field>
           ) : null}
 
-          {isForeign ? (
+          {autoRate ? (
+            <Field label="USD rate" hint="From the purchase order — nothing to enter.">
+              <div className="tnum flex h-10 items-center rounded-lg border border-line bg-paper px-3 text-sm text-ink-muted" data-testid="payment-auto-rate">
+                {Number(autoLocalRate).toFixed(4)} {localCurrency} per USD
+              </div>
+            </Field>
+          ) : isForeign ? (
             <>
-              <Field label={`Rate (${form.currency} per 1 USD)`} required error={fieldIssues.rateToUsd}>
+              <Field
+                label={sellsInLocalCurrencyOnly(localCurrency) ? `Bank rate (${form.currency} per 1 USD)` : `Rate (${form.currency} per 1 USD)`}
+                hint={sellsInLocalCurrencyOnly(localCurrency) ? 'The rate the bank converted at: what was paid ÷ the dollars settled.' : undefined}
+                required
+                error={fieldIssues.rateToUsd}
+              >
                 <Input value={form.rateToUsd} onChange={(e) => setForm({ ...form, rateToUsd: e.target.value })} className="tnum text-right" />
               </Field>
               <Field label="USD equivalent">
@@ -363,7 +392,7 @@ export function PaymentForm({
             rate twice — once as the voucher rate and again here — and the
             second was ignored by the posting, which uses the voucher's own.
           */}
-          {form.currency !== localCurrency ? (
+          {form.currency !== localCurrency && !autoRate ? (
             <Field label={`Rate (${localCurrency} per 1 USD)`} required hint="For this company's own reporting.">
               <Input
                 value={form.rateLocalPerUsd}

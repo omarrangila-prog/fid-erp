@@ -20,7 +20,7 @@ import { useSaveAndOpen } from '@/lib/use-save-and-open';
 import type { CategoryOption, ShipmentTrace } from '@/app/(app)/finance/expenses/expense-form';
 import { AddExpenseCategoryDialog } from '@/app/(app)/finance/expenses/add-expense-category';
 import { useClientKey } from '@/lib/use-client-key';
-import { transactionCurrencies } from '@/lib/company-currencies';
+import { transactionCurrencies, sellsInLocalCurrencyOnly } from '@/lib/company-currencies';
 import { LedgerAccountField } from '@/components/shared/ledger-account-field';
 import { ledgerTargetPayload } from '@/lib/ledger-target';
 import type { LedgerSettlementOption } from '@/lib/services/ledger-settlement';
@@ -264,7 +264,14 @@ export function SplitExpenseForm({
                 ))}
               </Select>
             </Field>
-            {isForeign ? (
+            {isForeign && sellsInLocalCurrencyOnly(localCurrency) && header.currency === localCurrency ? (
+              // Morocco and Pakistan: the rate comes from the purchase orders, never typed here.
+              <Field label="USD rate" hint="The purchase orders’ average rate.">
+                <div className="tnum flex h-10 items-center rounded-lg border border-line bg-paper px-3 text-sm text-ink-muted">
+                  {Number(header.rateToUsd).toFixed(4)} {localCurrency} per USD
+                </div>
+              </Field>
+            ) : isForeign ? (
               <Field label={`Rate (${header.currency} per 1 USD)`} required>
                 <Input
                   inputMode="decimal"

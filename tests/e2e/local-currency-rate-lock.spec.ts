@@ -78,3 +78,24 @@ test('Dubai still chooses the invoice currency', async ({ page }) => {
   await expect(currency.locator('option[value="USD"]')).toHaveCount(1);
   await expect(page.getByTestId('invoice-currency')).toHaveCount(0);
 });
+
+test('Morocco: an expense and a payment ask for no dollar rate — it comes from the purchase order', async ({ page }) => {
+  test.setTimeout(180_000);
+  await signInTo(page, MOROCCO);
+  await page.goto('/finance/expenses/new', { waitUntil: 'domcontentloaded' });
+  await expect(page.getByTestId('expense-auto-rate')).toContainText(/MAD per USD/, { timeout: 60_000 });
+  await expect(page.getByText(/^Rate \(MAD per 1 USD\)/)).toHaveCount(0);
+  await page.screenshot({ path: 'test-results/evidence/morocco-expense-no-rate.png', fullPage: false });
+
+  await page.goto('/finance/payments/new', { waitUntil: 'domcontentloaded' });
+  await expect(page.getByTestId('payment-auto-rate')).toContainText(/MAD per USD/, { timeout: 60_000 });
+  await expect(page.getByText(/^Rate \(MAD per 1 USD\)/)).toHaveCount(0);
+});
+
+test('Dubai still enters the rate on its own expenses', async ({ page }) => {
+  test.setTimeout(180_000);
+  await signInTo(page, DUBAI);
+  await page.goto('/finance/expenses/new', { waitUntil: 'domcontentloaded' });
+  await expect(page.getByText(/Rate \(AED per 1 USD\)/).first()).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByTestId('expense-auto-rate')).toHaveCount(0);
+});

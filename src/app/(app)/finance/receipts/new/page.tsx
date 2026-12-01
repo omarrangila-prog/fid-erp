@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import { requirePageAccess, can } from '@/lib/auth/guards';
 import { PERMISSIONS } from '@/lib/constants';
-import { getRateDefaults, getQuietLocalRate } from '@/lib/services/exchange-rate';
+import { getFormRateDefaults, getQuietLocalRate } from '@/lib/services/exchange-rate';
 import { prisma } from '@/lib/db';
 import { getReceivables } from '@/lib/services/receivables';
 import { toDateInputValue } from '@/lib/format';
@@ -105,7 +105,7 @@ export default async function NewReceiptPage({
     accountType: a.accountType,
   }));
 
-  const rates = await getRateDefaults(user.activeCompany.id);
+  const rates = await getFormRateDefaults(user.activeCompany.id);
 
   const quietLocalRate = await getQuietLocalRate(user.activeCompany.id, rates);
   return (

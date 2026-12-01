@@ -5,7 +5,7 @@ import { prisma } from '@/lib/db';
 import { getPayables } from '@/lib/services/receivables';
 import { formatMoney, formatDate } from '@/lib/format';
 import { PageHeader } from '@/components/shared/page-header';
-import { getRateDefaults } from '@/lib/services/exchange-rate';
+import { getFormRateDefaults } from '@/lib/services/exchange-rate';
 import { VendorsClient, type VendorRow } from '@/app/(app)/vendors/vendors-client';
 
 export const metadata: Metadata = { title: 'Suppliers' };
@@ -44,7 +44,7 @@ export default async function VendorsPage({
       FROM purchase_contracts pc
       WHERE pc."companyId" = ${companyId} AND pc."status" = 'POSTED'
       GROUP BY pc."vendorId", pc."currency"`,
-    getRateDefaults(companyId),
+    getFormRateDefaults(companyId),
   ]);
 
   const tradedByVendor = new Map(traded.map((row) => [row.vendorId, row]));

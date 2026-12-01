@@ -1,9 +1,10 @@
 import { prisma, transaction } from '@/lib/db';
 import { ensureExpenseCategories } from '@/lib/services/chart-of-accounts';
-import { getRateDefaults } from '@/lib/services/exchange-rate';
+import { getFormRateDefaults } from '@/lib/services/exchange-rate';
 import { getTaxSettings, listTaxCodes } from '@/lib/services/tax';
 import { getLedgerSettlementAccounts } from '@/lib/services/ledger-settlement';
 import type { CategoryOption, ShipmentTrace } from '@/app/(app)/finance/expenses/expense-form';
+import { effectiveLocalRate } from '@/lib/purchase-fx';
 
 export async function loadExpenseFormOptions(companyId: string) {
   await transaction((tx) => ensureExpenseCategories(tx, companyId));
@@ -25,7 +26,7 @@ export async function loadExpenseFormOptions(companyId: string) {
           purchaseContractId: true,
           item: { select: { itemName: true } },
           vendor: { select: { vendorName: true } },
-          purchaseContract: { select: { contractReference: true, contractNumber: true } },
+          purchaseContract: { select: { contractReference: true, contractNumber: true, rateLocalPerUsd: true, actualRateLocalPerUsd: true } },
         },
       }),
       prisma.agent.findMany({
@@ -64,7 +65,7 @@ export async function loadExpenseFormOptions(companyId: string) {
       }),
       getTaxSettings(companyId),
       listTaxCodes(companyId, 'PURCHASE'),
-      getRateDefaults(companyId),
+      getFormRateDefaults(companyId),
       getLedgerSettlementAccounts(companyId),
     ]);
 
@@ -172,9 +173,15 @@ export async function loadExpenseFormOptions(companyId: string) {
     if (trace) traceByShipment[shipment.id] = trace;
   }
 
+  // Each shipment record's order rate: a shipment cost is stated in dollars at its own order's rate.
+  const shipmentRates: Record<string, string> = Object.fromEntries(
+    shipments.map((s) => [s.id, effectiveLocalRate(s.purchaseContract).toString()]),
+  );
+
   return {
     categories: categoryOptions,
     shipments: shipmentOptions,
+    shipmentRates,
     /** Every shipment record → the one entry its order is offered as. */
     orderShipmentId,
     agents: agents.map((a) => ({ value: a.id, label: a.agentName })),

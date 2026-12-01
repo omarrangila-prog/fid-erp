@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import { requirePageAccess, can } from '@/lib/auth/guards';
 import { PERMISSIONS } from '@/lib/constants';
-import { getRateDefaults } from '@/lib/services/exchange-rate';
+import { getFormRateDefaults } from '@/lib/services/exchange-rate';
 import { prisma, transaction } from '@/lib/db';
 import { getExpenseOutstanding } from '@/lib/services/payment';
 import { getPayables } from '@/lib/services/receivables';
@@ -112,10 +112,11 @@ export default async function NewPaymentPage({
       currency: p.currency,
       outstanding: p.outstandingAmount.toString(),
       vendorId: p.vendorId,
+      rateLocalPerUsd: p.rateLocalPerUsd.toString(),
     }));
 
   const [rates, accruedOutstanding] = await Promise.all([
-    getRateDefaults(user.activeCompany.id),
+    getFormRateDefaults(user.activeCompany.id),
     accrued ? transaction((tx) => getExpenseOutstanding(tx, accrued.id)) : Promise.resolve(null),
   ]);
 

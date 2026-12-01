@@ -1,5 +1,6 @@
 import { getOverheadByShipment } from '@/lib/services/overhead-allocation';
 import { prisma } from '@/lib/db';
+import { sellsInLocalCurrencyOnly } from '@/lib/company-currencies';
 import { getProfitAndLoss } from '@/lib/services/reports';
 import { getCostOfSalesBreakdown } from '@/lib/services/cost-of-sales-breakdown';
 import { LIVE_ENTRY_SQL } from '@/lib/services/journal-visibility';
@@ -122,17 +123,27 @@ type RawRow = {
   otherCostsLocal: string;
 };
 
-function shape(row: RawRow): ShipmentProfitability {
+/**
+ * `poUsd`: Morocco and Pakistan state every dollar figure of a shipment as its
+ * local figure at the shipment's own purchase-order rate (client, 1 Dec), so
+ * correcting the order's rate moves the dollars of its costs, sales and
+ * profit too. The dirham and rupee figures are the transactions' own and
+ * never move. Elsewhere the dollars are the transactions' own.
+ */
+function shape(row: RawRow, poUsd = false): ShipmentProfitability {
   const purchaseQuantityKg = toQuantity(row.orderedKg);
   const soldQuantityKg = toQuantity(row.soldKg);
+  const orderRate = dec(row.rateLocalPerUsd);
+  const usdOf = (stored: string, local: string) =>
+    poUsd && orderRate.greaterThan(0) ? toMoney(dec(local).dividedBy(orderRate)) : toMoney(stored);
   const goodsCostUsd = toMoney(row.goodsCostUsd);
-  const capitalisedCostUsd = toMoney(row.capitalisedCostUsd);
+  const capitalisedCostUsd = usdOf(row.capitalisedCostUsd, row.capitalisedCostLocal);
   const totalLandedCostUsd = toMoney(goodsCostUsd.plus(capitalisedCostUsd));
-  const allocatedLandedCostUsd = toMoney(row.allocatedLandedCostUsd);
-  const salesRevenueUsd = toMoney(row.salesRevenueUsd);
+  const allocatedLandedCostUsd = usdOf(row.allocatedLandedCostUsd, row.allocatedLandedCostLocal);
+  const salesRevenueUsd = usdOf(row.salesRevenueUsd, row.salesRevenueLocal);
   const onHandQuantityKg = toQuantity(row.onHandKg);
-  const closingStockValueUsd = toMoney(row.closingStockValueUsd);
-  const otherCostsUsd = toMoney(row.otherCostsUsd);
+  const closingStockValueUsd = usdOf(row.closingStockValueUsd, row.closingStockValueLocal);
+  const otherCostsUsd = usdOf(row.otherCostsUsd, row.otherCostsLocal);
   const grossProfitUsd = toMoney(salesRevenueUsd.minus(allocatedLandedCostUsd));
   const netProfitUsd = toMoney(grossProfitUsd.minus(otherCostsUsd));
   const goodsCostLocal = toMoney(row.goodsCostLocal);
@@ -364,8 +375,10 @@ export async function getShipmentProfitability(params: {
    * its share of the office is counted?", which the accounts alone cannot.
    */
   const overheads = await getOverheadByShipment({ companyId: params.companyId, from: params.from, to: params.to });
+  const company = await prisma.company.findUniqueOrThrow({ where: { id: params.companyId }, select: { localCurrency: true } });
+  const poUsd = sellsInLocalCurrencyOnly(company.localCurrency);
   return rows.map((row) => {
-    const shaped = shape(row);
+    const shaped = shape(row, poUsd);
     const overhead = overheads.get(row.shipmentId);
     const allocatedOverheadUsd = toMoney(overhead?.usd ?? new Decimal(0));
     return {

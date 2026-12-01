@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import { requirePageAccess, can } from '@/lib/auth/guards';
 import { PERMISSIONS } from '@/lib/constants';
-import { getRateDefaults, getQuietLocalRate } from '@/lib/services/exchange-rate';
+import { getFormRateDefaults, getQuietLocalRate } from '@/lib/services/exchange-rate';
 import { getTaxSettings, listTaxCodes } from '@/lib/services/tax';
 import { prisma, transaction } from '@/lib/db';
 import { getSellableStock } from '@/lib/services/stock';
@@ -102,7 +102,7 @@ export default async function NewSalePage() {
 
   const defaultCurrency = ['MAD', 'PKR'].includes(user.activeCompany.localCurrency) ? user.activeCompany.localCurrency : 'USD';
 
-  const rates = await getRateDefaults(user.activeCompany.id);
+  const rates = await getFormRateDefaults(user.activeCompany.id);
   const invoiceNumber = await transaction((tx) => suggestSalesInvoiceNumber(tx, companyId));
 
   const quietLocalRate = await getQuietLocalRate(user.activeCompany.id, rates);

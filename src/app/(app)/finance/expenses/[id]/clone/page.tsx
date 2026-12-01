@@ -47,6 +47,7 @@ export default async function CloneExpensePage({ params }: { params: Promise<{ i
       <ExpenseForm
         categories={options.categories}
         shipments={options.shipments}
+        shipmentRates={options.shipmentRates}
         agents={options.agents}
         vendors={options.vendors}
         ledgerAccounts={options.ledgerAccounts}

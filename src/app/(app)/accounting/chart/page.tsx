@@ -5,7 +5,7 @@ import { PERMISSIONS } from '@/lib/constants';
 import { getChartOfAccounts, ensureChartOfAccounts } from '@/lib/services/chart-of-accounts';
 import { transaction } from '@/lib/db';
 import { ledgerHref, resolveLedgerViewCurrency } from '@/lib/ledger-currency';
-import { getRateDefaults } from '@/lib/services/exchange-rate';
+import { getFormRateDefaults } from '@/lib/services/exchange-rate';
 import { formatMoney } from '@/lib/format';
 import { PageHeader } from '@/components/shared/page-header';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
@@ -44,7 +44,7 @@ export default async function ChartOfAccountsPage() {
   await transaction((tx) => ensureChartOfAccounts(tx, user.activeCompany.id));
   const [{ sections, localCurrency }, rates] = await Promise.all([
     getChartOfAccounts(user.activeCompany.id, user.activeCompany.localCurrency),
-    getRateDefaults(user.activeCompany.id),
+    getFormRateDefaults(user.activeCompany.id),
   ]);
 
   return (

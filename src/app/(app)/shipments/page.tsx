@@ -6,6 +6,7 @@ import { dec, sum, toMoney, toUnitCost, Decimal } from '@/lib/money';
 import { formatQuantityKg, formatDate, daysUntil, companyToday, formatMoney } from '@/lib/format';
 import { getShipmentSettlement } from '@/lib/services/shipment';
 import { getShipmentCostingIndex, getBatchCostings } from '@/lib/services/landed-cost';
+import { orderUsd } from '@/lib/management-usd';
 import { getWarehouseLabels } from '@/lib/services/stock';
 import { PageHeader } from '@/components/shared/page-header';
 import { EmptyAction } from '@/components/shared/empty-action';
@@ -145,8 +146,9 @@ export default async function ShipmentsPage() {
                 ? `Part received · ${formatQuantityKg(received)}`
                 : 'Not received',
             warehouse: warehouses.byBatch.get(b.id) || '—',
-            landedUsd: cost ? formatMoney(cost.landedUsd, 'USD') : null,
-            costPerKg: cost ? formatMoney(cost.landedPerKgUsd, 'USD') : null,
+            // At the order's rate in Morocco and Pakistan, so the dollars follow a corrected rate.
+            landedUsd: cost ? formatMoney(orderUsd({ localCurrency: cost.localCurrency, rateLocalPerUsd: cost.rateLocalPerUsd, local: cost.landedLocal, stored: cost.landedUsd }), 'USD') : null,
+            costPerKg: cost ? formatMoney(orderUsd({ localCurrency: cost.localCurrency, rateLocalPerUsd: cost.rateLocalPerUsd, local: cost.landedPerKgLocal, stored: cost.landedPerKgUsd }), 'USD') : null,
           };
         });
       });

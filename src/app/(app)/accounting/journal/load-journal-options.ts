@@ -1,5 +1,5 @@
 import { prisma } from '@/lib/db';
-import { getRateDefaults } from '@/lib/services/exchange-rate';
+import { getFormRateDefaults } from '@/lib/services/exchange-rate';
 import { Prisma } from '@prisma/client';
 import type { EntryOption } from '@/app/(app)/accounting/journal/new/simple-entry';
 
@@ -38,7 +38,7 @@ export async function loadJournalFormOptions(companyId: string) {
       orderBy: { agentName: 'asc' },
       select: { id: true, agentName: true },
     }),
-    getRateDefaults(companyId),
+    getFormRateDefaults(companyId),
     prisma.vendor.findMany({
       where: { companyId, status: 'ACTIVE' },
       orderBy: { vendorName: 'asc' },
