@@ -7,6 +7,8 @@ import { formatQuantityKg, formatDate, daysUntil, companyToday, formatMoney } fr
 import { getShipmentSettlement } from '@/lib/services/shipment';
 import { getShipmentCostingIndex, getBatchCostings } from '@/lib/services/landed-cost';
 import { orderUsd } from '@/lib/management-usd';
+import { getShipmentProfitability } from '@/lib/services/profitability';
+import { salesProgress } from '@/lib/shipment-progress';
 import { getWarehouseLabels } from '@/lib/services/stock';
 import { PageHeader } from '@/components/shared/page-header';
 import { EmptyAction } from '@/components/shared/empty-action';
@@ -36,7 +38,8 @@ export default async function ShipmentsPage() {
   const companyId = user.activeCompany.id;
 
   const showCost = can(user, PERMISSIONS.PURCHASE_COST_VIEW);
-  const [shipments, warehouses, costing] = await Promise.all([
+  const showProfit = can(user, PERMISSIONS.PROFITS_VIEW);
+  const [shipments, warehouses, costing, profitRows] = await Promise.all([
     prisma.shipment.findMany({
       where: { companyId, purchaseContract: { status: 'POSTED' } },
       orderBy: [{ createdAt: 'asc' }, { shipmentNumber: 'asc' }],
@@ -66,6 +69,8 @@ export default async function ShipmentsPage() {
     }),
     getWarehouseLabels(companyId),
     showCost ? getShipmentCostingIndex(companyId) : Promise.resolve(new Map()),
+    // The same profitability every report reads: sales less the landed cost of the KG sold.
+    showProfit ? getShipmentProfitability({ companyId }) : Promise.resolve([]),
   ]);
 
   // The order's shipment records, in the order they were opened.
@@ -168,7 +173,11 @@ export default async function ShipmentsPage() {
       const kg = sum(records.map((s) => dec(s.quantityKg)));
       const ordered = sum(allBatches.map((b) => dec(b.orderedQuantityKg)));
       const sold = sum(allBatches.map((b) => dec(b.soldQuantityKg)));
-      const soldPct = ordered.greaterThan(0) ? Number(sold.dividedBy(ordered).times(100)) : 0;
+      const received = sum(allBatches.map((b) => dec(b.receivedQuantityKg)));
+      const progress = salesProgress({ orderedKg: ordered, receivedKg: received, soldKg: sold });
+      const pnl = profitRows.filter((p) => p.contractId === contract.id);
+      const salesLocal = sum(pnl.map((p) => p.salesRevenueLocal));
+      const profitLocal = sum(pnl.map((p) => p.netProfitLocal));
 
       const etas = records.map((s) => s.etaDate).filter((d): d is Date => Boolean(d)).sort((a, b) => a.getTime() - b.getTime());
       const earliest = etas[0] ?? null;
@@ -224,8 +233,10 @@ export default async function ShipmentsPage() {
         statuses: records.map((s) => s.status),
         documentStatuses: records.map((s) => s.documentStatus),
         settlements: settlements.map((s) => s.status),
-        soldPct,
-        soldLabel: sold.greaterThan(0) ? `${soldPct.toFixed(0)}%` : 'Unsold',
+        progress,
+        salesValue: showProfit && sold.greaterThan(0) ? formatMoney(toMoney(salesLocal), user.activeCompany.localCurrency) : null,
+        profit: showProfit && sold.greaterThan(0) ? formatMoney(toMoney(profitLocal), user.activeCompany.localCurrency) : null,
+        profitSort: showProfit && sold.greaterThan(0) ? Number(profitLocal) : null,
         booking: bookings.length > 1 ? `${bookings.length} bookings` : (bookings[0] ?? null),
         billOfLading: bls.length > 1 ? `${bls.length} B/Ls` : (bls[0] ?? null),
         shippingLine: lineNames.join(', ') || null,
@@ -272,6 +283,7 @@ export default async function ShipmentsPage() {
       <ShipmentsClient
         rows={rows}
         showCost={showCost}
+        showProfit={showProfit}
         canAddExpense={can(user, PERMISSIONS.EXPENSES_CREATE)}
         canUpdateEta={can(user, PERMISSIONS.SHIPMENTS_UPDATE)}
         canQuickUpdate={can(user, PERMISSIONS.SHIPMENTS_VIEW)}

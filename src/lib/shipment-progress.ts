@@ -1,0 +1,56 @@
+import { dec, type DecimalInput } from '@/lib/money';
+
+/**
+ * How much of a shipment is sold: the one calculation every screen's progress
+ * bar reads (client, 3 Dec).
+ *
+ * Sold KG is the net quantity taken out of stock by posted sales — a
+ * cancelled invoice or a return puts it back (inventory_transactions SALE
+ * rows, cached on batches.soldQuantityKg). It never comes from what has been
+ * paid: an unpaid invoice is still coffee sold.
+ *
+ * A shipment fully received is measured against what was received. One still
+ * partly at sea is measured against the whole order, with the share of what
+ * has landed shown beside it, so it can never read "sold out" while coffee is
+ * still to come.
+ */
+export type SalesProgressState = 'none' | 'partial' | 'nearly' | 'soldOut';
+
+export type SalesProgress = {
+  soldKg: number;
+  /** The quantity the percentage is of: received once it has all landed, the order until then. */
+  totalKg: number;
+  remainingKg: number;
+  /** Sold ÷ total × 100, unrounded. */
+  pct: number;
+  /** For display: whole numbers, never 100 until nothing is left, never 0 once something sold. */
+  pctLabel: string;
+  /** Some coffee still to arrive. */
+  partlyReceived: boolean;
+  /** Sold ÷ received × 100, when part is still to arrive. */
+  pctOfReceived: number | null;
+  state: SalesProgressState;
+};
+
+export function salesProgress(params: { orderedKg: DecimalInput; receivedKg: DecimalInput; soldKg: DecimalInput }): SalesProgress {
+  const ordered = dec(params.orderedKg);
+  const received = dec(params.receivedKg);
+  const sold = dec(params.soldKg).greaterThan(0) ? dec(params.soldKg) : dec(0);
+  const partlyReceived = received.lessThan(ordered);
+  const total = partlyReceived ? ordered : received;
+  const remaining = total.minus(sold).greaterThan(0) ? total.minus(sold) : dec(0);
+  const pct = total.greaterThan(0) ? Math.min(100, Number(sold.dividedBy(total).times(100))) : 0;
+  const soldOut = sold.greaterThan(0) && !partlyReceived && remaining.lessThan('0.5');
+  const state: SalesProgressState = sold.isZero() ? 'none' : soldOut ? 'soldOut' : pct >= 90 ? 'nearly' : 'partial';
+  const whole = soldOut ? 100 : sold.isZero() ? 0 : Math.min(99, Math.max(1, Math.round(pct)));
+  return {
+    soldKg: Number(sold),
+    totalKg: Number(total),
+    remainingKg: Number(remaining),
+    pct,
+    pctLabel: `${whole}%`,
+    partlyReceived,
+    pctOfReceived: partlyReceived && received.greaterThan(0) ? Math.min(100, Number(sold.dividedBy(received).times(100))) : null,
+    state,
+  };
+}

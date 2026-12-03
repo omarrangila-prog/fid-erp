@@ -11,6 +11,9 @@ import { RowActions, viewAction } from '@/components/shared/row-actions';
 import { Badge, StatusBadge } from '@/components/ui/badge';
 import { SHIPMENT_STATUS_META, DOCUMENT_STATUS_META, SETTLEMENT_STATUS_META, type BadgeTone } from '@/lib/constants';
 import { EtaDialog } from '@/app/(app)/loading/eta-dialog';
+import { SalesProgressBar } from '@/components/shared/sales-progress';
+import { formatQuantityKg } from '@/lib/format';
+import type { SalesProgress } from '@/lib/shipment-progress';
 
 /** One container/item line inside a shipment. */
 export type ShipmentLineRow = {
@@ -59,8 +62,12 @@ export type ShipmentGroupRow = {
   statuses: string[];
   documentStatuses: string[];
   settlements: string[];
-  soldPct: number;
-  soldLabel: string;
+  /** The one sales progress (shipment-progress.ts). */
+  progress: SalesProgress;
+  /** Sales and realised profit of the coffee sold, when the viewer may see profit. */
+  salesValue: string | null;
+  profit: string | null;
+  profitSort: number | null;
   booking: string | null;
   billOfLading: string | null;
   shippingLine: string | null;
@@ -107,6 +114,7 @@ export function ShipmentsClient({
   rows,
   emptyAction,
   showCost = false,
+  showProfit = false,
   canAddExpense = false,
   canUpdateEta = false,
   canQuickUpdate = false,
@@ -116,6 +124,7 @@ export function ShipmentsClient({
   rows: ShipmentGroupRow[];
   emptyAction?: React.ReactNode;
   showCost?: boolean;
+  showProfit?: boolean;
   canAddExpense?: boolean;
   canUpdateEta?: boolean;
   canQuickUpdate?: boolean;
@@ -143,6 +152,53 @@ export function ShipmentsClient({
       exportValue: (r) => r.contractReference,
       cell: (r) => <span className="block min-w-44 font-mono text-xs font-medium">{r.contractReference}</span>,
     },
+    // Right beside the reference: how much of the shipment is sold (client, 3 Dec).
+    {
+      id: 'salesProgress',
+      header: 'Sales progress',
+      mobile: 'meta',
+      sortValue: (r) => r.progress.pct,
+      exportValue: (r) => (r.progress.state === 'none' ? 'No Sales Yet' : r.progress.state === 'soldOut' ? 'Sold Out' : `${r.progress.pctLabel} Sold`),
+      cell: (r) => <SalesProgressBar progress={r.progress} size="sm" className="min-w-40" />,
+    },
+    {
+      id: 'soldKg',
+      header: 'Sold / Remaining KG',
+      numeric: true,
+      hideable: true,
+      sortValue: (r) => r.progress.soldKg,
+      exportValue: (r) => `${r.progress.soldKg} / ${r.progress.remainingKg}`,
+      cell: (r) => (
+        <span>
+          <span className="block">{formatQuantityKg(r.progress.soldKg)}</span>
+          <span className="block text-xs text-ink-subtle">{formatQuantityKg(r.progress.remainingKg)} left</span>
+        </span>
+      ),
+    },
+    ...(showProfit
+      ? [
+          {
+            id: 'salesValue',
+            header: 'Sales value',
+            numeric: true,
+            hideable: true,
+            cell: (r: ShipmentGroupRow) => r.salesValue ?? '—',
+          } satisfies DataColumn<ShipmentGroupRow>,
+          {
+            id: 'profit',
+            header: 'Profit / Loss',
+            numeric: true,
+            hideable: true,
+            sortValue: (r: ShipmentGroupRow) => r.profitSort ?? 0,
+            cell: (r: ShipmentGroupRow) =>
+              r.profit === null ? (
+                <span className="text-xs text-ink-subtle">No Sales Yet</span>
+              ) : (
+                <span className={r.profitSort !== null && r.profitSort < 0 ? 'font-medium text-red-600' : 'font-medium text-emerald-700'}>{r.profit}</span>
+              ),
+          } satisfies DataColumn<ShipmentGroupRow>,
+        ]
+      : []),
     {
       id: 'items',
       header: 'Items',
@@ -252,24 +308,6 @@ export function ShipmentsClient({
           } satisfies DataColumn<ShipmentGroupRow>,
         ]
       : []),
-    {
-      id: 'sold',
-      header: 'Sold',
-      hideable: true,
-      defaultHidden: true,
-      sortValue: (r) => r.soldPct,
-      cell: (r) => (
-        <span className="flex items-center gap-2">
-          <span className="h-1.5 w-14 overflow-hidden rounded-full bg-forest-100">
-            <span
-              className={r.soldPct >= 100 ? 'block h-full bg-gold-500' : 'block h-full bg-sky-500'}
-              style={{ width: `${Math.min(100, r.soldPct)}%` }}
-            />
-          </span>
-          <span className="text-xs text-ink-muted">{r.soldLabel}</span>
-        </span>
-      ),
-    },
     {
       id: 'booking',
       header: 'Booking / B/L',

@@ -32,6 +32,8 @@ import { agentScope, customerScopeWhere } from '@/lib/auth/scope';
 import { getAgentSummaries, agentRelationship } from '@/lib/services/agent-account';
 import { getReceivables } from '@/lib/services/receivables';
 import { prisma } from '@/lib/db';
+import { getOrderSalesProgress, getShipmentProfitability } from '@/lib/services/profitability';
+import { SalesProgressBar } from '@/components/shared/sales-progress';
 
 export const metadata: Metadata = { title: 'Dashboard' };
 export const dynamic = 'force-dynamic';
@@ -284,6 +286,34 @@ export default async function DashboardPage() {
     label: SHIPMENT_STATUS_META[status]?.label ?? status,
     value: v.count,
   }));
+
+  /*
+   * Each shipment's sales progress and its profit so far — the same
+   * calculation the shipment page, the shipment list and Profit by Shipment
+   * read (client, 3 Dec). Sold-out orders drop off once nothing is left.
+   */
+  const [progressByOrder, profitRows, orderRows] = await Promise.all([
+    getOrderSalesProgress(companyId),
+    showProfit ? getShipmentProfitability({ companyId }) : Promise.resolve([]),
+    prisma.purchaseContract.findMany({
+      where: { companyId, status: 'POSTED' },
+      orderBy: { contractDate: 'desc' },
+      select: { id: true, contractReference: true, shipments: { select: { id: true }, orderBy: { createdAt: 'asc' }, take: 1 } },
+    }),
+  ]);
+  const salesBoard = orderRows
+    .map((o) => {
+      const rows = profitRows.filter((r) => r.contractId === o.id);
+      return {
+        id: o.id,
+        reference: o.contractReference,
+        href: o.shipments[0] ? `/shipments/${o.shipments[0].id}` : null,
+        progress: progressByOrder.get(o.id),
+        profitLocal: rows.reduce((t, r) => t.plus(r.netProfitLocal), dec(0)),
+      };
+    })
+    .filter((o) => o.progress && o.progress.state !== 'soldOut')
+    .slice(0, 8);
 
   return (
     <div className="space-y-6">
@@ -693,6 +723,45 @@ export default async function DashboardPage() {
           </CardContent>
         </Card>
       </div>
+
+      {/* --- How much of each shipment is sold ----------------------------- */}
+      {salesBoard.length ? (
+        <Card data-testid="dashboard-sales-progress">
+          <CardHeader className="flex-row items-center justify-between gap-3">
+            <div>
+              <CardTitle>Shipments — sold and remaining</CardTitle>
+              <CardDescription>Shipments still selling. Profit is on the coffee sold so far.</CardDescription>
+            </div>
+            <Link href="/shipments" className="text-xs font-medium text-forest-800 hover:underline">
+              All shipments
+            </Link>
+          </CardHeader>
+          <CardContent>
+            <ul className="grid gap-x-8 gap-y-3 md:grid-cols-2">
+              {salesBoard.map((o) => (
+                <li key={o.id} className="min-w-0">
+                  <div className="flex items-baseline justify-between gap-3 text-sm">
+                    {o.href ? (
+                      <Link href={o.href} className="truncate font-medium text-ink hover:text-gold-700">
+                        {o.reference}
+                      </Link>
+                    ) : (
+                      <span className="truncate font-medium">{o.reference}</span>
+                    )}
+                    {showProfit && o.progress!.state !== 'none' ? (
+                      <span className={`tnum shrink-0 text-xs font-semibold ${o.profitLocal.isNegative() ? 'text-red-600' : 'text-emerald-700'}`}>
+                        {o.profitLocal.isNegative() ? 'Loss ' : 'Profit '}
+                        {formatMoney(o.profitLocal.abs(), local)}
+                      </span>
+                    ) : null}
+                  </div>
+                  <SalesProgressBar progress={o.progress!} size="sm" className="mt-1" />
+                </li>
+              ))}
+            </ul>
+          </CardContent>
+        </Card>
+      ) : null}
 
       {/* --- What happened, and what is running out ------------------------- */}
       <div className="grid gap-4 lg:grid-cols-3">

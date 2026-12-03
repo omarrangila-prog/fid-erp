@@ -4,6 +4,9 @@ import Link from 'next/link';
 import { requirePageAccess } from '@/lib/auth/guards';
 import { PERMISSIONS } from '@/lib/constants';
 import { getShipmentProfitList } from '@/lib/services/pnl-by-shipment';
+import { getOrderSalesProgress } from '@/lib/services/profitability';
+import { SalesProgressBar } from '@/components/shared/sales-progress';
+import { prisma } from '@/lib/db';
 import { formatMoney, formatDate, formatQuantityKg, dayParam, companyToday } from '@/lib/format';
 import { PageHeader } from '@/components/shared/page-header';
 import { DateRangePicker } from '@/components/shared/date-range';
@@ -34,7 +37,18 @@ export default async function ShipmentProfitPage({ searchParams }: { searchParam
   const toDate = dayParam(query.to) ?? companyToday(user.activeCompany.timezone);
   const from = fromDate.toISOString().slice(0, 10);
   const to = toDate.toISOString().slice(0, 10);
-  const list = await getShipmentProfitList({ companyId: user.activeCompany.id, from: fromDate, to: toDate });
+  const [list, progressByOrder, orders] = await Promise.all([
+    getShipmentProfitList({ companyId: user.activeCompany.id, from: fromDate, to: toDate }),
+    getOrderSalesProgress(user.activeCompany.id),
+    prisma.purchaseContract.findMany({
+      where: { companyId: user.activeCompany.id, status: 'POSTED' },
+      orderBy: { contractDate: 'asc' },
+      select: { id: true, contractReference: true, shipments: { select: { id: true }, orderBy: { createdAt: 'asc' }, take: 1 } },
+    }),
+  ]);
+  // Orders with nothing sold yet: listed, with no profit — their cost is all still in stock.
+  const listed = new Set(list.rows.map((r) => r.contractId));
+  const unsold = orders.filter((o) => !listed.has(o.id) && progressByOrder.get(o.id)?.state === 'none');
 
   const money = (v: { local: Decimal; usd: Decimal }, strong = false) => (
     <>
@@ -77,6 +91,7 @@ export default async function ShipmentProfitPage({ searchParams }: { searchParam
               <THead>
                 <TR className="hover:bg-transparent">
                   <TH>Shipment</TH>
+                  <TH>Sold</TH>
                   <TH numeric>KG sold</TH>
                   <TH numeric>Sales</TH>
                   <TH numeric>COGS</TH>
@@ -97,6 +112,7 @@ export default async function ShipmentProfitPage({ searchParams }: { searchParam
                         r.reference
                       )}
                     </TD>
+                    <TD>{r.contractId && progressByOrder.get(r.contractId) ? <SalesProgressBar progress={progressByOrder.get(r.contractId)!} size="sm" className="w-40" /> : '—'}</TD>
                     <TD numeric>{formatQuantityKg(r.soldKg)}</TD>
                     <TD numeric>{money(r.sales)}</TD>
                     <TD numeric>{money(r.cogs)}</TD>
@@ -105,10 +121,26 @@ export default async function ShipmentProfitPage({ searchParams }: { searchParam
                     <TD numeric>{money(r.profit, true)}</TD>
                   </TR>
                 ))}
+                {unsold.map((o) => (
+                  <TR key={o.id} data-testid="shipment-no-sales">
+                    <TD className="font-medium">
+                      {o.shipments[0] ? (
+                        <Link href={`/shipments/${o.shipments[0].id}`} className="text-forest-800 hover:text-gold-700">
+                          {o.contractReference}
+                        </Link>
+                      ) : (
+                        o.contractReference
+                      )}
+                    </TD>
+                    <TD>{progressByOrder.get(o.id) ? <SalesProgressBar progress={progressByOrder.get(o.id)!} size="sm" className="w-40" /> : null}</TD>
+                    <TD colSpan={6} className="text-xs text-ink-subtle">No Sales Yet — its costs stay in stock</TD>
+                  </TR>
+                ))}
               </TBody>
               <TFoot>
                 <tr>
                   <TD>All shipments</TD>
+                  <TD />
                   <TD numeric>{formatQuantityKg(list.totals.soldKg)}</TD>
                   <TD numeric>{money(list.totals.sales)}</TD>
                   <TD numeric>{money(list.totals.cogs)}</TD>

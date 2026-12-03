@@ -1,3 +1,6 @@
+import { getOrderSalesProgress } from '@/lib/services/profitability';
+import { SalesProgressBar } from '@/components/shared/sales-progress';
+import type { SalesProgress } from '@/lib/shipment-progress';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { ChevronRight } from 'lucide-react';
@@ -52,7 +55,7 @@ export default async function ShipmentCostPage({
   const companyId = user.activeCompany.id;
   const local = user.activeCompany.localCurrency;
 
-  const all = await getOrderCostSheets(companyId);
+  const [all, progressByOrder] = await Promise.all([getOrderCostSheets(companyId), getOrderSalesProgress(companyId)]);
   const needle = q?.trim().toLowerCase() ?? '';
   const sheets = needle
     ? all.filter((s) =>
@@ -104,7 +107,7 @@ export default async function ShipmentCostPage({
             </form>
           </div>
 
-          <Overview sheets={sheets} local={local} showProfit={showProfit} />
+          <Overview sheets={sheets} local={local} showProfit={showProfit} progressByOrder={progressByOrder} />
 
           <div className="space-y-3" data-testid="shipment-costing-list">
             {sheets.map((sheet, index) => (
@@ -112,6 +115,7 @@ export default async function ShipmentCostPage({
                 key={sheet.contractId}
                 showProfit={showProfit}
                 sheet={sheet}
+                progress={progressByOrder.get(sheet.contractId)}
                 ordinal={all.indexOf(sheet) + 1}
                 local={local}
                 defaultOpen={open === sheet.contractId || (Boolean(needle) && index === 0 && sheets.length === 1)}
@@ -138,7 +142,7 @@ export default async function ShipmentCostPage({
 const grossOf = (s: OrderCostSheet) => ({ local: s.revenueLocal.minus(s.coffeeSoldLocal), usd: s.revenueUsd.minus(s.coffeeSoldUsd) });
 const marginOf = (s: OrderCostSheet) => (s.revenueLocal.isZero() ? null : grossOf(s).local.dividedBy(s.revenueLocal).times(100));
 
-function Overview({ sheets, local, showProfit }: { sheets: OrderCostSheet[]; local: string; showProfit: boolean }) {
+function Overview({ sheets, local, showProfit, progressByOrder }: { sheets: OrderCostSheet[]; local: string; showProfit: boolean; progressByOrder: Map<string, SalesProgress> }) {
   const total = (pick: (s: OrderCostSheet) => Decimal) => sum(sheets.map(pick));
   const revenue = total((s) => s.revenueLocal);
   const gross = total((s) => grossOf(s).local);
@@ -184,6 +188,7 @@ function Overview({ sheets, local, showProfit }: { sheets: OrderCostSheet[]; loc
                   {s.contractReference}
                 </a>
                 <span className="block text-[11px] text-ink-subtle">{s.vendorName}</span>
+                {progressByOrder.get(s.contractId) ? <SalesProgressBar progress={progressByOrder.get(s.contractId)!} size="sm" showKg={false} className="mt-1 w-32" /> : null}
               </TD>
               <TD numeric>{formatQuantityKg(s.orderedKg)}</TD>
               <TD numeric>{money(s.goodsLocal)}</TD>
@@ -246,7 +251,9 @@ function OrderSection({
   local,
   defaultOpen,
   showProfit,
+  progress,
 }: {
+  progress?: SalesProgress;
   sheet: OrderCostSheet;
   ordinal: number;
   local: string;
@@ -280,6 +287,7 @@ function OrderSection({
         <span className="text-xs text-ink-muted">
           {plural(sheet.items.length, 'item', 'items')} · {plural(sheet.containers, 'container', 'containers')}
         </span>
+        {progress ? <SalesProgressBar progress={progress} size="sm" className="w-44" /> : null}
         <span className="tnum text-sm">
           {formatQuantityKg(sheet.orderedKg)}
           <span className="block text-[11px] text-ink-subtle">{formatQuantityKg(sheet.remainingKg)} remaining</span>

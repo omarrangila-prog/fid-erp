@@ -1,4 +1,5 @@
 import { getOverheadByShipment } from '@/lib/services/overhead-allocation';
+import { salesProgress, type SalesProgress } from '@/lib/shipment-progress';
 import { prisma } from '@/lib/db';
 import { sellsInLocalCurrencyOnly } from '@/lib/company-currencies';
 import { getReportUsdRate } from '@/lib/services/management-fx';
@@ -91,6 +92,18 @@ export type ShipmentProfitability = {
   grossProfitLocal: Decimal;
   netProfitLocal: Decimal;
   profitPerKgLocal: Decimal;
+  /**
+   * Landed cost of the coffee sold, split in two (client, 3 Dec): the
+   * supplier's price of the KG sold, and the shipment expenses those KG carry.
+   * The two add up to allocatedLandedCost — the expenses are counted once.
+   */
+  soldPurchaseCostUsd: Decimal;
+  soldPurchaseCostLocal: Decimal;
+  soldExpenseUsd: Decimal;
+  soldExpenseLocal: Decimal;
+  /** The shipment expenses still carried by coffee not sold (in stock or still to arrive). */
+  remainingExpenseUsd: Decimal;
+  remainingExpenseLocal: Decimal;
 };
 
 type RawRow = {
@@ -122,6 +135,8 @@ type RawRow = {
   allocatedLandedCostLocal: string;
   salesRevenueLocal: string;
   otherCostsLocal: string;
+  soldGoodsUsd: string;
+  soldGoodsLocal: string;
 };
 
 /**
@@ -155,8 +170,18 @@ function shape(row: RawRow, poUsd = false): ShipmentProfitability {
   const otherCostsLocal = toMoney(row.otherCostsLocal);
   const grossProfitLocal = toMoney(salesRevenueLocal.minus(allocatedLandedCostLocal));
   const netProfitLocal = toMoney(grossProfitLocal.minus(otherCostsLocal));
+  const soldPurchaseCostLocal = toMoney(row.soldGoodsLocal);
+  const soldPurchaseCostUsd = poUsd && orderRate.greaterThan(0) ? toMoney(soldPurchaseCostLocal.dividedBy(orderRate)) : toMoney(row.soldGoodsUsd);
+  const soldExpenseLocal = toMoney(allocatedLandedCostLocal.minus(soldPurchaseCostLocal));
+  const soldExpenseUsd = toMoney(allocatedLandedCostUsd.minus(soldPurchaseCostUsd));
 
   return {
+    soldPurchaseCostUsd,
+    soldPurchaseCostLocal,
+    soldExpenseUsd,
+    soldExpenseLocal,
+    remainingExpenseUsd: toMoney(capitalisedCostUsd.minus(soldExpenseUsd)),
+    remainingExpenseLocal: toMoney(capitalisedCostLocal.minus(soldExpenseLocal)),
     shipmentId: row.shipmentId,
     shipmentNumber: row.shipmentNumber,
     jobNumber: row.jobNumber,
@@ -254,6 +279,11 @@ export async function getShipmentProfitability(params: {
       -- Landed cost of what actually sold, at each batch's current landed rate.
       COALESCE((SELECT SUM(b."soldQuantityKg" * b."landedUnitCostUsd")
                   FROM batches b WHERE b."shipmentId" = s."id"), 0)::text AS "allocatedLandedCostUsd",
+      -- The supplier's price of the KG sold — the coffee part of the cost of sales.
+      COALESCE((SELECT SUM(b."soldQuantityKg" * b."purchaseCostUsd" / NULLIF(b."orderedQuantityKg", 0))
+                  FROM batches b WHERE b."shipmentId" = s."id"), 0)::text AS "soldGoodsUsd",
+      COALESCE((SELECT SUM(b."soldQuantityKg" * b."purchaseCostUsd" * COALESCE(pc."actualRateLocalPerUsd", pc."rateLocalPerUsd") / NULLIF(b."orderedQuantityKg", 0))
+                  FROM batches b WHERE b."shipmentId" = s."id"), 0)::text AS "soldGoodsLocal",
       /*
        * Revenue follows the coffee, not the invoice header.
        *
@@ -947,3 +977,58 @@ export async function getCogsReport(params: { companyId: string; from?: Date; to
   });
 }
 
+
+/**
+ * A shipment's expenses by category, each split between the coffee sold and
+ * the coffee not yet sold (client, 3 Dec). Read from the shares each expense
+ * was allocated to the containers with — the approved equal-container split,
+ * or the one container an expense was charged to — so a container-specific
+ * cost follows only its own container's sales. Category amounts are the
+ * expenses' own, in the company's currency; total = sold + remaining.
+ */
+export type ShipmentExpenseSplit = {
+  category: string;
+  totalLocal: Decimal;
+  soldLocal: Decimal;
+  remainingLocal: Decimal;
+};
+
+export async function getShipmentExpenseSplit(companyId: string, shipmentIds: string[]): Promise<ShipmentExpenseSplit[]> {
+  if (shipmentIds.length === 0) return [];
+  const rows = await prisma.$queryRaw<Array<{ category: string; total: string; sold: string }>>`
+    SELECT ec."name" AS category,
+           SUM(sh."amountUsd" * e."amountLocal" / NULLIF(e."amountUsd", 0))::text AS total,
+           SUM(sh."amountUsd" * e."amountLocal" / NULLIF(e."amountUsd", 0)
+               * b."soldQuantityKg" / NULLIF(b."orderedQuantityKg", 0))::text AS sold
+      FROM expense_batch_shares sh
+      JOIN expenses e ON e."id" = sh."expenseId"
+      JOIN expense_categories ec ON ec."id" = e."expenseCategoryId"
+      JOIN batches b ON b."id" = sh."batchId"
+     WHERE e."companyId" = ${companyId} AND b."companyId" = ${companyId}
+       AND e."status" = 'POSTED' AND e."capitaliseToLandedCost" = true
+       AND b."shipmentId" = ANY(${shipmentIds})
+     GROUP BY ec."name"
+     ORDER BY SUM(sh."amountUsd" * e."amountLocal" / NULLIF(e."amountUsd", 0)) DESC`;
+  return rows.map((r) => {
+    const totalLocal = toMoney(r.total ?? 0);
+    const soldLocal = toMoney(r.sold ?? 0);
+    return { category: r.category, totalLocal, soldLocal, remainingLocal: toMoney(totalLocal.minus(soldLocal)) };
+  });
+}
+
+/** Every posted order's sales progress, by purchase order (shipment-progress.ts). */
+export async function getOrderSalesProgress(companyId: string): Promise<Map<string, SalesProgress>> {
+  const rows = await prisma.batch.groupBy({
+    by: ['purchaseContractId'],
+    where: { companyId, status: 'ACTIVE', purchaseContract: { status: 'POSTED' } },
+    _sum: { orderedQuantityKg: true, receivedQuantityKg: true, soldQuantityKg: true },
+  });
+  return new Map(
+    rows
+      .filter((r) => r.purchaseContractId)
+      .map((r) => [
+        r.purchaseContractId as string,
+        salesProgress({ orderedKg: r._sum.orderedQuantityKg ?? 0, receivedKg: r._sum.receivedQuantityKg ?? 0, soldKg: r._sum.soldQuantityKg ?? 0 }),
+      ]),
+  );
+}

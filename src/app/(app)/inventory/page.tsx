@@ -1,3 +1,5 @@
+import { getOrderSalesProgress } from '@/lib/services/profitability';
+import { SalesProgressBar } from '@/components/shared/sales-progress';
 import type { Metadata } from 'next';
 import { PrintHeader } from '@/components/shared/print-header';
 import Link from 'next/link';
@@ -229,6 +231,25 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
           })
         : null;
   }
+  /*
+   * How much of each shipment is sold — the same progress the shipment pages
+   * show (client, 3 Dec). Narrowed to one shipment, just that one.
+   */
+  const [progressByOrder, progressOrders] = await Promise.all([
+    getOrderSalesProgress(companyId),
+    prisma.purchaseContract.findMany({
+      where: {
+        companyId,
+        status: 'POSTED',
+        ...(values.shipment ? { shipments: { some: { id: values.shipment } } } : {}),
+      },
+      orderBy: { contractDate: 'desc' },
+      select: { id: true, contractReference: true, shipments: { select: { id: true }, orderBy: { createdAt: 'asc' }, take: 1 } },
+    }),
+  ]);
+  const progressStrip = progressOrders
+    .map((o) => ({ id: o.id, reference: o.contractReference, shipmentId: o.shipments[0]?.id ?? null, progress: progressByOrder.get(o.id) }))
+    .filter((o) => o.progress && (values.shipment || (o.progress.state !== 'soldOut' && o.progress.remainingKg > 0)));
   const stageKg = (stage: string) => toQuantity(inTransit.find((r) => r.stage === stage)?.kg ?? 0);
   const inTransitKg = stageKg('ON_THE_WAY');
   const awaitingKg = stageKg('AWAITING');
@@ -261,6 +282,26 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
       <PrintHeader title="Stock on Hand" companyName={user.activeCompany.name} country={user.activeCompany.country} currency={user.activeCompany.localCurrency} />
 
       <StockFilters action="/inventory" values={values} {...options} />
+
+      {progressStrip.length ? (
+        <section className="rounded-xl border border-line bg-surface p-4" data-testid="stock-sales-progress">
+          <h2 className="mb-3 text-xs font-semibold uppercase tracking-wide text-ink-muted">Shipments — sold and remaining</h2>
+          <ul className="grid gap-x-6 gap-y-3 sm:grid-cols-2 lg:grid-cols-3">
+            {progressStrip.map((o) => (
+              <li key={o.id} className="min-w-0">
+                {o.shipmentId ? (
+                  <Link href={`/shipments/${o.shipmentId}`} className="block truncate text-sm font-medium text-ink hover:text-gold-700">
+                    {o.reference}
+                  </Link>
+                ) : (
+                  <span className="block truncate text-sm font-medium">{o.reference}</span>
+                )}
+                <SalesProgressBar progress={o.progress!} size="sm" />
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
 
       <section aria-labelledby="stock-summary" className="space-y-2">
         <h2 id="stock-summary" className="text-sm font-semibold text-ink-muted">

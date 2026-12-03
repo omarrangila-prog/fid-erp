@@ -6,6 +6,8 @@ import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { ChevronDown, ChevronRight, Star } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { FilterBar, FilterCell, FilterSelect } from '@/components/shared/filter-bar';
+import { SalesProgressBar } from '@/components/shared/sales-progress';
+import type { SalesProgress } from '@/lib/shipment-progress';
 
 /**
  * The accounting-statement shell every financial report is built on.
@@ -220,6 +222,8 @@ export type StatementLine = {
   href?: string;
   /** Indented under its section, the way account lines sit under a heading. */
   indent?: boolean;
+  /** A shipment's sales progress, shown beside its name. */
+  progress?: SalesProgress;
 };
 
 export type StatementSectionData = {
@@ -386,13 +390,16 @@ export function Statement({
                     : section.lines.map((line) => (
                         <tr key={line.key} className="hover:bg-surface-sunken/40">
                           <td className={cn('px-3 py-1.5 text-sm', line.indent !== false && (section.nested ? 'pl-12' : 'pl-8'))}>
-                            {line.href ? (
-                              <Link href={line.href} className="text-ink hover:text-gold-700 hover:underline">
-                                {line.label}
-                              </Link>
-                            ) : (
-                              line.label
-                            )}
+                            <span className={line.progress ? 'flex flex-wrap items-center gap-x-4 gap-y-1' : undefined}>
+                              {line.href ? (
+                                <Link href={line.href} className="text-ink hover:text-gold-700 hover:underline">
+                                  {line.label}
+                                </Link>
+                              ) : (
+                                line.label
+                              )}
+                              {line.progress ? <SalesProgressBar progress={line.progress} size="sm" showKg={false} className="w-36 print:hidden" /> : null}
+                            </span>
                           </td>
                           {line.cells.map((c, i) => (
                             <React.Fragment key={i}>{cell(c)}</React.Fragment>

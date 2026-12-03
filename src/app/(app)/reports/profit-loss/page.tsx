@@ -25,6 +25,7 @@ import {
 } from '@/components/reports/report-statement';
 import { CustomizePanel } from '@/components/reports/customize-panel';
 import { prisma } from '@/lib/db';
+import { getOrderSalesProgress } from '@/lib/services/profitability';
 import { getShipmentPnl, getCustomerPnl, type ScopedPnl, type ScopedPair } from '@/lib/services/scoped-pnl';
 
 export const metadata: Metadata = { title: 'Profit & Loss' };
@@ -196,6 +197,7 @@ export default async function ProfitLossPage({
   let shipmentSection: StatementSectionData | null = null;
   if (pdfView && breakdown && cogsAccount) {
     const orders = breakdown.byOrder.filter((o) => !o.expenses.local.isZero() || !o.expenses.usd.isZero());
+    const progressByOrder = await getOrderSalesProgress(companyId);
     shipmentExpenses = orders.reduce((t, o) => plusPair(t, o.expenses), zeroPair);
     const firstShipment = new Map(
       (
@@ -217,6 +219,7 @@ export default async function ProfitLossPage({
       lines: orders.map((o) => ({
         key: `ship-${o.contractId ?? 'none'}`,
         label: o.reference,
+        progress: o.contractId ? progressByOrder.get(o.contractId) : undefined,
         href: o.contractId && firstShipment.get(o.contractId) ? `/shipments/${firstShipment.get(o.contractId)}#expenses` : undefined,
         cells: [money(o.expenses)],
       })),

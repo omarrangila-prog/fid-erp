@@ -16,7 +16,9 @@ import {
 import { prisma, transaction } from '@/lib/db';
 import { dec, toMoney } from '@/lib/money';
 import { getShipmentSettlement } from '@/lib/services/shipment';
-import { getShipmentProfitability } from '@/lib/services/profitability';
+import { getShipmentProfitability, getShipmentExpenseSplit } from '@/lib/services/profitability';
+import { salesProgress } from '@/lib/shipment-progress';
+import { ShipmentOverview, type OverviewFinance } from '@/app/(app)/shipments/[id]/shipment-overview';
 import { DualAmount } from '@/components/shared/dual-amount';
 import { effectiveLocalRate } from '@/lib/purchase-fx';
 import { shipmentStage, shipmentResult, getClosedDates } from '@/lib/services/shipment-performance';
@@ -381,6 +383,41 @@ export default async function ShipmentDetailPage({ params }: { params: Promise<{
   const salesRate = profit && profit.salesRevenueUsd.greaterThan(0) ? profit.salesRevenueLocal.dividedBy(profit.salesRevenueUsd) : null;
 
   const quantityKg = records.reduce((t, r) => t.plus(dec(r.quantityKg)), dec(0));
+
+  // The one sales progress, from the order's containers (shipment-progress.ts).
+  const [qty, onHand, expenseSplit] = await Promise.all([
+    prisma.batch.aggregate({
+      where: { companyId, shipmentId: { in: ids }, status: 'ACTIVE' },
+      _sum: { orderedQuantityKg: true, receivedQuantityKg: true, soldQuantityKg: true },
+    }),
+    prisma.inventoryBalance.aggregate({ where: { companyId, batch: { shipmentId: { in: ids } } }, _sum: { onHandKg: true } }),
+    showProfit && showCost ? getShipmentExpenseSplit(companyId, ids) : Promise.resolve([]),
+  ]);
+  const stockFigures = {
+    orderedKg: dec(qty._sum.orderedQuantityKg ?? 0),
+    receivedKg: dec(qty._sum.receivedQuantityKg ?? 0),
+    soldKg: dec(qty._sum.soldQuantityKg ?? 0),
+    onHandKg: dec(onHand._sum.onHandKg ?? 0),
+  };
+  const progress = salesProgress(stockFigures);
+  const overviewFinance: OverviewFinance | null =
+    showProfit && showCost && mine.length
+      ? {
+          local,
+          rateLocalPerUsd: poRate,
+          purchaseLocal: total((r) => r.goodsCostLocal),
+          expensesLocal: total((r) => r.capitalisedCostLocal),
+          soldExpenseLocal: total((r) => r.soldExpenseLocal),
+          remainingExpenseLocal: total((r) => r.remainingExpenseLocal),
+          revenueLocal: total((r) => r.salesRevenueLocal),
+          soldPurchaseLocal: total((r) => r.soldPurchaseCostLocal),
+          cogsLocal: total((r) => r.allocatedLandedCostLocal),
+          periodCostsLocal: total((r) => r.otherCostsLocal),
+          profitLocal: total((r) => r.netProfitLocal),
+          marginPct: profit && profit.salesRevenueLocal.greaterThan(0) ? profit.netMarginPct : null,
+          split: expenseSplit,
+        }
+      : null;
   const bags = records.reduce((t, r) => t + r.bags, 0);
   const containerCount = records.reduce((t, r) => t + r.containers, 0);
   const lastEta = records.map((r) => r.etaDate).filter(Boolean).sort((a, b) => b!.getTime() - a!.getTime())[0] ?? null;
@@ -490,24 +527,8 @@ export default async function ShipmentDetailPage({ params }: { params: Promise<{
         />
       </MetricGrid>
 
-      {/* How much of this shipment is sold, at a glance (client, 3 Dec). */}
-      {(() => {
-        const soldKg = batches.reduce((t, b) => t.plus(dec(b.soldKg)), dec(0));
-        const pct = quantityKg.greaterThan(0) ? Math.min(100, Number(soldKg.dividedBy(quantityKg).times(100))) : 0;
-        return (
-          <div className="rounded-xl border border-line bg-surface p-4" data-testid="shipment-sold-bar">
-            <div className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
-              <span className="font-medium text-ink">Sold {pct.toFixed(0)}%</span>
-              <span className="tnum text-xs text-ink-muted">
-                {formatQuantityKg(soldKg)} sold of {formatQuantityKg(quantityKg)} · {formatQuantityKg(quantityKg.minus(soldKg).greaterThan(0) ? quantityKg.minus(soldKg) : dec(0))} left
-              </span>
-            </div>
-            <div className="mt-2 h-3 w-full overflow-hidden rounded-full bg-surface-sunken" role="progressbar" aria-valuenow={Math.round(pct)} aria-valuemin={0} aria-valuemax={100} aria-label="Share of the shipment sold">
-              <span className={pct >= 100 ? 'block h-full bg-gold-500' : 'block h-full bg-sky-500'} style={{ width: `${pct}%` }} />
-            </div>
-          </div>
-        );
-      })()}
+      {/* How much is sold, what is left, and what it made — at a glance (client, 3 Dec). */}
+      <ShipmentOverview progress={progress} stock={stockFigures} finance={overviewFinance} />
 
       {showCost && costSheet ? (
         <Card id="costing">
