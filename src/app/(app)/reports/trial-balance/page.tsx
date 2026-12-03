@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import { getReportUsdRate, reportUsd } from '@/lib/services/management-fx';
 import Link from 'next/link';
 import { requirePageAccess } from '@/lib/auth/guards';
 import { PERMISSIONS, REPORT_GROUPS } from '@/lib/constants';
@@ -49,6 +50,8 @@ export default async function TrialBalancePage({
   const query = await searchParams;
   const user = await requirePageAccess(PERMISSIONS.ACCOUNTING_VIEW);
   const local = user.activeCompany.localCurrency;
+  // Morocco and Pakistan: dollars at the purchase orders' average rate.
+  const usdRate = await getReportUsdRate(user.activeCompany.id);
   const companyId = user.activeCompany.id;
 
   // The owner's trial balance: every account's debit or credit balance as at
@@ -300,24 +303,24 @@ export default async function TrialBalancePage({
                     {trial.hasOpening ? (
                       <>
                         <TD numeric className="text-ink-muted">
-                          <BookSides usd={row.openingDebitUsd} local={row.openingDebitLocal} localCurrency={local} />
+                          <BookSides usd={row.openingDebitUsd} local={row.openingDebitLocal} localCurrency={local} usdRate={usdRate} />
                         </TD>
                         <TD numeric className="text-ink-muted">
-                          <BookSides usd={row.openingCreditUsd} local={row.openingCreditLocal} localCurrency={local} />
+                          <BookSides usd={row.openingCreditUsd} local={row.openingCreditLocal} localCurrency={local} usdRate={usdRate} />
                         </TD>
                         <TD numeric>
-                          <BookSides usd={row.periodDebitUsd} local={row.periodDebitLocal} localCurrency={local} />
+                          <BookSides usd={row.periodDebitUsd} local={row.periodDebitLocal} localCurrency={local} usdRate={usdRate} />
                         </TD>
                         <TD numeric>
-                          <BookSides usd={row.periodCreditUsd} local={row.periodCreditLocal} localCurrency={local} />
+                          <BookSides usd={row.periodCreditUsd} local={row.periodCreditLocal} localCurrency={local} usdRate={usdRate} />
                         </TD>
                       </>
                     ) : null}
                     <TD numeric>
-                      <BookSides usd={row.debitUsd} local={row.debitLocal} localCurrency={local} />
+                      <BookSides usd={row.debitUsd} local={row.debitLocal} localCurrency={local} usdRate={usdRate} />
                     </TD>
                     <TD numeric>
-                      <BookSides usd={row.creditUsd} local={row.creditLocal} localCurrency={local} />
+                      <BookSides usd={row.creditUsd} local={row.creditLocal} localCurrency={local} usdRate={usdRate} />
                     </TD>
                   </TR>
                 ))}
@@ -328,24 +331,24 @@ export default async function TrialBalancePage({
                   {trial.hasOpening ? (
                     <>
                       <TD numeric>
-                        <BookSides usd={trial.totals.openingDebitUsd} local={trial.totals.openingDebitLocal} localCurrency={local} always />
+                        <BookSides usd={trial.totals.openingDebitUsd} local={trial.totals.openingDebitLocal} localCurrency={local} usdRate={usdRate} always />
                       </TD>
                       <TD numeric>
-                        <BookSides usd={trial.totals.openingCreditUsd} local={trial.totals.openingCreditLocal} localCurrency={local} always />
+                        <BookSides usd={trial.totals.openingCreditUsd} local={trial.totals.openingCreditLocal} localCurrency={local} usdRate={usdRate} always />
                       </TD>
                       <TD numeric>
-                        <BookSides usd={trial.totals.periodDebitUsd} local={trial.totals.periodDebitLocal} localCurrency={local} always />
+                        <BookSides usd={trial.totals.periodDebitUsd} local={trial.totals.periodDebitLocal} localCurrency={local} usdRate={usdRate} always />
                       </TD>
                       <TD numeric>
-                        <BookSides usd={trial.totals.periodCreditUsd} local={trial.totals.periodCreditLocal} localCurrency={local} always />
+                        <BookSides usd={trial.totals.periodCreditUsd} local={trial.totals.periodCreditLocal} localCurrency={local} usdRate={usdRate} always />
                       </TD>
                     </>
                   ) : null}
                   <TD numeric>
-                    <BookSides usd={trial.totals.debitUsd} local={trial.totals.debitLocal} localCurrency={local} always />
+                    <BookSides usd={trial.totals.debitUsd} local={trial.totals.debitLocal} localCurrency={local} usdRate={usdRate} always />
                   </TD>
                   <TD numeric>
-                    <BookSides usd={trial.totals.creditUsd} local={trial.totals.creditLocal} localCurrency={local} always />
+                    <BookSides usd={trial.totals.creditUsd} local={trial.totals.creditLocal} localCurrency={local} usdRate={usdRate} always />
                   </TD>
                 </tr>
               </TFoot>
@@ -368,11 +371,13 @@ function BookSides({
   local,
   localCurrency,
   always = false,
+  usdRate = null,
 }: {
   usd: Decimal;
   local: Decimal;
   localCurrency: string;
   always?: boolean;
+  usdRate?: Decimal | null;
 }) {
   const showLocal = always || local.greaterThan(0);
   const showUsd = localCurrency !== 'USD' && (always || usd.greaterThan(0));
@@ -381,8 +386,8 @@ function BookSides({
     <span className="inline-block">
       <span className="tnum block">{showLocal ? formatMoney(local, localCurrency) : '—'}</span>
       {showUsd ? (
-        <span className="tnum block text-[11px] font-normal text-ink-subtle" title="USD equivalent: each transaction at its own rate">
-          ≈ {formatMoney(usd, 'USD')}
+        <span className="tnum block text-[11px] font-normal text-ink-subtle" title="USD equivalent">
+          ≈ {formatMoney(reportUsd(local, usd, usdRate), 'USD')}
         </span>
       ) : null}
     </span>

@@ -1586,6 +1586,8 @@ export type SalesRegisterRow = {
   totalUsd: Decimal;
   costOfGoodsUsd: Decimal;
   grossProfitUsd: Decimal;
+  /** The coffee sold at its landed cost in the company's own money, from the costing. */
+  costOfGoodsLocal: Decimal;
   settled: Decimal;
   outstanding: Decimal;
   status: string;
@@ -1628,12 +1630,16 @@ export async function getSalesRegister(params: {
     include: {
       customer: { select: { id: true, customerName: true } },
       shipment: { select: { id: true, jobNumber: true } },
-      lines: { select: { quantityKg: true, batch: { select: { purchaseContract: { select: { contractReference: true } } } } } },
+      lines: { select: { quantityKg: true, batchId: true, batch: { select: { purchaseContract: { select: { contractReference: true } } } } } },
     },
     orderBy: [{ invoiceDate: 'desc' }, { invoiceNumber: 'desc' }],
   });
 
   if (invoices.length === 0) return [];
+  const costing = await getBatchCostingIndex({
+    companyId: params.companyId,
+    batchIds: [...new Set(invoices.flatMap((i) => i.lines.map((l) => l.batchId).filter((id): id is string => Boolean(id))))],
+  });
 
   // What has actually been settled against each, from the same query the
   // invoice screen uses — receipts that have not bounced, plus credit notes.
@@ -1684,6 +1690,12 @@ export async function getSalesRegister(params: {
       totalUsd,
       costOfGoodsUsd: cogs,
       grossProfitUsd: toMoney(totalUsd.minus(cogs)),
+      costOfGoodsLocal: toMoney(
+        sum(invoice.lines.map((l) => {
+          const c = l.batchId ? costing.get(l.batchId) : undefined;
+          return c ? dec(l.quantityKg).times(c.landedPerKgLocal) : dec(0);
+        })),
+      ),
       settled,
       outstanding,
       // The one definition every screen uses: Paid only when nothing is due.

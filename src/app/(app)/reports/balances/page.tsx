@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import { getReportUsdRate } from '@/lib/services/management-fx';
 import Link from 'next/link';
 import { requirePageAccess } from '@/lib/auth/guards';
 import { PERMISSIONS } from '@/lib/constants';
@@ -29,7 +30,9 @@ export default async function BalancesPage({ searchParams }: { searchParams: Pro
   const rows = suppliers ? await getVendorBalances(user.activeCompany.id) : await getCustomerBalances(user.activeCompany.id);
   const title = suppliers ? 'Supplier Balance Summary' : 'Customer Balance Summary';
   const currencies = [...new Set(rows.map((r) => r.currency))].sort();
-  const totalUsd = rows.reduce((a, r) => a.plus(r.balanceUsd), new Decimal(0));
+  // Customers of Morocco and Pakistan owe local money: its dollars at the purchase orders' average rate.
+  const usdRate = suppliers ? null : await getReportUsdRate(user.activeCompany.id);
+  const totalUsd = rows.reduce((a, r) => a.plus(usdRate && r.currency === user.activeCompany.localCurrency ? r.balance.dividedBy(usdRate) : r.balanceUsd), new Decimal(0));
 
   return (
     <div className="space-y-4">

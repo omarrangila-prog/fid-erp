@@ -1,6 +1,7 @@
 import { getOverheadByShipment } from '@/lib/services/overhead-allocation';
 import { prisma } from '@/lib/db';
 import { sellsInLocalCurrencyOnly } from '@/lib/company-currencies';
+import { getReportUsdRate } from '@/lib/services/management-fx';
 import { getProfitAndLoss } from '@/lib/services/reports';
 import { getCostOfSalesBreakdown } from '@/lib/services/cost-of-sales-breakdown';
 import { LIVE_ENTRY_SQL } from '@/lib/services/journal-visibility';
@@ -695,7 +696,7 @@ export async function getContainerProfitability(params: { companyId: string; fro
 export async function getMonthlyProfitability(params: { companyId: string; months?: number }) {
   const months = params.months ?? 12;
   const rows = await prisma.$queryRaw<
-    Array<{ month: string; revenue: string; cogs: string; expenses: string }>
+    Array<{ month: string; revenue: string; cogs: string; expenses: string; revenueLocal: string; cogsLocal: string; expensesLocal: string }>
   >`
     WITH period AS (
       SELECT generate_series(
@@ -727,15 +728,41 @@ export async function getMonthlyProfitability(params: { companyId: string; month
                 WHERE je."companyId" = ${params.companyId} AND ${LIVE_ENTRY_SQL}
                   AND ((a."type" = 'EXPENSE' AND a."reportGroup" IS DISTINCT FROM 'COGS')
                        OR (a."type" = 'INCOME' AND a."reportGroup" = 'OTHER_INCOME'))
-                  AND date_trunc('month', je."entryDate") = p."month"), 0)::text AS expenses
+                  AND date_trunc('month', je."entryDate") = p."month"), 0)::text AS expenses,
+      -- The same month in the company's own currency, from the ledger: for
+      -- Morocco and Pakistan the dollars are these ÷ the orders' average rate.
+      COALESCE((SELECT SUM(jl."creditLocal" - jl."debitLocal")
+                 FROM journal_lines jl
+                 JOIN journal_entries je ON je."id" = jl."journalEntryId"
+                 JOIN accounts a ON a."id" = jl."accountId"
+                WHERE je."companyId" = ${params.companyId} AND ${LIVE_ENTRY_SQL}
+                  AND a."type" = 'INCOME' AND a."reportGroup" IS DISTINCT FROM 'OTHER_INCOME'
+                  AND date_trunc('month', je."entryDate") = p."month"), 0)::text AS "revenueLocal",
+      COALESCE((SELECT SUM(jl."debitLocal" - jl."creditLocal")
+                 FROM journal_lines jl
+                 JOIN journal_entries je ON je."id" = jl."journalEntryId"
+                 JOIN accounts a ON a."id" = jl."accountId"
+                WHERE je."companyId" = ${params.companyId} AND ${LIVE_ENTRY_SQL}
+                  AND a."type" = 'EXPENSE' AND a."reportGroup" = 'COGS'
+                  AND date_trunc('month', je."entryDate") = p."month"), 0)::text AS "cogsLocal",
+      COALESCE((SELECT SUM(jl."debitLocal" - jl."creditLocal")
+                 FROM journal_lines jl
+                 JOIN journal_entries je ON je."id" = jl."journalEntryId"
+                 JOIN accounts a ON a."id" = jl."accountId"
+                WHERE je."companyId" = ${params.companyId} AND ${LIVE_ENTRY_SQL}
+                  AND ((a."type" = 'EXPENSE' AND a."reportGroup" IS DISTINCT FROM 'COGS')
+                       OR (a."type" = 'INCOME' AND a."reportGroup" = 'OTHER_INCOME'))
+                  AND date_trunc('month', je."entryDate") = p."month"), 0)::text AS "expensesLocal"
     FROM period p
     ORDER BY p."month"
   `;
 
+  const usdRate = await getReportUsdRate(params.companyId);
+  const usd = (local: string, own: string) => (usdRate ? toMoney(dec(local).dividedBy(usdRate)) : toMoney(own));
   return rows.map((row) => {
-    const revenueUsd = toMoney(row.revenue);
-    const cogsUsd = toMoney(row.cogs);
-    const expensesUsd = toMoney(row.expenses);
+    const revenueUsd = usd(row.revenueLocal, row.revenue);
+    const cogsUsd = usd(row.cogsLocal, row.cogs);
+    const expensesUsd = usd(row.expensesLocal, row.expenses);
     const grossProfitUsd = toMoney(revenueUsd.minus(cogsUsd));
     return {
       month: row.month,

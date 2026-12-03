@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import { getReportUsdRate } from '@/lib/services/management-fx';
 import Link from 'next/link';
 import { requirePageAccess } from '@/lib/auth/guards';
 import { PERMISSIONS } from '@/lib/constants';
@@ -51,7 +52,10 @@ export default async function ExpenseReportPage({
   // In the company's own currency, as the bills were paid; USD underneath.
   const local = user.activeCompany.localCurrency;
   const total = rows.reduce((a, r) => a.plus(r.amountLocal), dec(0));
-  const totalUsd = rows.reduce((a, r) => a.plus(r.amountUsd), dec(0));
+  // Morocco and Pakistan: dollars are the local figures ÷ the purchase orders' average rate.
+  const usdRate = await getReportUsdRate(user.activeCompany.id);
+  const rowUsd = (r: (typeof rows)[number]) => (usdRate ? r.amountLocal.dividedBy(usdRate) : r.amountUsd);
+  const totalUsd = rows.reduce((a, r) => a.plus(rowUsd(r)), dec(0));
 
   return (
     <div className="space-y-6">
@@ -175,7 +179,7 @@ export default async function ExpenseReportPage({
                         <TD className="font-medium">{row.label}</TD>
                         <TD numeric>{row.count}</TD>
                         <TD numeric className="font-semibold">{formatMoney(row.amountLocal, local)}</TD>
-                        <TD numeric className="text-ink-muted">{formatMoney(row.amountUsd, 'USD')}</TD>
+                        <TD numeric className="text-ink-muted">{formatMoney(rowUsd(row), 'USD')}</TD>
                         <TD numeric>
                           <span className="flex items-center justify-end gap-2">
                             <span className="h-1.5 w-16 overflow-hidden rounded-full bg-forest-100">

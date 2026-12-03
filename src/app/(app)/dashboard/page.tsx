@@ -194,6 +194,11 @@ export default async function DashboardPage() {
   const fxRate = data.fx.rate;
   const fxText = fxRate ? `Average PO FX ${fxRate.toFixed(4)} ${local}/USD` : `No purchase-order rate yet — USD not shown`;
   const fxNote = { text: fxText, href: '/reports/po-exchange-rate' };
+  // Morocco and Pakistan: net profit in local money ÷ the average rate, per KG sold.
+  const profitPerKgUsd =
+    fxRate && dec(data.profit.soldKg).greaterThan(0)
+      ? dec(data.profit.netProfitLocal).dividedBy(fxRate).dividedBy(dec(data.profit.soldKg))
+      : dec(data.profit.profitPerKgUsd);
   const atPo = (amountLocal: ReturnType<typeof dec>, compact = true) =>
     fxRate
       ? {
@@ -561,9 +566,9 @@ export default async function DashboardPage() {
             />
             <StatCard
               label="Profit per KG"
-              value={formatMoney(data.profit.profitPerKgUsd, 'USD')}
+              value={formatMoney(profitPerKgUsd, 'USD')}
               sublabel={`on ${formatQuantityKg(data.profit.soldKg)} sold`}
-              tone={data.profit.profitPerKgUsd.greaterThanOrEqualTo(0) ? 'positive' : 'negative'}
+              tone={profitPerKgUsd.greaterThanOrEqualTo(0) ? 'positive' : 'negative'}
             />
             <StatCard
               label="Warehouses"

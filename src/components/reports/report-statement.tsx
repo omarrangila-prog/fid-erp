@@ -310,7 +310,7 @@ export function Statement({
       {c.secondary ? (
         <>
           <span className="block">{c.value}</span>
-          <span className="block text-[11px] font-normal text-ink-subtle" title="USD equivalent: each transaction at its own rate">
+          <span className="block text-[11px] font-normal text-ink-subtle" title="USD equivalent">
             {c.secondary}
           </span>
         </>

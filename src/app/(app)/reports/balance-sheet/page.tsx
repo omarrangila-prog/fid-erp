@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import { getReportUsdRate, reportUsd } from '@/lib/services/management-fx';
 import { requirePageAccess } from '@/lib/auth/guards';
 import { PERMISSIONS } from '@/lib/constants';
 import { getBalanceSheet, type BalanceSheetLine } from '@/lib/services/reports';
@@ -43,6 +44,8 @@ export default async function BalanceSheetPage({
   const query = await searchParams;
   const user = await requirePageAccess(PERMISSIONS.ACCOUNTING_VIEW);
   const local = user.activeCompany.localCurrency;
+  // Morocco and Pakistan: dollars at the purchase orders' average rate, as on the dashboard.
+  const usdRate = await getReportUsdRate(user.activeCompany.id);
 
   const asOfDate = dayParam(query.asOf) ?? companyToday(user.activeCompany.timezone);
   const compare = (['previous', 'year'].includes(query.compare ?? '') ? query.compare : 'none') as 'none' | 'previous' | 'year';
@@ -76,7 +79,7 @@ export default async function BalanceSheetPage({
   const plus = (a: Pair, b: Pair): Pair => ({ local: a.local.plus(b.local), usd: a.usd.plus(b.usd) });
   const money = (value: Pair, muted = false): StatementCell => ({
     value: formatMoney(value.local, local),
-    secondary: `≈ ${formatMoney(value.usd, 'USD')}`,
+    secondary: `≈ ${formatMoney(reportUsd(value.local, value.usd, usdRate), 'USD')}`,
     muted,
   });
   const changeCells = (now: Pair, then: Pair): StatementCell[] => {
@@ -206,7 +209,7 @@ export default async function BalanceSheetPage({
           />
           <p className={`mt-3 px-3 text-xs ${sheet.balancesLocal ? 'text-ink-subtle' : 'font-medium text-red-700'}`} data-testid="balance-sheet-equation">
             {sheet.balancesLocal
-              ? `Balance check: Total Assets ${formatMoney(sheet.assets.totalLocal, local)} = Total Liabilities ${formatMoney(sheet.liabilities.totalLocal, local)} + Total Equity ${formatMoney(sheet.equity.totalLocal, local)}. Figures in ${local}, the currency the books are kept in; ≈ USD under each is the equivalent at every transaction's own rate.`
+              ? `Balance check: Total Assets ${formatMoney(sheet.assets.totalLocal, local)} = Total Liabilities ${formatMoney(sheet.liabilities.totalLocal, local)} + Total Equity ${formatMoney(sheet.equity.totalLocal, local)}. Figures in ${local}, the currency the books are kept in; ${usdRate ? `≈ USD under each is the figure ÷ the purchase orders' average rate, ${usdRate.toFixed(4)} ${local}/USD.` : '≈ USD under each is the equivalent at every transaction\'s own rate.'}`
               : `Balance check failed: Total Assets and Total Liabilities plus Total Equity differ by ${formatMoney(sheet.differenceLocal, local)}. The posting engine refuses unbalanced entries, so this points at data written outside the application.`}
           </p>
         </CardContent>

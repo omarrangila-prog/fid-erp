@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import { getReportUsdRate, reportUsd } from '@/lib/services/management-fx';
 import Link from 'next/link';
 import { requirePageAccess } from '@/lib/auth/guards';
 import { PERMISSIONS } from '@/lib/constants';
@@ -27,6 +28,8 @@ export default async function ShipmentProfitPage({ searchParams }: { searchParam
   const query = await searchParams;
   const user = await requirePageAccess(PERMISSIONS.ACCOUNTING_VIEW);
   const local = user.activeCompany.localCurrency;
+  // Morocco and Pakistan: dollars at the purchase orders' average rate.
+  const usdRate = await getReportUsdRate(user.activeCompany.id);
   const fromDate = dayParam(query.from) ?? new Date(Date.UTC(new Date().getUTCFullYear(), 0, 1));
   const toDate = dayParam(query.to) ?? companyToday(user.activeCompany.timezone);
   const from = fromDate.toISOString().slice(0, 10);
@@ -36,7 +39,7 @@ export default async function ShipmentProfitPage({ searchParams }: { searchParam
   const money = (v: { local: Decimal; usd: Decimal }, strong = false) => (
     <>
       <span className={cn('block', strong && 'font-semibold', v.local.isNegative() && 'text-red-600')}>{formatMoney(v.local, local)}</span>
-      <span className="block text-[11px] text-ink-subtle">≈ {formatMoney(v.usd, 'USD')}</span>
+      <span className="block text-[11px] text-ink-subtle">≈ {formatMoney(reportUsd(v.local, v.usd, usdRate), 'USD')}</span>
     </>
   );
   const recon: Array<[string, { local: Decimal; usd: Decimal }, string?]> = [

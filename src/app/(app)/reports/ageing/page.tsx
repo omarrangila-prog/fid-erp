@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import { getReportUsdRate } from '@/lib/services/management-fx';
 import { requirePageAccess } from '@/lib/auth/guards';
 import { PERMISSIONS } from '@/lib/constants';
 import { formatDate, formatMoney } from '@/lib/format';
@@ -48,7 +49,9 @@ export default async function AgeingPage({ searchParams }: { searchParams: Promi
       total: formatMoney(sumOf((r) => r.total), currency),
     };
   });
-  const totalUsd = rows.reduce((a, r) => a.plus(r.totalUsd), new Decimal(0));
+  // Customers of Morocco and Pakistan owe local money: its dollars at the purchase orders' average rate.
+  const usdRate = payables ? null : await getReportUsdRate(user.activeCompany.id);
+  const totalUsd = rows.reduce((a, r) => a.plus(usdRate && r.currency === user.activeCompany.localCurrency ? r.total.dividedBy(usdRate) : r.totalUsd), new Decimal(0));
 
   const title = payables ? 'Accounts Payable Ageing' : 'Accounts Receivable Ageing';
   const href = payables ? '/reports/ageing?side=payables' : '/reports/ageing';

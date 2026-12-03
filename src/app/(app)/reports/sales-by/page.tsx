@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import { getReportUsdRate, reportUsd } from '@/lib/services/management-fx';
 import { can, requirePageAccessAll } from '@/lib/auth/guards';
 import { PERMISSIONS } from '@/lib/constants';
 import { formatDate, formatMoney, formatPercent, formatQuantityKg, dayParam, companyToday } from '@/lib/format';
@@ -53,6 +54,8 @@ export default async function SalesByPage({
   // The company's currency first — Morocco invoices in dirhams — with the
   // USD equivalent under each figure.
   const local = user.activeCompany.localCurrency;
+  // Morocco and Pakistan: dollars at the purchase orders' average rate.
+  const usdRate = await getReportUsdRate(user.activeCompany.id);
   const revenue = sum((r) => r.revenueLocal);
   const cost = sum((r) => r.costLocal);
   const gross = revenue.minus(cost);
@@ -61,7 +64,7 @@ export default async function SalesByPage({
   const pair = (amount: Decimal, usd: Decimal) => (
     <>
       {formatMoney(amount, local)}
-      {local !== 'USD' ? <span className="block text-[11px] font-normal text-ink-subtle">≈ {formatMoney(usd, 'USD')}</span> : null}
+      {local !== 'USD' ? <span className="block text-[11px] font-normal text-ink-subtle">≈ {formatMoney(reportUsd(amount, usd, usdRate), 'USD')}</span> : null}
     </>
   );
   const label = DIMENSIONS.find((d) => d.key === by)!.label;

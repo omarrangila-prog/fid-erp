@@ -286,7 +286,24 @@ export async function buildStatementWorkbook(params: {
   /** The value columns, left to right. */
   columns: Array<{ header: string; type?: ColumnType; width?: number }>;
   rows: StatementRow[];
+  /**
+   * Morocco and Pakistan: the USD columns are the local columns ÷ the purchase
+   * orders' average rate (pairs of [local column, USD column]).
+   */
+  usdAt?: { rate: number; pairs: Array<[number, number]> } | null;
 }): Promise<Buffer> {
+  if (params.usdAt) {
+    const { rate, pairs } = params.usdAt;
+    params = {
+      ...params,
+      rows: params.rows.map((row) => {
+        if (!('values' in row)) return row;
+        const values = [...row.values];
+        for (const [l, u] of pairs) if (typeof values[l] === 'number') values[u] = Math.round(((values[l] as number) / rate) * 100) / 100;
+        return { ...row, values };
+      }),
+    };
+  }
   const workbook = new ExcelJS.Workbook();
   workbook.creator = params.companyName;
   workbook.created = new Date();

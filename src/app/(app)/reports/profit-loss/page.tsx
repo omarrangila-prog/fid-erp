@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import { getReportUsdRate, reportUsd } from '@/lib/services/management-fx';
 import { requirePageAccess } from '@/lib/auth/guards';
 import { PERMISSIONS } from '@/lib/constants';
 import { getProfitAndLossByColumns, type PnlLine, type ProfitAndLoss } from '@/lib/services/reports';
@@ -50,6 +51,8 @@ export default async function ProfitLossPage({
   const query = await searchParams;
   const user = await requirePageAccess(PERMISSIONS.ACCOUNTING_VIEW);
   const local = user.activeCompany.localCurrency;
+  // Morocco and Pakistan: dollars at the purchase orders' average rate, as on the dashboard.
+  const usdRate = await getReportUsdRate(user.activeCompany.id);
 
   const fromDate = dayParam(query.from) ?? startOfYear();
   const toDate = dayParam(query.to) ?? companyToday(user.activeCompany.timezone);
@@ -110,7 +113,7 @@ export default async function ProfitLossPage({
   type Pair = { local: Decimal; usd: Decimal };
   const money = (value: Pair, muted = false): StatementCell => ({
     value: formatMoney(value.local, local),
-    secondary: `≈ ${formatMoney(value.usd, 'USD')}`,
+    secondary: `≈ ${formatMoney(reportUsd(value.local, value.usd, usdRate), 'USD')}`,
     muted,
   });
   const changeCells = (now: Pair, then: Pair): StatementCell[] => {
@@ -334,7 +337,7 @@ export default async function ProfitLossPage({
         ) : null}
       </form>
 
-      {scoped ? <ScopedStatement p={scoped} local={local} company={user.activeCompany.name} period={`${formatDate(fromDate)} – ${formatDate(toDate)}`} /> : null}
+      {scoped ? <ScopedStatement p={scoped} usdRate={usdRate} local={local} company={user.activeCompany.name} period={`${formatDate(fromDate)} – ${formatDate(toDate)}`} /> : null}
       {query.shipment || query.customer ? (scoped ? null : <p className="text-sm text-ink-subtle">Nothing to show for that selection.</p>) : (
       <>
 
@@ -394,11 +397,11 @@ export default async function ProfitLossPage({
 }
 
 /** The P&L of one shipment or one customer, in the statement's order. */
-function ScopedStatement({ p, local, company, period }: { p: ScopedPnl; local: string; company: string; period: string }) {
+function ScopedStatement({ p, local, company, period, usdRate }: { p: ScopedPnl; local: string; company: string; period: string; usdRate: Decimal | null }) {
   const amount = (v: ScopedPair) => (
     <>
       <span className="block">{formatMoney(v.local, local)}</span>
-      <span className="block text-[11px] font-normal text-ink-subtle">{v.usd ? `≈ ${formatMoney(v.usd, 'USD')}` : 'USD equivalent unavailable'}</span>
+      <span className="block text-[11px] font-normal text-ink-subtle">{v.usd || usdRate ? `≈ ${formatMoney(reportUsd(v.local, v.usd ?? v.local, usdRate), 'USD')}` : 'USD equivalent unavailable'}</span>
     </>
   );
   const row = (label: string, v: ScopedPair, opts: { strong?: boolean; final?: boolean; less?: boolean; testId?: string } = {}) => (

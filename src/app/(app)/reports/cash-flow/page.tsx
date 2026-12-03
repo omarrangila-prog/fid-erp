@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import { getReportUsdRate, reportUsd } from '@/lib/services/management-fx';
 import type { Decimal } from '@/lib/money';
 import { requirePageAccess } from '@/lib/auth/guards';
 import { PERMISSIONS } from '@/lib/constants';
@@ -27,7 +28,9 @@ export default async function CashFlowPage({ searchParams }: { searchParams: Pro
   const flow = await getCashFlow({ companyId: user.activeCompany.id, from: fromDate, to: toDate });
   // The company's currency first, as the cash book has it; USD underneath.
   const local = user.activeCompany.localCurrency;
-  const usd = (amount: Decimal) => (local !== 'USD' ? <span className="block text-[11px] font-normal text-ink-subtle">≈ {formatMoney(amount, 'USD')}</span> : null);
+  // Morocco and Pakistan: dollars at the purchase orders' average rate.
+  const usdRate = await getReportUsdRate(user.activeCompany.id);
+  const usd = (amountLocal: Decimal, amount: Decimal) => (local !== 'USD' ? <span className="block text-[11px] font-normal text-ink-subtle">≈ {formatMoney(reportUsd(amountLocal, amount, usdRate), 'USD')}</span> : null);
 
   return (
     <div className="space-y-6">
@@ -54,12 +57,12 @@ export default async function CashFlowPage({ searchParams }: { searchParams: Pro
         <Card className="p-4">
           <p className="text-xs font-medium text-ink-muted">Money in</p>
           <p className="tnum mt-1 text-lg font-semibold text-gold-700">{formatMoney(flow.totalInLocal, local)}</p>
-          {usd(flow.totalInUsd)}
+          {usd(flow.totalInLocal, flow.totalInUsd)}
         </Card>
         <Card className="p-4">
           <p className="text-xs font-medium text-ink-muted">Money out</p>
           <p className="tnum mt-1 text-lg font-semibold text-red-600">{formatMoney(flow.totalOutLocal, local)}</p>
-          {usd(flow.totalOutUsd)}
+          {usd(flow.totalOutLocal, flow.totalOutUsd)}
         </Card>
         <Card className="p-4">
           <p className="text-xs font-medium text-ink-muted">Net movement</p>
@@ -68,7 +71,7 @@ export default async function CashFlowPage({ searchParams }: { searchParams: Pro
           >
             {formatMoney(flow.netMovementLocal, local)}
           </p>
-          {usd(flow.netMovementUsd)}
+          {usd(flow.netMovementLocal, flow.netMovementUsd)}
         </Card>
       </div>
 
@@ -106,7 +109,7 @@ export default async function CashFlowPage({ searchParams }: { searchParams: Pro
                         {line.inLocal.greaterThan(0) ? (
                           <>
                             {formatMoney(line.inLocal, local)}
-                            {usd(line.inUsd)}
+                            {usd(line.inLocal, line.inUsd)}
                           </>
                         ) : '—'}
                       </TD>
@@ -114,13 +117,13 @@ export default async function CashFlowPage({ searchParams }: { searchParams: Pro
                         {line.outLocal.greaterThan(0) ? (
                           <>
                             {formatMoney(line.outLocal, local)}
-                            {usd(line.outUsd)}
+                            {usd(line.outLocal, line.outUsd)}
                           </>
                         ) : '—'}
                       </TD>
                       <TD numeric className="font-medium">
                         {formatMoney(line.netLocal, local)}
-                        {usd(line.netUsd)}
+                        {usd(line.netLocal, line.netUsd)}
                       </TD>
                     </TR>
                   ))
@@ -129,9 +132,9 @@ export default async function CashFlowPage({ searchParams }: { searchParams: Pro
               <TFoot>
                 <tr>
                   <TD>Total</TD>
-                  <TD numeric>{formatMoney(flow.totalInLocal, local)}{usd(flow.totalInUsd)}</TD>
-                  <TD numeric>{formatMoney(flow.totalOutLocal, local)}{usd(flow.totalOutUsd)}</TD>
-                  <TD numeric>{formatMoney(flow.netMovementLocal, local)}{usd(flow.netMovementUsd)}</TD>
+                  <TD numeric>{formatMoney(flow.totalInLocal, local)}{usd(flow.totalInLocal, flow.totalInUsd)}</TD>
+                  <TD numeric>{formatMoney(flow.totalOutLocal, local)}{usd(flow.totalOutLocal, flow.totalOutUsd)}</TD>
+                  <TD numeric>{formatMoney(flow.netMovementLocal, local)}{usd(flow.netMovementLocal, flow.netMovementUsd)}</TD>
                 </tr>
               </TFoot>
             </Table>

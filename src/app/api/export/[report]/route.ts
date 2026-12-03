@@ -1,4 +1,5 @@
 import { shortDocumentNumber } from '@/lib/short-number';
+import { getReportUsdRate } from '@/lib/services/management-fx';
 import { getOrderCostSheets } from '@/lib/services/order-cost';
 import { NextResponse } from 'next/server';
 import { requirePermission, can } from '@/lib/auth/guards';
@@ -215,6 +216,12 @@ async function vendorLedgerExport(user: SessionUser, query: URLSearchParams) {
 }
 
 /** Statement rows for one block of a two-currency financial statement. */
+/** Morocco and Pakistan: the USD column of a statement export at the purchase orders' average rate. */
+async function usdAtAverage(companyId: string, pairs: Array<[number, number]>) {
+  const rate = await getReportUsdRate(companyId);
+  return rate ? { rate: Number(rate), pairs } : null;
+}
+
 function pnlSection(title: string, lines: PnlLine[], total: { usd: unknown; local: unknown }, totalLabel = `Total ${title.toLowerCase()}`): StatementRow[] {
   return [
     { kind: 'section', label: title },
@@ -970,6 +977,10 @@ const REPORTS: Record<string, Report> = {
       const to = dateParam(query, 'to');
       const reference = query.get('ref') ?? undefined;
       const rows = await getSalesRegister({ companyId: user.activeCompany.id, from, to, reference });
+      // Morocco and Pakistan: USD at the purchase orders' average rate.
+      const usdRate = await getReportUsdRate(user.activeCompany.id);
+      const avg = (local: Parameters<typeof dec>[0], own: Parameters<typeof dec>[0], currency: string) =>
+        usdRate && currency === user.activeCompany.localCurrency ? Number(dec(local).dividedBy(usdRate).toFixed(2)) : Number(own);
 
       return buildWorkbook({
         companyName: user.activeCompany.name,
@@ -988,12 +999,12 @@ const REPORTS: Record<string, Report> = {
           { header: 'Total', value: (r) => Number(r.total), type: 'money' },
           { header: 'Paid', value: (r) => Number(r.settled), type: 'money' },
           { header: 'Outstanding', value: (r) => Number(r.outstanding), type: 'money' },
-          { header: 'Total USD', value: (r) => Number(r.totalUsd), type: 'money' },
+          { header: 'Total USD', value: (r) => avg(r.total, r.totalUsd, r.currency), type: 'money' },
           // As on screen: cost and profit only for those who may see profit.
           ...(can(user, PERMISSIONS.PROFITS_VIEW)
             ? [
-                { header: 'Cost USD', value: (r: (typeof rows)[number]) => Number(r.costOfGoodsUsd), type: 'money' as const },
-                { header: 'Gross profit USD', value: (r: (typeof rows)[number]) => Number(r.grossProfitUsd), type: 'money' as const },
+                { header: 'Cost USD', value: (r: (typeof rows)[number]) => avg(r.costOfGoodsLocal, r.costOfGoodsUsd, r.currency), type: 'money' as const },
+                { header: 'Gross profit USD', value: (r: (typeof rows)[number]) => avg(dec(r.subtotal).minus(dec(r.costOfGoodsLocal)), r.grossProfitUsd, r.currency), type: 'money' as const },
               ]
             : []),
           { header: 'Status', value: (r) => r.status },
@@ -1232,6 +1243,7 @@ const REPORTS: Record<string, Report> = {
           { header: 'USD equivalent', type: 'money' },
         ],
         rows,
+        usdAt: await usdAtAverage(user.activeCompany.id, [[0, 1]]),
       });
     },
   },
@@ -1303,6 +1315,7 @@ const REPORTS: Record<string, Report> = {
           { header: 'USD equivalent', type: 'money' },
         ],
         rows,
+        usdAt: await usdAtAverage(user.activeCompany.id, [[0, 1]]),
       });
     },
   },
@@ -1329,6 +1342,7 @@ const REPORTS: Record<string, Report> = {
           { header: 'Out USD', type: 'money' },
           { header: 'Net USD', type: 'money' },
         ],
+        usdAt: await usdAtAverage(user.activeCompany.id, [[0, 3], [1, 4], [2, 5]]),
         rows: [
           { kind: 'section', label: 'Money in and out of cash and bank' },
           ...flow.lines.map((line): StatementRow => ({

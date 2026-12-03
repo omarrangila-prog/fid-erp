@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import { getReportUsdRate } from '@/lib/services/management-fx';
 import Link from 'next/link';
 import { requirePageAccess, can } from '@/lib/auth/guards';
 import { PERMISSIONS } from '@/lib/constants';
@@ -48,14 +49,24 @@ export default async function SalesReportPage({
     reference: ref,
   });
 
-  const totalUsd = sum(rows.map((r) => dec(r.totalUsd)));
-  const cogsUsd = sum(rows.map((r) => dec(r.costOfGoodsUsd)));
-  const profitUsd = sum(rows.map((r) => dec(r.grossProfitUsd)));
-  const owedUsd = sum(
-    rows.map((r) =>
-      dec(r.total).isZero() ? dec(0) : dec(r.outstanding).dividedBy(dec(r.total)).times(dec(r.totalUsd)),
-    ),
-  );
+  /*
+   * Morocco and Pakistan: every invoice is in the company's own money, and the
+   * dollars are those figures ÷ the purchase orders' average rate (client,
+   * 2 Dec). Elsewhere each invoice's own dollars, added up.
+   */
+  const usdRate = await getReportUsdRate(user.activeCompany.id);
+  const atAvg = usdRate && rows.every((r) => r.currency === user.activeCompany.localCurrency);
+  const avgUsd = (local: ReturnType<typeof dec>) => local.dividedBy(usdRate!);
+  const totalUsd = atAvg ? avgUsd(sum(rows.map((r) => dec(r.total)))) : sum(rows.map((r) => dec(r.totalUsd)));
+  const cogsUsd = atAvg ? avgUsd(sum(rows.map((r) => dec(r.costOfGoodsLocal)))) : sum(rows.map((r) => dec(r.costOfGoodsUsd)));
+  const profitUsd = atAvg ? avgUsd(sum(rows.map((r) => dec(r.subtotal).minus(dec(r.costOfGoodsLocal))))) : sum(rows.map((r) => dec(r.grossProfitUsd)));
+  const owedUsd = atAvg
+    ? avgUsd(sum(rows.map((r) => dec(r.outstanding))))
+    : sum(
+        rows.map((r) =>
+          dec(r.total).isZero() ? dec(0) : dec(r.outstanding).dividedBy(dec(r.total)).times(dec(r.totalUsd)),
+        ),
+      );
   const kg = sum(rows.map((r) => dec(r.quantityKg)));
 
   return (
@@ -127,7 +138,8 @@ export default async function SalesReportPage({
             <CardTitle>{rows.length} {rows.length === 1 ? 'invoice' : 'invoices'}</CardTitle>
             <CardDescription>
               Each row opens the invoice it came from. Amounts are in the currency each was raised in; the totals
-              above are stated in USD so they can be added together.
+              above are stated in USD so they can be added together
+              {atAvg ? ` — the ${user.activeCompany.localCurrency} figures ÷ the purchase orders' average rate, ${usdRate!.toFixed(4)}` : ''}.
             </CardDescription>
           </CardHeader>
           <CardContent className="px-0 pb-0">

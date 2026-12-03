@@ -490,6 +490,25 @@ export default async function ShipmentDetailPage({ params }: { params: Promise<{
         />
       </MetricGrid>
 
+      {/* How much of this shipment is sold, at a glance (client, 3 Dec). */}
+      {(() => {
+        const soldKg = batches.reduce((t, b) => t.plus(dec(b.soldKg)), dec(0));
+        const pct = quantityKg.greaterThan(0) ? Math.min(100, Number(soldKg.dividedBy(quantityKg).times(100))) : 0;
+        return (
+          <div className="rounded-xl border border-line bg-surface p-4" data-testid="shipment-sold-bar">
+            <div className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
+              <span className="font-medium text-ink">Sold {pct.toFixed(0)}%</span>
+              <span className="tnum text-xs text-ink-muted">
+                {formatQuantityKg(soldKg)} sold of {formatQuantityKg(quantityKg)} · {formatQuantityKg(quantityKg.minus(soldKg).greaterThan(0) ? quantityKg.minus(soldKg) : dec(0))} left
+              </span>
+            </div>
+            <div className="mt-2 h-3 w-full overflow-hidden rounded-full bg-surface-sunken" role="progressbar" aria-valuenow={Math.round(pct)} aria-valuemin={0} aria-valuemax={100} aria-label="Share of the shipment sold">
+              <span className={pct >= 100 ? 'block h-full bg-gold-500' : 'block h-full bg-sky-500'} style={{ width: `${pct}%` }} />
+            </div>
+          </div>
+        );
+      })()}
+
       {showCost && costSheet ? (
         <Card id="costing">
           <CardHeader>

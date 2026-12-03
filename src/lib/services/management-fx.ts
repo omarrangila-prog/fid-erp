@@ -109,3 +109,21 @@ function usd(o: PoRateOrder): Decimal {
 export function atPoRate(local: Decimal, fx: Pick<ConsolidatedPoRate, 'rate'>): Decimal | null {
   return fx.rate && fx.rate.greaterThan(0) ? toMoney(local.dividedBy(fx.rate)) : null;
 }
+
+/**
+ * The rate company-wide reports state their dollars at, or null to keep each
+ * transaction's own dollars. Morocco and Pakistan (client, 2 Dec): every
+ * company total in USD is its local figure ÷ the purchase orders' weighted
+ * average rate, the same rule as the dashboard. Dubai: null.
+ */
+export async function getReportUsdRate(companyId: string): Promise<Decimal | null> {
+  const company = await prisma.company.findUniqueOrThrow({ where: { id: companyId }, select: { localCurrency: true } });
+  if (!['MAD', 'PKR'].includes(company.localCurrency.toUpperCase())) return null;
+  const fx = await getConsolidatedPoRate(companyId);
+  return fx.rate && fx.rate.greaterThan(0) ? fx.rate : null;
+}
+
+/** A company figure's dollars: local ÷ the report rate when there is one, else its own dollars. */
+export function reportUsd(local: Decimal, ownUsd: Decimal, rate: Decimal | null): Decimal {
+  return rate ? toMoney(local.dividedBy(rate)) : ownUsd;
+}

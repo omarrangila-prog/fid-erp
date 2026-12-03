@@ -99,3 +99,17 @@ test('Dubai still enters the rate on its own expenses', async ({ page }) => {
   await expect(page.getByText(/Rate \(AED per 1 USD\)/).first()).toBeVisible({ timeout: 60_000 });
   await expect(page.getByTestId('expense-auto-rate')).toHaveCount(0);
 });
+
+test('every shipment shows how much of it is sold', async ({ page }) => {
+  test.setTimeout(180_000);
+  await signInTo(page, MOROCCO);
+  await page.goto('/purchases', { waitUntil: 'domcontentloaded' });
+  await page.getByRole('link', { name: /E2E-PO-MA-1/ }).first().click({ timeout: 60_000 });
+  await page.waitForURL(/\/purchases\/[^/]+$/, { timeout: 60_000 });
+  const shipmentLink = page.locator('a[href^="/shipments/"]').first();
+  await shipmentLink.click({ timeout: 60_000 });
+  await page.waitForURL(/\/shipments\/[^/]+/, { timeout: 60_000 });
+  const bar = page.getByTestId('shipment-sold-bar');
+  await expect(bar).toContainText(/Sold \d+%/, { timeout: 60_000 });
+  await expect(bar.getByRole('progressbar')).toBeVisible();
+});
