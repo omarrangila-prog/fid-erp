@@ -153,11 +153,13 @@ test('the commission set off against what he holds is one line that lowers both 
   await expect(page.getByText('Adjustment posted.').first()).toBeVisible({ timeout: 90_000 });
 
   await page.goto(agentHref, { waitUntil: 'domcontentloaded' });
-  const setOff = page.getByTestId('agent-ledger').getByTestId('ledger-row').filter({ hasText: 'Commission set-off' });
-  await expect(setOff).toHaveCount(1, { timeout: 30_000 });
-  // Commission payable debited and his collections credited: both sides, one line.
-  await expect(setOff.first().locator('td[data-col="debit"]')).toHaveText('MAD 12,000.00');
-  await expect(setOff.first().locator('td[data-col="credit"]')).toHaveText('MAD 12,000.00');
+  // The set-off is folded into its commission (client, 3 Dec): one row, the amount once,
+  // credited to what he holds — no second 12,000 line.
+  const ledgerRows = page.getByTestId('agent-ledger').locator('table').first().getByTestId('ledger-row');
+  await expect(ledgerRows.filter({ hasText: 'Commission set-off' })).toHaveCount(0, { timeout: 30_000 });
+  const commission = ledgerRows.filter({ hasText: 'adjusted against his collections' });
+  await expect(commission).toHaveCount(1);
+  await expect(commission.first().locator('td[data-col="credit"]')).toHaveText('MAD 12,000.00');
 });
 
 test('after a reload, all of it is one chronological ledger, and the dashboard opens it', async ({ page }) => {
@@ -172,8 +174,8 @@ test('after a reload, all of it is one chronological ledger, and the dashboard o
   const at = (pattern: RegExp) => types.findIndex((t) => pattern.test(t));
   // The fixture's collection first; the rest in the order they were entered.
   expect(at(/Customer Collection/)).toBe(0);
-  expect(at(/Commission set-off/)).toBeGreaterThan(at(/Agent settlement/));
-  expect(types.filter((t) => /Commission set-off/.test(t))).toHaveLength(1);
+  expect(types.filter((t) => /Commission set-off/.test(t))).toHaveLength(0);
+  expect(types.filter((t) => /adjusted against his collections/.test(t))).toHaveLength(1);
   const commission = table.getByTestId('ledger-row').filter({ hasText: MEMO }).first();
   await commission.click();
   await expect(page.getByTestId('ledger-row-details')).toContainText('Settled');

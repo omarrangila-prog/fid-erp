@@ -112,15 +112,14 @@ beforeAll(async () => {
 }, 300_000);
 
 describe('one line per business event', () => {
-  it('shows six events, oldest first, each in words', async () => {
+  it('shows five events, oldest first, each in words — the set-off folded into its commission', async () => {
     const { events } = await statement();
     expect(events.map((e) => e.typeLabel)).toEqual([
       'Customer Collection',
-      category(),
+      expect.stringMatching(/ — adjusted against his collections$/),
       'Loan received from RADOUAN MOHAMMED',
       'Loan given to RADOUAN MOHAMMED',
       expect.stringMatching(/^Agent settlement — money handed over/),
-      'Commission set-off against Agent Collections',
     ]);
   }, 300_000);
 
@@ -132,20 +131,19 @@ describe('one line per business event', () => {
     expect(c.shipment?.reference).toBe('ICUL/FID/STMT/1');
     expect(c.documentNumber).toMatch(/^EXP \d+$/);
     expect(c.journalNumber).toMatch(/^JV \d+$/);
-    expect(Number(c.payableChangeLocal)).toBeCloseTo(30_000, 2);
-    expect(Number(c.receivableChangeLocal)).toBeCloseTo(0, 2);
-    expect(c.memo).toBe('Commission for MSC shipment');
+    // Adjusted against what he holds: the collections go down, nothing left owed to him.
+    expect(Number(c.receivableChangeLocal)).toBeCloseTo(-30_000, 2);
+    expect(Number(c.payableChangeLocal)).toBeCloseTo(0, 2);
+    expect(c.memo).toMatch(/^Commission for MSC shipment · Adjusted against the customer money he holds/);
     expect(c.status).toBe('Settled');
+    // Both journals stay in its detail.
+    expect(new Set(c.lines.map((l) => l.journalEntryId)).size).toBe(2);
   }, 300_000);
 
-  it('the set-off is one line lowering both sides, and moves the net position not at all', async () => {
+  it('no separate set-off row shows the same amount twice', async () => {
     const { events } = await statement();
-    const setOff = events.find((e) => e.typeLabel.startsWith('Commission set-off'))!;
-    expect(Number(setOff.receivableChangeLocal)).toBeCloseTo(-30_000, 2);
-    expect(Number(setOff.payableChangeLocal)).toBeCloseTo(-30_000, 2);
-    const before = events[events.indexOf(setOff) - 1];
-    expect(Number(setOff.runningNetLocal)).toBeCloseTo(Number(before.runningNetLocal), 2);
-    expect(setOff.shipment?.reference).toBe('ICUL/FID/STMT/1');
+    expect(events.filter((e) => e.sourceType === 'AGENT_SETTLEMENT' && e.typeLabel.startsWith('Commission set-off'))).toHaveLength(0);
+    expect(events.filter((e) => e.amountLocal.equals(30_000))).toHaveLength(1);
   }, 300_000);
 
   it('runs to his net position: holds 270,000 and owes 50,000, is owed 100,000 — net 220,000 owed to FID', async () => {
@@ -165,9 +163,9 @@ describe('one line per business event', () => {
     const { events } = await statement();
     const tagged = (f: string) => events.filter((e) => e.filters.includes(f as never)).map((e) => e.typeLabel);
     expect(tagged('LOANS')).toHaveLength(2);
-    expect(tagged('SET_OFFS')).toEqual(['Commission set-off against Agent Collections']);
+    expect(tagged('SET_OFFS')).toEqual([expect.stringMatching(/ — adjusted against his collections$/)]);
     expect(tagged('COLLECTIONS')).toHaveLength(2);
-    expect(tagged('SHIPMENTS').length).toBeGreaterThanOrEqual(2);
+    expect(tagged('SHIPMENTS').length).toBeGreaterThanOrEqual(1);
     expect(tagged('UNPAID_EXPENSES')).toHaveLength(1);
   }, 300_000);
 });

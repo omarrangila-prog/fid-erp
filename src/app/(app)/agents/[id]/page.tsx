@@ -100,8 +100,8 @@ export default async function AgentLedgerPage({
     status: e.status || null,
     createdBy: e.createdBy,
     tags: e.filters,
-    debit: toMoney(sum(e.lines.map((l) => l.debitLocal))).toString(),
-    credit: toMoney(sum(e.lines.map((l) => l.creditLocal))).toString(),
+    debit: (e.columns?.debitLocal ?? toMoney(sum(e.lines.map((l) => l.debitLocal)))).toString(),
+    credit: (e.columns?.creditLocal ?? toMoney(sum(e.lines.map((l) => l.creditLocal)))).toString(),
     balance: e.runningNetLocal.toString(),
     // View, edit at the source, and delete — the same as on every other ledger.
     actions: (

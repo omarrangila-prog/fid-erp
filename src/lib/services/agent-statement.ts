@@ -80,6 +80,12 @@ export type AgentLedgerEvent = {
   createdBy: string | null;
   /** The accounting behind it, for the detail view. */
   lines: AgentLedgerRow[];
+  /**
+   * The Dr/Cr the row shows when it is not simply the sum of its lines: a
+   * commission folded with its set-off nets each account first, so the row
+   * reads Cr 31,190.40 against his collections, not Dr 31,190.40 / Cr 62,380.80.
+   */
+  columns?: { debitLocal: Decimal; creditLocal: Decimal };
 };
 
 export type AgentStatement = {
@@ -96,6 +102,19 @@ export type AgentStatement = {
   /** His accounts, each on the side its balance falls on. */
   relationship: AgentRelationship;
 };
+
+/** Each account's lines netted, then the debits and credits that remain. */
+function netColumns(lines: AgentLedgerRow[]) {
+  const byAccount = new Map<string, Decimal>();
+  for (const l of lines) byAccount.set(l.accountName, (byAccount.get(l.accountName) ?? dec(0)).plus(l.debitLocal.minus(l.creditLocal)));
+  let debitLocal = dec(0);
+  let creditLocal = dec(0);
+  for (const net of byAccount.values()) {
+    if (net.isPositive()) debitLocal = debitLocal.plus(net);
+    else creditLocal = creditLocal.minus(net);
+  }
+  return { debitLocal: toMoney(debitLocal), creditLocal: toMoney(creditLocal) };
+}
 
 const RECEIVABLE_KINDS = new Set(['Agent Clearing', 'Loan to agent', 'Trade receivable', 'Other']);
 
@@ -141,6 +160,7 @@ export async function getAgentStatement(params: { companyId: string; agentId: st
             settlementNumber: true,
             direction: true,
             notes: true,
+            expenseId: true,
             cashBankAccount: { select: { name: true, accountType: true } },
             expense: {
               select: {
@@ -180,7 +200,7 @@ export async function getAgentStatement(params: { companyId: string; agentId: st
   const expenseStatus = expenses.length ? await getExpenseSettlements(params.companyId, expenses) : new Map();
 
   let running = dec(0);
-  const events: AgentLedgerEvent[] = groups.map((lines) => {
+  const built: AgentLedgerEvent[] = groups.map((lines) => {
     const first = lines[0];
     let receivable = dec(0);
     let payable = dec(0);
@@ -303,6 +323,46 @@ export async function getAgentStatement(params: { companyId: string; agentId: st
       lines,
     };
   });
+
+  /*
+   * A commission set off against the collections he holds is one thing to
+   * the client: the commission, adjusted. The set-off entry moves nothing in
+   * his total — it pays the commission out of the money he holds — so showing
+   * it as its own pair of 31,190.40 lines read as a second charge (client,
+   * 3 Dec). It is folded into its commission's row, which then shows the
+   * collections going down instead of a commission owed; every running
+   * balance is the same as before, and the journal lines stay in the detail.
+   */
+  const offsetOf = new Map<string, AgentLedgerEvent>();
+  for (const e of built) {
+    const s = e.sourceType === 'AGENT_SETTLEMENT' ? settlementById.get(e.sourceId) : undefined;
+    if (s?.direction === 'COMMISSION_OFFSET' && s.expenseId && built.some((x) => x.sourceType === 'EXPENSE' && x.sourceId === s.expenseId)) {
+      offsetOf.set(s.expenseId, e);
+    }
+  }
+  const folded = new Set([...offsetOf.values()]);
+  running = dec(0);
+  const events: AgentLedgerEvent[] = built
+    .filter((e) => !folded.has(e))
+    .map((e) => {
+      const offset = e.sourceType === 'EXPENSE' ? offsetOf.get(e.sourceId) : undefined;
+      const merged = offset
+        ? {
+            ...e,
+            typeLabel: `${e.typeLabel} — adjusted against his collections`,
+            documentNumber: e.documentNumber,
+            memo: [e.memo, `Adjusted against the customer money he holds (${offset.documentNumber ?? offset.journalNumber})`].filter(Boolean).join(' · '),
+            receivableChangeLocal: toMoney(e.receivableChangeLocal.plus(offset.receivableChangeLocal)),
+            payableChangeLocal: toMoney(e.payableChangeLocal.plus(offset.payableChangeLocal)),
+            filters: [...new Set([...e.filters, ...offset.filters])],
+            status: 'Settled',
+            lines: [...e.lines, ...offset.lines],
+            columns: netColumns([...e.lines, ...offset.lines]),
+          }
+        : e;
+      running = toMoney(running.plus(merged.receivableChangeLocal).minus(merged.payableChangeLocal));
+      return { ...merged, runningNetLocal: running };
+    });
 
   const unpaidExpensesLocal = toMoney(
     [...expenseStatus.values()].reduce((t: Decimal, s: { outstandingLocal: Decimal }) => t.plus(s.outstandingLocal), dec(0)),
