@@ -656,14 +656,30 @@ export async function postExpenseIn(tx: Tx, params: { id: string; companyId: str
       ? payable.amountUsd
       : toMoney(dec(expense.amountUsd).plus(expense.taxAmountUsd));
 
-    // An agent's account may not give up more than he holds.
+    /*
+     * An agent's account may not give up more than he holds — except for his
+     * own commission charged to his own account. That is not money taken out
+     * of what he holds for someone else: it is what FID owes him, adjusted
+     * against what he owes FID, and whatever is left over is simply owed to
+     * him (his account goes into credit, shown as "FID owes him"). Refusing it
+     * left the client's 3-container commission as two unposted drafts (4 Dec).
+     */
+    const ownCommission = Boolean(expense.ledgerAgentId && expense.agentId && expense.agentId === expense.ledgerAgentId);
     const ledgerSide =
       !expense.cashBankAccountId && (expense.ledgerAccountId || expense.ledgerAgentId)
-        ? await resolveLedgerSettlement(tx, params.companyId, expense, expense.currency, {
-            amount: grossAmount,
-            rateToUsd: expense.rateToUsd,
-            localCurrency: company.localCurrency,
-          })
+        ? await resolveLedgerSettlement(
+            tx,
+            params.companyId,
+            expense,
+            expense.currency,
+            ownCommission
+              ? undefined
+              : {
+                  amount: grossAmount,
+                  rateToUsd: expense.rateToUsd,
+                  localCurrency: company.localCurrency,
+                },
+          )
         : null;
 
     const creditLine: JournalLineInput = expense.cashBankAccountId
