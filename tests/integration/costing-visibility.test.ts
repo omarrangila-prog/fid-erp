@@ -104,6 +104,7 @@ beforeAll(async () => {
       cashBankAccountId: cash.id,
       kind: 'SHIPMENT',
       capitaliseToLandedCost: true,
+      allocationMethod: 'PER_CONTAINER', // the older equal split, still on offer
       description: 'Clearing, transport and port charges',
     },
     ctx.admin.id,
