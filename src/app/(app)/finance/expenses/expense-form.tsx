@@ -180,7 +180,7 @@ export function ExpenseForm({
   );
   const capitalise = kind === 'SHIPMENT' && (capitaliseOverride ?? category?.capitaliseByDefault ?? false);
   const [allocationMethod, setAllocationMethod] = React.useState<'PER_ITEM' | 'PER_CONTAINER' | 'BY_WEIGHT' | 'BY_VALUE'>(
-    initial?.allocationMethod ?? 'PER_CONTAINER',
+    initial?.allocationMethod ?? 'BY_WEIGHT',
   );
 
   function isCommissionCategory(option: CategoryOption | undefined) {
@@ -880,16 +880,16 @@ export function ExpenseForm({
             {capitalise && !form.batchId ? (
               <Field
                 label="How to share this cost"
-                hint="Between the coffees it is spread over. Work done once per box — unloading, inspection, port handling — belongs to the container."
+                hint="Normally by weight: every KG carries the same share, so the coffee sold carries exactly its share of the cost."
               >
                 <Select
                   aria-label="How to share this cost"
                   value={allocationMethod}
                   onChange={(e) => setAllocationMethod(e.target.value as typeof allocationMethod)}
                 >
+                  <option value="BY_WEIGHT">By weight — every KG carries the same</option>
                   <option value="PER_CONTAINER">Equal share per container</option>
                   <option value="PER_ITEM">Equal share per coffee, then by weight</option>
-                  <option value="BY_WEIGHT">By weight — kilograms in each container</option>
                   <option value="BY_VALUE">By value — what each container&rsquo;s coffee cost</option>
                 </Select>
               </Field>

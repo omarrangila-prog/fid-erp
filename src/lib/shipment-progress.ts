@@ -23,7 +23,7 @@ export type SalesProgress = {
   remainingKg: number;
   /** Sold ÷ total × 100, unrounded. */
   pct: number;
-  /** For display: whole numbers, never 100 until nothing is left, never 0 once something sold. */
+  /** For display: two decimals (64.49%), never 100.00 until nothing is left, never 0.00 once something sold. */
   pctLabel: string;
   /** Some coffee still to arrive. */
   partlyReceived: boolean;
@@ -42,13 +42,14 @@ export function salesProgress(params: { orderedKg: DecimalInput; receivedKg: Dec
   const pct = total.greaterThan(0) ? Math.min(100, Number(sold.dividedBy(total).times(100))) : 0;
   const soldOut = sold.greaterThan(0) && !partlyReceived && remaining.lessThan('0.5');
   const state: SalesProgressState = sold.isZero() ? 'none' : soldOut ? 'soldOut' : pct >= 90 ? 'nearly' : 'partial';
-  const whole = soldOut ? 100 : sold.isZero() ? 0 : Math.min(99, Math.max(1, Math.round(pct)));
+  // Two decimals, as sold (client, 5 Dec): 64.49%, never rounded to 64% or up to 100%.
+  const shown = soldOut ? '100.00' : sold.isZero() ? '0.00' : Math.min(99.99, Math.max(0.01, Math.round(pct * 100) / 100)).toFixed(2);
   return {
     soldKg: Number(sold),
     totalKg: Number(total),
     remainingKg: Number(remaining),
     pct,
-    pctLabel: `${whole}%`,
+    pctLabel: `${shown}%`,
     partlyReceived,
     pctOfReceived: partlyReceived && received.greaterThan(0) ? Math.min(100, Number(sold.dividedBy(received).times(100))) : null,
     state,

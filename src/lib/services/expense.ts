@@ -362,7 +362,7 @@ export async function createExpenseIn(tx: Tx, input: ExpenseInput, userId: strin
         paymentMethod:
           input.ledgerAccountId || input.ledgerAgentId ? 'LEDGER_TRANSFER' : (input.paymentMethod ?? 'BANK_TRANSFER'),
         capitaliseToLandedCost: capitalise,
-        allocationMethod: input.allocationMethod ?? 'PER_CONTAINER',
+        allocationMethod: input.allocationMethod ?? 'BY_WEIGHT',
         kind,
         taxCodeId: tax.taxCodeId,
         taxRatePct: tax.taxRatePct,
@@ -499,7 +499,7 @@ export async function updateExpense(id: string, input: ExpenseInput, userId: str
           ledgerAccountId: input.ledgerAccountId ?? null,
           ledgerAgentId: input.ledgerAgentId ?? null,
           capitaliseToLandedCost: Boolean(input.capitaliseToLandedCost),
-          allocationMethod: input.allocationMethod ?? 'PER_CONTAINER',
+          allocationMethod: input.allocationMethod ?? 'BY_WEIGHT',
           paymentMethod: input.paymentMethod ?? null,
         });
 
@@ -573,7 +573,7 @@ export async function updateExpense(id: string, input: ExpenseInput, userId: str
         paymentMethod:
           input.ledgerAccountId || input.ledgerAgentId ? 'LEDGER_TRANSFER' : (input.paymentMethod ?? 'BANK_TRANSFER'),
         capitaliseToLandedCost: capitalise,
-        allocationMethod: input.allocationMethod ?? 'PER_CONTAINER',
+        allocationMethod: input.allocationMethod ?? 'BY_WEIGHT',
         kind,
         taxCodeId: tax.taxCodeId,
         taxRatePct: tax.taxRatePct,
@@ -1063,5 +1063,46 @@ export async function deleteDraftExpense(params: { id: string; companyId: string
       before: { expenseNumber: expense.expenseNumber, amount: expense.amount },
     });
     await tx.expense.delete({ where: { id: params.id } });
+  });
+}
+
+/*
+ * The client's rule of 5 Dec: a shipment cost is carried by every kilogram
+ * alike, so the share of it on the coffee sold is the share of the KG sold.
+ * An order-wide capitalised cost shared any other way is taken off the
+ * batches exactly as it went on and posted again by weight, under the same
+ * number; amount, date, payment and accounts are untouched, and the ledger
+ * keeps both entries. A cost charged to one container or batch stays there.
+ */
+export async function reshareExpenseByWeight(params: { companyId: string; expenseId: string; userId: string }) {
+  return transaction(async (tx) => {
+    const existing = await tx.expense.findFirst({ where: { id: params.expenseId, companyId: params.companyId } });
+    if (!existing) throw new NotFoundError('Expense');
+    if (existing.status !== 'POSTED' || !existing.capitaliseToLandedCost || !existing.shipmentId || existing.containerId || existing.batchId) {
+      return { changed: false as const };
+    }
+    if (existing.allocationMethod === 'BY_WEIGHT') return { changed: false as const };
+    await unwindPostedExpense(tx, {
+      companyId: params.companyId,
+      expenseId: existing.id,
+      userId: params.userId,
+      reason: `Shared by weight — ${existing.expenseNumber}`,
+      asOf: new Date(),
+    });
+    await tx.expense.update({
+      where: { id: existing.id },
+      data: { allocationMethod: 'BY_WEIGHT', status: 'DRAFT', reversedAt: null, reversalReason: null },
+    });
+    await postExpenseIn(tx, { id: existing.id, companyId: params.companyId, userId: params.userId });
+    await writeAudit(tx, {
+      companyId: params.companyId,
+      userId: params.userId,
+      action: 'EXPENSE_RESHARED_BY_WEIGHT',
+      entityType: 'Expense',
+      entityId: existing.id,
+      before: { allocationMethod: existing.allocationMethod ?? 'PER_ITEM' },
+      after: { allocationMethod: 'BY_WEIGHT' },
+    });
+    return { changed: true as const };
   });
 }

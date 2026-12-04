@@ -123,7 +123,7 @@ describe('the client’s example: 98% sold', () => {
 
   it('shows 98% sold, and the unsold shipment as No Sales Yet', async () => {
     const progress = await getOrderSalesProgress(companyId);
-    expect(progress.get(contractId)!.pctLabel).toBe('98%');
+    expect(progress.get(contractId)!.pctLabel).toBe('98.00%');
     expect(progress.get(contractId)!.state).toBe('nearly');
     expect(progress.get(unsoldContractId)!.state).toBe('none');
     // An unsold shipment has no profit and no expense in profit: all its cost is stock-in-transit/stock.
@@ -150,7 +150,7 @@ describe('the client’s example: 98% sold', () => {
     expect(r.soldExpense).toBeCloseTo(90_000, 2);
     expect(r.remainingExpense).toBeCloseTo(10_000, 2);
     expect(r.profit).toBeCloseTo(504_000 - 360_000 - 90_000, 2);
-    expect((await getOrderSalesProgress(companyId)).get(contractId)!.pctLabel).toBe('90%');
+    expect((await getOrderSalesProgress(companyId)).get(contractId)!.pctLabel).toBe('90.00%');
   }, 300_000);
 
   it('the books, the costing and the reports still agree', async () => {
@@ -164,14 +164,17 @@ describe('one sales percentage', () => {
   it('reads 0 / 22 / 33 / 98 / 100 and never “sold out” while coffee is still to arrive', () => {
     const p = (sold: number, received = 40_000, ordered = 40_000) => salesProgress({ orderedKg: ordered, receivedKg: received, soldKg: sold });
     expect(p(0).state).toBe('none');
-    expect(p(8_800).pctLabel).toBe('22%');
-    expect(p(13_200).pctLabel).toBe('33%');
-    expect(p(39_200).pctLabel).toBe('98%');
-    expect(p(39_900).pctLabel).toBe('99%'); // 99.75% is not "100%" while 100 KG are left
+    expect(p(8_800).pctLabel).toBe('22.00%');
+    expect(p(13_200).pctLabel).toBe('33.00%');
+    expect(p(39_200).pctLabel).toBe('98.00%');
+    expect(p(39_900).pctLabel).toBe('99.75%');
+    expect(p(39_999).pctLabel).toBe('99.99%'); // not "100.00%" while 1 KG is left
+    // ICUL/FID/SCR/004: 39,387.5 of 61,080 KG.
+    expect(salesProgress({ orderedKg: 61_080, receivedKg: 61_080, soldKg: 39_387.5 }).pctLabel).toBe('64.49%');
     expect(p(40_000).state).toBe('soldOut');
     const partial = p(20_000, 20_000, 40_000);
     expect(partial.state).not.toBe('soldOut');
-    expect(partial.pctLabel).toBe('50%');
+    expect(partial.pctLabel).toBe('50.00%');
     expect(partial.pctOfReceived).toBe(100);
     expect(partial.partlyReceived).toBe(true);
   });

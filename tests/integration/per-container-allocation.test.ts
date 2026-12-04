@@ -191,7 +191,7 @@ describe('a cost shared equally per container', () => {
 
   it('is what a cost gets when nobody chooses a method', async () => {
     const o = await order(3);
-    // No allocationMethod at all: the share belongs to the container now.
+    // No allocationMethod at all: every KG carries the same (client, 5 Dec).
     const expense = await createExpense(
       {
         companyId,
@@ -216,10 +216,8 @@ describe('a cost shared equally per container', () => {
       where: { id: expense.id },
       select: { allocationMethod: true },
     });
-    expect(stored.allocationMethod).toBe('PER_CONTAINER');
-
-    // USD 1,000 a box, not a half each between the coffees.
-    for (const row of await carried(o.contractId)) expect(row.usd.toFixed(2)).toBe('1000.00');
+    expect(stored.allocationMethod).toBe('BY_WEIGHT');
+    expect(sum((await carried(o.contractId)).map((r) => r.usd)).toFixed(2)).toBe('3000.00');
   }, 300_000);
 
   it('takes the cost off again exactly when it is reversed', async () => {

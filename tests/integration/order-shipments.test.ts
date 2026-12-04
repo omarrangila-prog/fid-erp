@@ -1015,7 +1015,7 @@ describe('shared expenses on a divided order', () => {
         companyId, expenseDate: utcDate('2026-09-20'), expenseCategoryId: category.id,
         shipmentId: overview.shipments[0].shipmentId, purchaseContractId: contract.id,
         currency: 'MAD', amount: '300000', rateToUsd: '9.60', rateLocalPerUsd: '9.60',
-        paymentMethod: 'BANK_TRANSFER', cashBankAccountId: cash.id, kind: 'SHIPMENT', capitaliseToLandedCost: true,
+        paymentMethod: 'BANK_TRANSFER', cashBankAccountId: cash.id, kind: 'SHIPMENT', capitaliseToLandedCost: true, allocationMethod: 'PER_CONTAINER',
         description: 'Clearing and transport for the whole order',
       },
       ctx.admin.id,

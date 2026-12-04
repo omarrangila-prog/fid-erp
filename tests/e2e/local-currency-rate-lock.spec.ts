@@ -110,7 +110,7 @@ test('every shipment shows how much of it is sold', async ({ page }) => {
   await shipmentLink.click({ timeout: 60_000 });
   await page.waitForURL(/\/shipments\/[^/]+/, { timeout: 60_000 });
   const bar = page.getByTestId('shipment-sold-bar');
-  await expect(bar).toContainText(/\d+% Sold|No Sales Yet|Sold Out/, { timeout: 60_000 });
+  await expect(bar).toContainText(/\d+\.\d\d% Sold|No Sales Yet|Sold Out/, { timeout: 60_000 });
   await expect(bar.getByRole('progressbar')).toBeVisible();
   // Stock and cost, at a glance: what is left, and the expense on what sold vs. what stays with the stock.
   await expect(page.getByTestId('overview-stock')).toContainText(/Remaining/);
