@@ -112,6 +112,8 @@ test('every shipment shows how much of it is sold', async ({ page }) => {
   const bar = page.getByTestId('shipment-sold-bar');
   await expect(bar).toContainText(/\d+\.\d\d% Sold|No Sales Yet|Sold Out/, { timeout: 60_000 });
   await expect(bar.getByRole('progressbar')).toBeVisible();
+  // The purchase order's dollar rate, shown on the shipment too (client, 8 Dec).
+  await expect(page.getByTestId('shipment-po-rate')).toContainText(/^1 USD = [\d.,]+ MAD$/);
   // Stock and cost, at a glance: what is left, and the expense on what sold vs. what stays with the stock.
   await expect(page.getByTestId('overview-stock')).toContainText(/Remaining/);
   await expect(page.getByTestId('overview-costs')).toContainText(/Expense on sold stock/);

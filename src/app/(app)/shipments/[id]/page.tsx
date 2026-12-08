@@ -511,6 +511,14 @@ export default async function ShipmentDetailPage({ params }: { params: Promise<{
         <Metric label="Quantity" value={formatQuantityKg(quantityKg)} hint={`${bags.toLocaleString()} bags`} />
         <Metric label="Containers" value={String(containerCount)} hint={items.join(' / ')} />
         <Metric label="ETA" value={formatDate(lastEta)} hint={records.length > 1 ? 'Latest of the containers' : (shipment.vesselName ?? undefined)} />
+        {/* The purchase order's own USD rate, read from it every time (client, 8 Dec): edit it there and this follows. */}
+        {local !== 'USD' && poRate.greaterThan(0) ? (
+          <Metric
+            label={`Dollar rate (USD/${local})`}
+            value={<span data-testid="shipment-po-rate">1 USD = {formatRate(poRate)} {local}</span>}
+            hint={`From purchase order ${shipment.purchaseContract.contractReference}`}
+          />
+        ) : null}
         <Metric
           label="Invoiced"
           value={customerSalesLocalOnly ? <DualAmount amount={settlementLocal.invoiced} currency={local} localCurrency={local} rateLocalPerUsd={poRate} rateSource={MGMT} /> : <DualAmount amount={settlement.invoicedUsd} currency="USD" localCurrency={local} amountLocal={profit?.salesRevenueLocal} rateSource="Each invoice at its own rate" hideMissing />}
