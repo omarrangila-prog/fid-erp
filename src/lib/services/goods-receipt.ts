@@ -163,10 +163,10 @@ async function applyReceiptTraceability(
         ? await resolveContainer(tx, input.companyId, containerNumber, batch)
         : batch.containerId;
 
-      await assertBatchNumberIsFree(tx, input.companyId, effectiveBatch, batch.id);
+      const freeBatch = await freeBatchNumber(tx, input.companyId, effectiveBatch, batch.id, batch.purchaseContractId);
       await tx.batch.update({
         where: { id: batch.id },
-        data: { batchNumber: effectiveBatch, lotId, containerId, traceabilityPending: false },
+        data: { batchNumber: freeBatch, lotId, containerId, traceabilityPending: false },
       });
 
       assigned.set(`${batch.id}${identity}`, batch.id);
@@ -237,21 +237,38 @@ async function resolveContainer(
   return created.id;
 }
 
-async function assertBatchNumberIsFree(
+/**
+ * The batch number to give this batch. A supplier often marks every
+ * container of one order with the same lot (client, 8 Dec: two containers
+ * both "2026/030"): the lot is shared, but each batch needs its own number,
+ * so a clash with another batch of the same order becomes 2026/030/2, /3 ….
+ * A clash with a different order is a genuine duplicate and is refused.
+ */
+async function freeBatchNumber(
   tx: Tx,
   companyId: string,
   batchNumber: string,
   excludeId: string,
-): Promise<void> {
-  const clash = await tx.batch.findFirst({
-    where: { companyId, batchNumber, NOT: { id: excludeId } },
-    select: { batchNumber: true, purchaseContract: { select: { contractNumber: true } } },
-  });
-  if (clash) {
+  purchaseContractId: string,
+): Promise<string> {
+  const clashOf = (candidate: string) =>
+    tx.batch.findFirst({
+      where: { companyId, batchNumber: candidate, NOT: { id: excludeId } },
+      select: { purchaseContractId: true, purchaseContract: { select: { contractNumber: true, contractReference: true } } },
+    });
+  const clash = await clashOf(batchNumber);
+  if (!clash) return batchNumber;
+  if (clash.purchaseContractId !== purchaseContractId) {
+    const order = clash.purchaseContract;
     throw new BusinessRuleError(
-      `Batch number "${batchNumber}" is already used by ${clash.purchaseContract?.contractNumber ?? 'another contract'}.`,
+      `Batch number "${batchNumber}" is already used on another order${order ? ` (${order.contractReference ?? order.contractNumber})` : ''}. Give this container its own batch number.`,
     );
   }
+  for (let n = 2; n < 1000; n += 1) {
+    const candidate = `${batchNumber}/${n}`;
+    if (!(await clashOf(candidate))) return candidate;
+  }
+  throw new BusinessRuleError(`Batch number "${batchNumber}" is used too many times on this order.`);
 }
 
 /**
@@ -300,7 +317,7 @@ async function splitBatch(
     );
   }
 
-  await assertBatchNumberIsFree(tx, params.companyId, params.batchNumber, batch.id);
+  const batchNumber = await freeBatchNumber(tx, params.companyId, params.batchNumber, batch.id, batch.purchaseContractId);
 
   const lotId = await resolveLot(
     tx,
@@ -345,7 +362,7 @@ async function splitBatch(
   const created = await tx.batch.create({
     data: {
       companyId: params.companyId,
-      batchNumber: params.batchNumber,
+      batchNumber,
       traceabilityPending: false,
       itemId: batch.itemId,
       lotId,
