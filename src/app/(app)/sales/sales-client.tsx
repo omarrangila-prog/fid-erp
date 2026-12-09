@@ -44,6 +44,8 @@ export type SaleRow = {
   outstandingEquivalent: { text: string; title: string } | null;
   /** The same two in dollars, so invoices in different currencies can be totalled. */
   paidUsdSort: number;
+  /** Credit notes against the invoice, in dollars: neither received nor owed. */
+  creditedUsdSort: number;
   outstandingUsdSort: number;
   settlement: string;
   /** Money still due — Unpaid for every filter, part-paid included. */
@@ -119,7 +121,9 @@ export function SalesClient({
   // The three figures add up (client, 9 Dec): Total sold = Received + Unpaid.
   // Received is every dirham collected, the part payments on invoices still
   // owing included — before, those were in neither card.
-  const soldUsd = posted.reduce((t, row) => t + row.totalAmountSort, 0);
+  const creditedUsd = posted.reduce((t, row) => t + row.creditedUsdSort, 0);
+  // Net of credit notes: what is sold is what was invoiced less what was credited back.
+  const soldUsd = posted.reduce((t, row) => t + row.totalAmountSort, 0) - creditedUsd;
   const receivedUsd = posted.reduce((t, row) => t + row.paidUsdSort, 0);
   const partPaid = posted.filter((row) => row.owing && row.paidUsdSort > 0.005);
   const partReceivedUsd = partPaid.reduce((t, row) => t + row.paidUsdSort, 0);
@@ -358,7 +362,7 @@ export function SalesClient({
           <p className="text-xs font-medium text-ink-muted">Total sold</p>
           <p className="tnum mt-1 text-xl font-semibold text-ink">{money(soldUsd)}</p>
           <p className="mt-0.5 text-xs text-ink-subtle">{posted.length === 1 ? '1 invoice' : `${posted.length} invoices`} · invoiced</p>
-          <p className="mt-1 text-[11px] text-ink-subtle">Received + Unpaid</p>
+          <p className="mt-1 text-[11px] text-ink-subtle">Received + Unpaid{creditedUsd > 0.005 ? ` · after ${money(creditedUsd)} credit notes` : ''}</p>
         </button>
         {standings.map((card) => {
           const active = payment === card.filter;

@@ -68,6 +68,8 @@ export default async function SalesPage({ searchParams }: { searchParams: Promis
   const receivableByInvoice = new Map(receivables.map((r) => [r.invoiceId, r]));
   const local = user.activeCompany.localCurrency;
 
+  const creditedStoredUsd = (r: { paidAmount: ReturnType<typeof dec>; paidAmountUsd: ReturnType<typeof dec>; creditedAmount: ReturnType<typeof dec> }) =>
+    dec(r.paidAmount).isZero() ? dec(0) : dec(r.paidAmountUsd).times(dec(r.creditedAmount)).dividedBy(dec(r.paidAmount));
   const rows: SaleRow[] = invoices.map((inv) => {
     const quantity = inv.lines.reduce((a, l) => a.plus(dec(l.quantityKg)), dec(0));
     const receivable = receivableByInvoice.get(inv.id);
@@ -112,7 +114,10 @@ export default async function SalesPage({ searchParams }: { searchParams: Promis
       outstandingLabel: receivable ? formatMoney(receivable.outstandingAmount, inv.currency) : '—',
       // In dollars as well, because a total across invoices in dirhams and
       // dollars is only meaningful in one of them.
-      paidUsdSort: receivable ? Number(usdOf(receivable.paidAmount.minus(receivable.creditedAmount), dec(receivable.paidAmountUsd))) : 0,
+      // Money received, and credit notes, each in dollars: paidAmount holds
+      // both, so the stored dollars are split in the same proportion.
+      paidUsdSort: receivable ? Number(usdOf(receivable.paidAmount.minus(receivable.creditedAmount), dec(receivable.paidAmountUsd).minus(creditedStoredUsd(receivable)))) : 0,
+      creditedUsdSort: receivable ? Number(usdOf(receivable.creditedAmount, creditedStoredUsd(receivable))) : 0,
       outstandingUsdSort: receivable ? Number(usdOf(receivable.outstandingAmount, dec(receivable.outstandingAmountUsd))) : 0,
       settlement: receivable?.status ?? 'UNPAID',
       // Money still due — the Unpaid filter, part-paid included. Decided on
