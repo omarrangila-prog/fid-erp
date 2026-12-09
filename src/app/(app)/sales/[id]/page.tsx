@@ -303,7 +303,7 @@ export default async function SaleDetailPage({ params }: { params: Promise<{ id:
             <p className="text-lg font-semibold text-ink">Customer paid less? Give the rest as a discount</p>
             <p className="mt-1 text-sm text-ink-muted">
               {formatMoney(outstanding.amount, invoice.currency)} is still owed on this invoice. A discount clears it from the customer&rsquo;s balance and
-              goes to <span className="font-medium text-ink">Customer Discounts</span> on the Profit &amp; Loss. Cash and bank do not change.
+              goes to <span className="font-medium text-ink">Total Customer Discounts</span> on the Profit &amp; Loss. Cash and bank do not change.
             </p>
           </div>
           <Button asChild size="lg" className="shrink-0">

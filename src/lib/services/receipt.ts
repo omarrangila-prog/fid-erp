@@ -972,7 +972,7 @@ export async function postReceiptIn(tx: Tx, params: { id: string; companyId: str
       rateToUsd: leg.rateToUsd,
       bookedUsd,
       bookedLocal,
-      description: `Settles ${invoice.invoiceNumber}`,
+      description: receipt.paymentMethod === 'DISCOUNT' ? `Customer discount on ${invoice.invoiceNumber}` : `Settles ${invoice.invoiceNumber}`,
       customerId: receipt.customerId,
       salesInvoiceId: invoice.id,
       shipmentId: receipt.shipmentId,
@@ -1099,7 +1099,8 @@ export async function postReceiptIn(tx: Tx, params: { id: string; companyId: str
         rateToUsd: leg.rateToUsd,
         bookedUsd: amountUsd,
         bookedLocal,
-        description: `Clears the rest of ${invoice.invoiceNumber}`,
+        description:
+          allocation.shortfall === 'ROUND_OFF' ? `Customer discount on ${invoice.invoiceNumber}` : `Clears the rest of ${invoice.invoiceNumber}`,
         customerId: receipt.customerId,
         salesInvoiceId: invoice.id,
         shipmentId: receipt.shipmentId,

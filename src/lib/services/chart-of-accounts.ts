@@ -318,7 +318,7 @@ const STANDARD_ACCOUNTS: AccountSeed[] = [
   },
   {
     code: '6912',
-    name: 'Customer Discounts',
+    name: 'Total Customer Discounts',
     type: 'EXPENSE',
     reportGroup: REPORT_GROUPS.OPERATING,
     systemKey: ACCOUNT_KEYS.CUSTOMER_DISCOUNTS,

@@ -163,12 +163,13 @@ describe('MAD 601,200 invoice, MAD 600,000 paid, MAD 1,200 discount', () => {
     const ar = lines.find((l) => l.account.systemKey === ACCOUNT_KEYS.ACCOUNTS_RECEIVABLE)!;
     expect(ar.customerId).toBe(masters.customer.id);
     expect(dec(ar.creditLocal).toFixed(2)).toBe('1200.00');
+    expect(ar.description).toMatch(/^Customer discount on /);
     expect(lines.some((l) => l.cashBankAccountId)).toBe(false);
     expect(lines.some((l) => l.account.systemKey === ACCOUNT_KEYS.FX_GAIN_LOSS)).toBe(false);
 
     // On the P&L, as its own expense line.
     const pnl = await getProfitAndLoss({ companyId, from: utcDate('2026-01-01'), to: utcDate('2026-12-31') });
-    const line = pnl.operatingExpenses.find((l) => l.name === 'Customer Discounts');
+    const line = pnl.operatingExpenses.find((l) => l.name === 'Total Customer Discounts');
     expect(line?.amountLocal.toFixed(2)).toBe('1200.00');
   });
 

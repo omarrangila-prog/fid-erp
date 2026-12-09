@@ -484,7 +484,7 @@ export function ReceiptForm({
             label={isDiscount ? 'Discount amount' : 'Amount received'}
             required
             error={fieldIssues.amount}
-            hint={isDiscount ? 'Comes off what the customer owes on the invoice and goes to Customer Discounts on the Profit & Loss. Cash and bank do not change.' : undefined}
+            hint={isDiscount ? 'Comes off what the customer owes on the invoice and goes to Total Customer Discounts on the Profit & Loss. Cash and bank do not change.' : undefined}
           >
             <MoneyInput
               currency={form.currency}
@@ -813,7 +813,7 @@ export function ReceiptForm({
                             ['KEEP_OUTSTANDING', 'Keep outstanding', 'Still owed on this invoice.'],
                             ...(canWriteOff
                               ? ([
-                                  ['ROUND_OFF', 'Customer discount', 'The customer keeps it with our agreement — a discount, a tip, a rounding. The invoice is settled and it goes to Customer Discounts.'],
+                                  ['ROUND_OFF', 'Customer discount', 'The customer keeps it with our agreement — a discount, a tip, a rounding. The invoice is settled and it goes to Total Customer Discounts.'],
                                   ['OTHER_ADJUSTMENT', 'Other adjustment', 'Settled short for another reason — a bank charge the customer deducted, say. Goes to Settlement Adjustments.'],
                                 ] as const)
                               : []),
