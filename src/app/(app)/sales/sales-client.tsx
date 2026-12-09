@@ -112,10 +112,17 @@ export function SalesClient({
   };
   const standings = [
     { ...summarise('unpaid'), label: PAYMENT_FILTER_LABELS.unpaid, hint: 'Unpaid and partially paid — still to collect', amount: 'outstanding' as const },
-    { ...summarise('paid'), label: PAYMENT_FILTER_LABELS.paid, hint: 'Settled in full', amount: 'paid' as const },
+    { ...summarise('paid'), label: 'Paid (received)', hint: 'All money received · click for the invoices paid in full', amount: 'paid' as const },
   ];
   const money = (value: number) =>
     `USD ${value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  // The three figures add up (client, 9 Dec): Total sold = Received + Unpaid.
+  // Received is every dirham collected, the part payments on invoices still
+  // owing included — before, those were in neither card.
+  const soldUsd = posted.reduce((t, row) => t + row.totalAmountSort, 0);
+  const receivedUsd = posted.reduce((t, row) => t + row.paidUsdSort, 0);
+  const partPaid = posted.filter((row) => row.owing && row.paidUsdSort > 0.005);
+  const partReceivedUsd = partPaid.reduce((t, row) => t + row.paidUsdSort, 0);
 
   // A deleted invoice is not on this list at all: the page only loads live
   // documents. Its journal and the trail of who deleted it stay in the books
@@ -340,10 +347,22 @@ export function SalesClient({
 
   return (
     <div className="space-y-4">
-      <div className="grid gap-3 sm:grid-cols-2" data-testid="invoice-standing">
+      <div className="grid gap-3 sm:grid-cols-3" data-testid="invoice-standing">
+        <button
+          type="button"
+          onClick={() => setPayment(null)}
+          aria-pressed={payment === null}
+          data-testid="invoice-standing-total"
+          className={cn('rounded-xl border p-4 text-left transition-colors', payment === null ? 'border-forest-500 bg-forest-50/60' : 'border-line bg-surface hover:border-forest-300')}
+        >
+          <p className="text-xs font-medium text-ink-muted">Total sold</p>
+          <p className="tnum mt-1 text-xl font-semibold text-ink">{money(soldUsd)}</p>
+          <p className="mt-0.5 text-xs text-ink-subtle">{posted.length === 1 ? '1 invoice' : `${posted.length} invoices`} · invoiced</p>
+          <p className="mt-1 text-[11px] text-ink-subtle">Received + Unpaid</p>
+        </button>
         {standings.map((card) => {
           const active = payment === card.filter;
-          const figure = card.amount === 'paid' ? card.paidUsd : card.outstandingUsd;
+          const figure = card.amount === 'paid' ? receivedUsd : card.outstandingUsd;
           return (
             <button
               key={card.filter}
@@ -361,8 +380,9 @@ export function SalesClient({
               <p className="text-xs font-medium text-ink-muted">{card.label}</p>
               <p className="tnum mt-1 text-xl font-semibold text-ink">{money(figure)}</p>
               <p className="mt-0.5 text-xs text-ink-subtle">
-                {card.count === 1 ? '1 invoice' : `${card.count} invoices`} ·{' '}
-                {card.amount === 'paid' ? 'received' : 'still owed'}
+                {card.amount === 'paid'
+                  ? `${card.count === 1 ? '1 invoice' : `${card.count} invoices`} paid in full${partPaid.length ? ` + ${money(partReceivedUsd)} on ${partPaid.length} part-paid` : ''}`
+                  : `${card.count === 1 ? '1 invoice' : `${card.count} invoices`} · still owed`}
               </p>
               <p className="mt-1 text-[11px] text-ink-subtle">{active ? 'Showing these — click to clear' : card.hint}</p>
             </button>

@@ -255,6 +255,10 @@ test('the invoice standing cards filter the list to the invoices behind them', a
   expect(summary).not.toMatch(/Partially Paid/);
   expect(summary).toMatch(/USD [\d,]+\.\d{2}/);
   console.log(`  standing: ${summary.slice(0, 140)}`);
+  // Total sold = Paid (every payment received, part payments included) + Unpaid (client, 9 Dec).
+  const usdOf = async (id: string) => Number(((await page.getByTestId(id).innerText()).match(/USD ([\d,]+\.\d{2})/) ?? ['', '0'])[1].replace(/,/g, ''));
+  const [totalUsd, paidUsd, unpaidUsd] = [await usdOf('invoice-standing-total'), await usdOf('invoice-standing-paid'), await usdOf('invoice-standing-unpaid')];
+  expect(Math.abs(totalUsd - paidUsd - unpaidUsd)).toBeLessThan(0.02);
 
   const rowsBefore = await page.locator('main table tbody tr').count();
 
