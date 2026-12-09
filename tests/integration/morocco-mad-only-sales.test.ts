@@ -75,10 +75,12 @@ describe('a Morocco sale is in dirhams', () => {
     const b = await madInvoice('9.22');
     expect(dec(b.totalAmount).toFixed(2)).toBe('112928.00');
 
-    // Only the dollar translation differs.
-    expect(dec(a.totalAmountUsd).toFixed(2)).not.toBe(dec(b.totalAmountUsd).toFixed(2));
+    // A typed rate is ignored: both are stated at the order's rate, 9.6
+    // (client, 9 Dec 2026 — the invoice rate comes from the purchase order).
+    expect(dec(a.rateLocalPerUsd).toFixed(4)).toBe('9.6000');
+    expect(dec(b.rateLocalPerUsd).toFixed(4)).toBe('9.6000');
     expect(dec(a.totalAmountUsd).toFixed(2)).toBe('11763.33');
-    expect(dec(b.totalAmountUsd).toFixed(2)).toBe('12248.16');
+    expect(dec(b.totalAmountUsd).toFixed(2)).toBe('11763.33');
   }, 120_000);
 
   it('is settled in full by the dirhams the customer pays', async () => {

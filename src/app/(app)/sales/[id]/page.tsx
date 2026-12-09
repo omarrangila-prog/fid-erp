@@ -26,6 +26,7 @@ import { SaleActions } from '@/app/(app)/sales/[id]/sale-actions';
 import { invoiceScopeWhere } from '@/lib/auth/scope';
 import { RecordHistory } from '@/components/shared/record-history';
 import { getInvoicePaymentStatus } from '@/lib/invoice-payment';
+import { getBatchCostings } from '@/lib/services/landed-cost';
 
 export const dynamic = 'force-dynamic';
 
@@ -113,6 +114,41 @@ export default async function SaleDetailPage({ params }: { params: Promise<{ id:
 
   const outstanding =
     invoice.status === 'POSTED' ? await transaction((tx) => getInvoiceOutstanding(tx, invoice.id)) : null;
+
+  /*
+   * Profit on this invoice, container by container, in the company's money:
+   * the sale against what the coffee cost to buy (at its order's rate) and
+   * its share of the shipment fees (per kg, as the shipment's P&L spreads
+   * them). The rate is the one locked on the invoice from those orders. For
+   * the office only — the printed invoice carries none of it.
+   */
+  const local = user.activeCompany.localCurrency;
+  const profitRows =
+    showProfit && hideFx && invoice.status !== 'REVERSED'
+      ? await getBatchCostings({ companyId, batchIds: [...new Set(invoice.lines.map((l) => l.batchId))] }).then((costings) => {
+          const byBatch = new Map(costings.map((c) => [c.batchId, c]));
+          return invoice.lines.map((line) => {
+            const c = byBatch.get(line.batchId);
+            const kg = dec(line.quantityKg);
+            const purchase = c ? toMoney(kg.times(c.purchasePerKgUsd).times(c.rateLocalPerUsd)) : dec(0);
+            const fees = c && c.orderedKg.greaterThan(0) ? toMoney(kg.times(c.allocatedExpenseLocal).dividedBy(c.orderedKg)) : dec(0);
+            const sales = dec(line.lineTotal);
+            return {
+              id: line.id,
+              order: line.batch.purchaseContract?.contractReference ?? '—',
+              batch: line.batch.batchNumber,
+              container: line.container?.containerNumber ?? null,
+              kg,
+              poRate: c?.rateLocalPerUsd ?? dec(0),
+              sales,
+              purchase,
+              fees,
+              profit: toMoney(sales.minus(purchase).minus(fees)),
+            };
+          });
+        })
+      : [];
+  const profitTotal = (key: 'sales' | 'purchase' | 'fees' | 'profit') => toMoney(profitRows.reduce((t, r) => t.plus(r[key]), dec(0)));
 
   const quantityKg = invoice.lines.reduce((a, l) => a.plus(dec(l.quantityKg)), dec(0));
   const bags = invoice.lines.reduce((a, l) => a + l.bags, 0);
@@ -244,6 +280,73 @@ export default async function SaleDetailPage({ params }: { params: Promise<{ id:
           </>
         ) : null}
       </MetricGrid>
+
+      {profitRows.length > 0 ? (
+        <Card data-testid="invoice-profit">
+          <CardHeader>
+            <CardTitle>Rate and profit on this invoice</CardTitle>
+            <CardDescription>
+              Dollar rate locked from the purchase orders:{' '}
+              <span className="tnum font-medium text-ink" data-testid="invoice-locked-rate">
+                1 USD = {formatRate(invoice.rateLocalPerUsd)} {local}
+              </span>{' '}
+              — each order&rsquo;s rate weighted by the kilos sold from it. Cost is the coffee at its order&rsquo;s rate
+              plus its share of the shipment fees. Office only; not printed on the invoice.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="px-0 pb-0">
+            <TableWrap className="rounded-none border-0 border-t">
+              <Table>
+                <THead>
+                  <TR className="hover:bg-transparent">
+                    <TH>Order / batch</TH>
+                    <TH numeric>KG</TH>
+                    <TH numeric>PO rate</TH>
+                    <TH numeric>Sales</TH>
+                    <TH numeric>Purchase cost</TH>
+                    <TH numeric>Shipment fees</TH>
+                    <TH numeric>Profit / loss</TH>
+                  </TR>
+                </THead>
+                <TBody>
+                  {profitRows.map((r) => (
+                    <TR key={r.id}>
+                      <TD>
+                        <span className="block font-mono text-xs">{r.order}</span>
+                        <span className="block text-xs text-ink-subtle">
+                          {r.batch}
+                          {r.container ? ` · ${r.container}` : ''}
+                        </span>
+                      </TD>
+                      <TD numeric>{formatQuantityKg(r.kg)}</TD>
+                      <TD numeric>{formatRate(r.poRate)}</TD>
+                      <TD numeric>{formatMoney(r.sales, local)}</TD>
+                      <TD numeric>{formatMoney(r.purchase, local)}</TD>
+                      <TD numeric>{formatMoney(r.fees, local)}</TD>
+                      <TD numeric className={r.profit.lessThan(0) ? 'text-red-700' : 'text-forest-800'}>
+                        {formatMoney(r.profit, local)}
+                      </TD>
+                    </TR>
+                  ))}
+                </TBody>
+                <TFoot>
+                  <tr>
+                    <TD>Total</TD>
+                    <TD numeric>{formatQuantityKg(quantityKg)}</TD>
+                    <TD numeric>{formatRate(invoice.rateLocalPerUsd)}</TD>
+                    <TD numeric>{formatMoney(profitTotal('sales'), local)}</TD>
+                    <TD numeric>{formatMoney(profitTotal('purchase'), local)}</TD>
+                    <TD numeric>{formatMoney(profitTotal('fees'), local)}</TD>
+                    <TD numeric data-testid="invoice-profit-total" className={profitTotal('profit').lessThan(0) ? 'text-red-700' : 'text-forest-800'}>
+                      {formatMoney(profitTotal('profit'), local)}
+                    </TD>
+                  </tr>
+                </TFoot>
+              </Table>
+            </TableWrap>
+          </CardContent>
+        </Card>
+      ) : null}
 
       <div className="grid gap-4 lg:grid-cols-3">
         <Card className="lg:col-span-2">

@@ -19,6 +19,8 @@ import { computeSalesLine } from '@/lib/calc/sales';
 import { writeAudit } from '@/lib/services/audit';
 import { resolveTaxCode, computeLineTax } from '@/lib/services/tax';
 import { createReceiptIn, postReceiptIn, reverseReceiptIn, getInvoiceOutstanding } from '@/lib/services/receipt';
+import { poRateForLines } from '@/lib/services/invoice-po-rate';
+import { restateInvoiceRate } from '@/lib/services/invoice-rate-restate';
 
 /**
  * SalesService.
@@ -204,6 +206,26 @@ async function resolveLines(tx: Tx, input: SalesInvoiceInput): Promise<ResolvedL
 }
 
 /**
+ * Resolve the lines of an invoice in the company's own money at its purchase
+ * orders' rate: the kilos sold from each order × that order's rate, over the
+ * kilos sold. Nobody types it, and it is locked on the invoice when saved.
+ * An invoice in another currency keeps the rate agreed with the customer.
+ */
+async function resolveAtPoRate(tx: Tx, input: SalesInvoiceInput): Promise<{ input: SalesInvoiceInput; lines: ResolvedLine[] }> {
+  const lines = await resolveLines(tx, input);
+  const company = await getCompanyContext(tx, input.companyId);
+  const local = company.localCurrency.toUpperCase();
+  if (local === 'USD' || input.currency.toUpperCase() !== local) return { input, lines };
+  const rate = await poRateForLines(tx, input.companyId, lines);
+  if (!rate) {
+    throw new BusinessRuleError('A purchase order of the coffee on this invoice has no dollar rate. Enter the rate on the purchase order first.');
+  }
+  if (dec(input.rateToUsd).equals(rate) && dec(input.rateLocalPerUsd).equals(rate)) return { input, lines };
+  const priced = { ...input, rateToUsd: rate.toString(), rateLocalPerUsd: rate.toString() };
+  return { input: priced, lines: await resolveLines(tx, priced) };
+}
+
+/**
  * Document totals.
  *
  * `subtotal` is the goods value, `taxAmount` is the sum of the per-line tax and
@@ -329,7 +351,9 @@ export async function createSalesInvoice(input: SalesInvoiceInput, userId: strin
     const { dueDate, termDays } = resolveDueDate(input.invoiceDate, input.dueDate, customer.paymentTermDays);
     await assertCashSaleIsComplete(tx, input);
 
-    const lines = await resolveLines(tx, input);
+    const priced = await resolveAtPoRate(tx, input);
+    input = priced.input;
+    const lines = priced.lines;
     const totals = invoiceTotals(lines);
 
     const invoiceNumber = await allocateSalesInvoiceNumber(tx, {
@@ -444,7 +468,7 @@ export async function updateSalesInvoice(id: string, input: SalesInvoiceInput, u
      * a second settlement is never written on top of it.
      */
     const requestedType = input.paymentType ?? existing.paymentType;
-    const workingInput: SalesInvoiceInput = wasPosted
+    let workingInput: SalesInvoiceInput = wasPosted
       ? {
           ...input,
           paymentType: requestedType,
@@ -504,7 +528,9 @@ export async function updateSalesInvoice(id: string, input: SalesInvoiceInput, u
     });
     if (!customer) throw new NotFoundError('Customer');
 
-    const lines = await resolveLines(tx, workingInput);
+    const priced = await resolveAtPoRate(tx, workingInput);
+    workingInput = priced.input;
+    const lines = priced.lines;
     const totals = invoiceTotals(lines);
 
     if (wasPosted && existing.paymentType !== 'CASH') {
@@ -569,6 +595,14 @@ export async function updateSalesInvoice(id: string, input: SalesInvoiceInput, u
         settleCash: workingInput.paymentType === 'CASH',
         keepPostedAt: existing.postedAt,
       });
+
+      // Money already received against the invoice was cleared at its old
+      // rate; restate it at the new one so the invoice still settles to zero
+      // in dollars. A cash sale's own receipt was just written afresh.
+      const rateMoved = !dec(existing.rateLocalPerUsd).equals(dec(workingInput.rateLocalPerUsd));
+      if (rateMoved && liveReceipts && existing.paymentType !== 'CASH') {
+        await restateInvoiceRate(tx, { companyId: input.companyId, invoiceId: id, rate: dec(workingInput.rateLocalPerUsd) });
+      }
 
       await writeAudit(tx, {
         companyId: input.companyId,

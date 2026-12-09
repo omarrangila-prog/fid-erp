@@ -157,12 +157,14 @@ describe('a MAD invoice paid in MAD after the rate moved', () => {
   });
 
   it('accepts full payment when the dirham has weakened, and books the loss', async () => {
-    const invoice = await sell('1000', '60', '9.60', '2026-08-25'); // MAD 60,000 = USD 6,250.00
+    // The invoice takes its order's rate, 9.85 (client, 9 Dec 2026):
+    // MAD 60,000 = USD 6,091.37.
+    const invoice = await sell('1000', '60', '9.60', '2026-08-25');
     const fxBefore = await control(ACCOUNT_KEYS.FX_GAIN_LOSS);
 
-    // Refused before this change: "worth" USD 6,091.37 against an invoice
-    // "worth" USD 6,250.00. It is the same MAD 60,000.
-    await pay(invoice.id, '60000', '9.85', '2026-08-26');
+    // Paid at 10.15: "worth" USD 5,911.33 against an invoice "worth"
+    // USD 6,091.37. It is the same MAD 60,000.
+    await pay(invoice.id, '60000', '10.15', '2026-08-26');
 
     const outstanding = (await getReceivables({ companyId, onlyOutstanding: true })).filter(
       (row) => row.invoiceId === invoice.id,
@@ -173,7 +175,7 @@ describe('a MAD invoice paid in MAD after the rate moved', () => {
     expect(ledger.usd.toFixed(2)).toBe('0.00');
 
     const fx = await control(ACCOUNT_KEYS.FX_GAIN_LOSS);
-    expect(fx.usd.minus(fxBefore.usd).toFixed(2)).toBe('158.63');
+    expect(fx.usd.minus(fxBefore.usd).toFixed(2)).toBe('180.04');
     expect(fx.local.minus(fxBefore.local).toFixed(2)).toBe('0.00');
 
     expect((await reconcile(companyId)).checks.filter((c) => !c.passed)).toEqual([]);

@@ -10,6 +10,7 @@ import { getSellableStock } from '@/lib/services/stock';
 import { formatQuantityKg, toDateInputValue } from '@/lib/format';
 import { PageHeader } from '@/components/shared/page-header';
 import { SaleForm, type StockOption } from '@/app/(app)/sales/sale-form';
+import { effectiveLocalRate } from '@/lib/purchase-fx';
 import { customerScopeWhere, invoiceScopeWhere, warehouseScope } from '@/lib/auth/scope';
 
 export const metadata: Metadata = { title: 'Edit Sales Invoice' };
@@ -26,7 +27,7 @@ export default async function EditSalePage({ params }: { params: Promise<{ id: s
       lines: {
         orderBy: { lineNumber: 'asc' },
         include: {
-          batch: { select: { id: true, batchNumber: true, bagWeightKg: true, shipmentId: true } },
+          batch: { select: { id: true, batchNumber: true, bagWeightKg: true, shipmentId: true, purchaseContract: { select: { contractReference: true, rateLocalPerUsd: true, actualRateLocalPerUsd: true } } } },
           warehouse: { select: { id: true, name: true } },
           item: { select: { itemName: true } },
         },
@@ -61,6 +62,7 @@ export default async function EditSalePage({ params }: { params: Promise<{ id: s
     hint: `${s.contractReference} · ${s.warehouseName} · ${formatQuantityKg(s.availableKg)} available · Lot ${s.lotNumber}`,
     keywords: `${s.contractReference} ${s.itemCode} ${s.originCountry} ${s.lotNumber} ${s.warehouseCode}`,
     contractReference: s.contractReference,
+    poRate: s.poRate.toString(),
     lotNumber: s.lotNumber,
     containerNumber: s.containerNumber,
     batchId: s.batchId,
@@ -99,6 +101,8 @@ export default async function EditSalePage({ params }: { params: Promise<{ id: s
         itemId: line.itemId,
         warehouseName: line.warehouse?.name ?? 'Warehouse',
         shipmentId: line.batch.shipmentId,
+        contractReference: line.batch.purchaseContract?.contractReference ?? undefined,
+        poRate: line.batch.purchaseContract ? effectiveLocalRate(line.batch.purchaseContract).toString() : undefined,
       });
     }
   }

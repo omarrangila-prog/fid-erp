@@ -215,8 +215,10 @@ describe('the client’s example: the order rate edited 9.90 → 10.30 → 9.90'
     // Stock on Hand: the sales in dirhams are the invoice and do not move;
     // every dollar figure is restated at 10.30, and every check still holds.
     expect(after['Stock on Hand sales (MAD)']).toBe(before['Stock on Hand sales (MAD)']);
-    expect(after['Invoice USD/MAD rate (from its PO)']).toBe('10.30');
-    expect(after['Invoice ≈ USD']).toBe(dec(645000).dividedBy('10.30').toFixed(2));
+    // The invoice's rate was locked from the order when it was raised (client,
+    // 9 Dec 2026): a later edit of the order's rate does not move it.
+    expect(after['Invoice USD/MAD rate (from its PO)']).toBe('9.90');
+    expect(after['Invoice ≈ USD']).toBe(dec(645000).dividedBy('9.90').toFixed(2));
     expect(after['Stock on Hand sales ≈ USD']).toBe(dec(645000).dividedBy('10.30').toFixed(2));
     expect(after['Stock on Hand COGS ≈ USD']).toBe(dec(657000).dividedBy('10.30').toFixed(2));
     expect(after['Stock on Hand stock value ≈ USD']).toBe(dec(438000).dividedBy('10.30').toFixed(2));

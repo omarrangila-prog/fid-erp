@@ -379,6 +379,8 @@ export type SellableStockRow = {
   shipmentNumber: string;
   /** The ICUL/FID order this stock was bought on — its origin, carried through the batch. */
   contractReference: string;
+  /** The order's local-per-USD rate: the bank's actual rate when recorded, else the agreed one. */
+  poRate: Decimal;
   availableKg: Decimal;
   bagWeightKg: Decimal;
   landedUnitCostUsd: Decimal;
@@ -398,6 +400,7 @@ export async function getSellableStock(companyId: string): Promise<SellableStock
            c."containerNumber", w."name" AS "warehouseName", w."code" AS "warehouseCode",
            s."id" AS "shipmentId", s."shipmentNumber",
            pc."contractReference",
+           COALESCE(NULLIF(pc."actualRateLocalPerUsd", 0), pc."rateLocalPerUsd")::text AS "poRate",
            ib."availableKg"::text        AS "availableKg",
            b."bagWeightKg"::text         AS "bagWeightKg",
            b."landedUnitCostUsd"::text   AS "landedUnitCostUsd"
@@ -431,6 +434,7 @@ export async function getSellableStock(companyId: string): Promise<SellableStock
     shipmentId: String(row.shipmentId),
     shipmentNumber: String(row.shipmentNumber),
     contractReference: String(row.contractReference ?? ''),
+    poRate: dec(String(row.poRate ?? 0)),
     availableKg: toQuantity(String(row.availableKg)),
     bagWeightKg: toQuantity(String(row.bagWeightKg)),
     landedUnitCostUsd: toMoney(String(row.landedUnitCostUsd)),

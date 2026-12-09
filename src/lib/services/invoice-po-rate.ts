@@ -1,43 +1,48 @@
 import { prisma } from '@/lib/db';
-import { dec, type Decimal } from '@/lib/money';
+import type { Tx } from '@/lib/db';
+import { type Decimal, dec } from '@/lib/money';
+import { weightedPoRate } from '@/lib/calc/invoice-rate';
+import { effectiveLocalRate } from '@/lib/purchase-fx';
 
 /**
- * The USD/MAD rate an invoice's dollar equivalent is stated at: the rate of
- * the purchase orders whose coffee it sold.
- *
- * A customer is invoiced in the company's own money, and the invoice keeps
- * that money — its amount, its tax, its balance never move. Its dollars are a
- * management equivalent, and the client wants them at the purchase order's
- * rate, so that sales and the cost of what was sold are stated at the same
- * rate and the dollar margin means something. The rate on the order can be
- * edited at any time; nothing is stored here, so every screen follows the
- * order the moment it changes.
- *
- * An invoice can sell coffee from more than one order, each at its own rate.
- * Each line is converted at its own order's rate and the invoice's rate is
- * the result: the line amounts ÷ their dollar equivalents. An invoice in a
- * foreign currency keeps its own rate and is not listed.
+ * Locked on the invoice when it is saved, so a later change to an order's rate
+ * does not move an invoice already raised. The order's rate is the bank's
+ * actual rate when one is recorded, else the agreed rate — the rate the
+ * coffee's cost is stated at. The formula is in `weightedPoRate`. Null when
+ * an order has no rate.
+ */
+export async function poRateForLines(
+  db: Tx,
+  companyId: string,
+  lines: Array<{ batchId: string; quantityKg: Decimal }>,
+): Promise<Decimal | null> {
+  const batches = await db.batch.findMany({
+    where: { companyId, id: { in: [...new Set(lines.map((l) => l.batchId))] } },
+    select: { id: true, purchaseContract: { select: { rateLocalPerUsd: true, actualRateLocalPerUsd: true } } },
+  });
+  const rateOf = new Map(batches.map((b) => [b.id, b.purchaseContract ? effectiveLocalRate(b.purchaseContract) : dec(0)]));
+  return weightedPoRate(lines.map((l) => ({ quantityKg: dec(l.quantityKg), poRate: rateOf.get(l.batchId) ?? dec(0) })));
+}
+
+/**
+ * The locked rate of each invoice in the company's own money, for the lists
+ * that state those invoices in dollars. An invoice in a foreign currency keeps
+ * its own rate and is not listed.
  */
 export async function getInvoicePoRates(params: { companyId: string; invoiceIds?: string[] }): Promise<Map<string, Decimal>> {
   const ids = params.invoiceIds ?? null;
   if (ids && ids.length === 0) return new Map();
-  const rows = await prisma.$queryRaw<Array<{ invoiceId: string; local: string; usd: string }>>`
-    SELECT sil."salesInvoiceId" AS "invoiceId",
-           SUM(sil."lineTotal" + sil."taxAmount")::text AS local,
-           SUM((sil."lineTotal" + sil."taxAmount") / NULLIF(COALESCE(pc."actualRateLocalPerUsd", pc."rateLocalPerUsd"), 0))::text AS usd
-      FROM sales_invoice_lines sil
-      JOIN sales_invoices si ON si."id" = sil."salesInvoiceId"
+  const rows = await prisma.$queryRaw<Array<{ invoiceId: string; rate: string }>>`
+    SELECT si."id" AS "invoiceId", si."rateLocalPerUsd"::text AS rate
+      FROM sales_invoices si
       JOIN companies co ON co."id" = si."companyId"
-      JOIN batches b ON b."id" = sil."batchId"
-      JOIN purchase_contracts pc ON pc."id" = b."purchaseContractId"
      WHERE si."companyId" = ${params.companyId}
        AND si."currency" = co."localCurrency"
-       AND (${ids}::text[] IS NULL OR si."id" = ANY(${ids}::text[]))
-     GROUP BY sil."salesInvoiceId"`;
+       AND (${ids}::text[] IS NULL OR si."id" = ANY(${ids}::text[]))`;
   const rates = new Map<string, Decimal>();
   for (const row of rows) {
-    const usd = dec(row.usd ?? 0);
-    if (usd.greaterThan(0)) rates.set(row.invoiceId, dec(row.local).dividedBy(usd));
+    const rate = dec(row.rate);
+    if (rate.greaterThan(0)) rates.set(row.invoiceId, rate);
   }
   return rates;
 }

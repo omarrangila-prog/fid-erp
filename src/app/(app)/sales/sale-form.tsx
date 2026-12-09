@@ -15,6 +15,7 @@ import { Combobox, type ComboOption } from '@/components/ui/combobox';
 import { Callout, EmptyState } from '@/components/ui/feedback';
 import { computeSalesLine } from '@/lib/calc/sales';
 import { dec, toMoney, sum } from '@/lib/money';
+import { weightedPoRate } from '@/lib/calc/invoice-rate';
 import { formatMoney, formatQuantityKg, todayInputValue } from '@/lib/format';
 import { preferZeroRateTax } from '@/lib/tax-default';
 import { saveSalesInvoiceAction, postSalesInvoiceAction } from '@/server/actions/trading-actions';
@@ -48,6 +49,8 @@ export type StockOption = ComboOption & {
   shipmentId: string;
   /** The ICUL/FID order the batch was bought on. */
   contractReference?: string;
+  /** The order's USD rate (bank's actual rate when recorded); the invoice rate is built from it. */
+  poRate?: string;
   lotNumber?: string;
   containerNumber?: string | null;
 };
@@ -296,6 +299,25 @@ export function SaleForm({
       amountUsd: toMoney(sum(valid.map((c) => c.math!.lineTotalUsd))),
     };
   }, [computed, rateFor, taxEnabled]);
+
+  // A home sale's dollar rate is not typed: it is the orders' rates weighted by
+  // the kilos sold from each, worked out again and locked by the server on save.
+  const poRateParts = React.useMemo(() => {
+    const byOrder = new Map<string, { order: string; rate: string; kg: ReturnType<typeof dec> }>();
+    for (const c of computed) {
+      if (!c.math || !c.option?.poRate) continue;
+      const order = c.option.contractReference || c.option.batchNumber;
+      const part = byOrder.get(order) ?? { order, rate: c.option.poRate, kg: dec(0) };
+      part.kg = part.kg.plus(c.math.quantityKg);
+      byOrder.set(order, part);
+    }
+    return [...byOrder.values()];
+  }, [computed]);
+  const poRate = React.useMemo(() => {
+    const valid = computed.filter((c) => c.math);
+    if (valid.length === 0 || valid.some((c) => !c.option?.poRate)) return null;
+    return weightedPoRate(valid.map((c) => ({ quantityKg: c.math!.quantityKg, poRate: dec(c.option!.poRate!) })));
+  }, [computed]);
 
   const hasOverdraw = computed.some((c) => c.over);
 
@@ -853,6 +875,20 @@ export function SaleForm({
                   {formatMoney(totals.amount, header.currency)}
                 </dd>
               </div>
+              {isHomeSale && poRate ? (
+                <div className="col-span-2 sm:col-span-3">
+                  <dt className="text-xs text-ink-muted">Dollar rate (USD/{localCurrency}) — from the purchase orders</dt>
+                  <dd className="tnum text-base font-semibold" data-testid="invoice-po-rate">
+                    1 USD = {poRate.toFixed(4)} {localCurrency}
+                  </dd>
+                  <dd className="tnum text-xs text-ink-muted" data-testid="invoice-po-rate-working">
+                    {poRateParts.length > 1
+                      ? `${poRateParts.map((p) => `${formatQuantityKg(p.kg)} @ ${dec(p.rate).toFixed(4)} (${p.order})`).join(' + ')} ÷ ${formatQuantityKg(totals.quantityKg)}`
+                      : `All from ${poRateParts[0]?.order ?? 'one order'}`}
+                    {' · locked on the invoice when saved'}
+                  </dd>
+                </div>
+              ) : null}
               {/* What the customer owes is the dirham figure above. The
                   dollars are a reporting translation, not part of the sale. */}
               {isForeign && !isHomeSale ? (
