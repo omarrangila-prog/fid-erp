@@ -610,11 +610,11 @@ async function reportChecks(companyId: string): Promise<ReconciliationCheck[]> {
   // between the books and the costing is a line of its own on the P&L, and
   // is checked next.
   add('pnl-cogs-stock', 'Profit & Loss COGS agrees with Stock on Hand',
-    'Cost of Goods Sold (the coffee) on the Profit & Loss against the same figure on Stock on Hand. The shipment expenses on the coffee sold are under Expenses on both.',
-    'Profit & Loss', dec(byShipment.totals.cogs.local), 'Stock on Hand', dec(stock.total.coffeeCogs.local));
+    'Cost of Goods Sold — the landed cost of the coffee sold: purchase cost + shipment fees — on the Profit & Loss against the same figure on Stock on Hand.',
+    'Profit & Loss', dec(byShipment.totals.cogs.local), 'Stock on Hand', dec(stock.total.cogs.local));
   add('pnl-gross-stock', 'Profit & Loss Gross Profit agrees with Stock on Hand',
     'Sales less Cost of Goods Sold, on the Profit & Loss and on Stock on Hand.',
-    'Profit & Loss', dec(pnl.totals.revenueLocal).minus(byShipment.totals.cogs.local), 'Stock on Hand', dec(stock.total.coffeeGrossProfit.local));
+    'Profit & Loss', dec(pnl.totals.revenueLocal).minus(byShipment.totals.cogs.local), 'Stock on Hand', dec(stock.total.grossProfit.local));
   // The books hold the same total cost of coffee as the costing — on the
   // shelf, on the way and sold. How it divides between the three is put back
   // where the costing has it after every posting that moves cost; a total

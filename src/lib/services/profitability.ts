@@ -4,7 +4,6 @@ import { prisma } from '@/lib/db';
 import { sellsInLocalCurrencyOnly } from '@/lib/company-currencies';
 import { getReportUsdRate } from '@/lib/services/management-fx';
 import { getProfitAndLoss } from '@/lib/services/reports';
-import { getCostOfSalesBreakdown } from '@/lib/services/cost-of-sales-breakdown';
 import { LIVE_ENTRY_SQL } from '@/lib/services/journal-visibility';
 import { Decimal, dec, toMoney, toQuantity, toUnitCost, percentage } from '@/lib/money';
 
@@ -582,12 +581,10 @@ export async function getCompanyProfitSummary(params: { companyId: string; from?
   });
   const netProfit = toMoney(pnl.totals.netProfitUsd);
   const netProfitLocal = toMoney(pnl.totals.netProfitLocal);
-  // Gross Profit as the P&L states it: sales less the coffee's cost, the
-  // shipment expenses on the coffee sold being under Expenses.
-  const breakdown = await getCostOfSalesBreakdown({ companyId: params.companyId, from: params.from, to: params.to });
-  const shipmentExpensesSold = breakdown.byOrder.reduce((t, o) => ({ local: t.local.plus(o.expenses.local), usd: t.usd.plus(o.expenses.usd) }), { local: new Decimal(0), usd: new Decimal(0) });
-  const statementGrossLocal = toMoney(dec(pnl.totals.grossProfitLocal).plus(shipmentExpensesSold.local));
-  const statementGrossUsd = toMoney(dec(pnl.totals.grossProfitUsd).plus(shipmentExpensesSold.usd));
+  // Gross Profit as the P&L states it: sales less the landed cost of the
+  // coffee sold — its purchase cost and its shipment fees (client, 9 Dec).
+  const statementGrossLocal = toMoney(dec(pnl.totals.grossProfitLocal));
+  const statementGrossUsd = toMoney(dec(pnl.totals.grossProfitUsd));
   /** Everything between gross and net profit: operating expenses and other items. */
   const expenses = toMoney(grossProfit.minus(netProfit));
 

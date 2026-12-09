@@ -113,11 +113,15 @@ describe('the P&L and Stock on Hand tell one story', () => {
     expect(Number(stock.total.coffeeCogs.local)).toBeCloseTo(statementCogs, 2);
     expect(Number(stock.total.shipmentExpensesSold.local)).toBeCloseTo(shipmentExpenses, 2);
     expect(Number(stock.total.cogs.local)).toBeCloseTo(statementCogs + shipmentExpenses, 2);
-    const statementGross = Number(pnl.totals.revenueLocal) - statementCogs;
-    expect(Number(stock.total.coffeeGrossProfit.local)).toBeCloseTo(statementGross, 2);
+    // Client, 9 Dec: COGS is the landed cost (purchase cost + shipment fees), so
+    // Gross Profit is sales less it — the ledger's own figure, and Stock on Hand's.
+    expect(Number(pnl.totals.costOfSalesLocal)).toBeCloseTo(178_000, 2);
+    const statementGross = Number(pnl.totals.grossProfitLocal);
+    expect(statementGross).toBeCloseTo(240_000 - 178_000, 2);
+    expect(Number(stock.total.grossProfit.local)).toBeCloseTo(statementGross, 2);
 
-    // Net Profit = Gross Profit − Shipment Expenses − General Expenses: the ledger's, to the cent.
-    expect(statementGross - shipmentExpenses - Number(pnl.totals.operatingExpensesLocal) + Number(pnl.totals.otherLocal)).toBeCloseTo(Number(pnl.totals.netProfitLocal), 2);
+    // Net Profit = Gross Profit − General Expenses: the ledger's, to the cent.
+    expect(statementGross - Number(pnl.totals.operatingExpensesLocal) + Number(pnl.totals.otherLocal)).toBeCloseTo(Number(pnl.totals.netProfitLocal), 2);
     expect(Number(pnl.totals.netProfitLocal)).toBeCloseTo(240_000 - 160_000 - 18_000 - 1_500, 2);
   }, 300_000);
 
@@ -127,8 +131,10 @@ describe('the P&L and Stock on Hand tell one story', () => {
     const row = list.rows[0];
     expect(row.reference).toBe('ICUL/FID/PDF/001');
     expect(Number(row.sales.local)).toBeCloseTo(240_000, 2);
-    expect(Number(row.cogs.local)).toBeCloseTo(160_000, 2);
+    expect(Number(row.purchaseCost.local)).toBeCloseTo(160_000, 2);
     expect(Number(row.shipmentExpenses.local)).toBeCloseTo(18_000, 2);
+    expect(Number(row.cogs.local)).toBeCloseTo(178_000, 2);
+    expect(Number(row.grossProfit.local)).toBeCloseTo(62_000, 2);
     expect(Number(row.profit.local)).toBeCloseTo(62_000, 2);
     expect(Number(list.generalExpenses.local)).toBeCloseTo(1_500, 2);
     expect(Number(list.netProfit.local)).toBeCloseTo(Number(list.statementNetProfit.local), 2);
@@ -138,7 +144,7 @@ describe('the P&L and Stock on Hand tell one story', () => {
     const summary = await getCompanyProfitSummary({ companyId, from, to });
     expect(Number(summary.netProfitLocal)).toBeCloseTo(60_500, 2);
     expect(Number(summary.netMarginLocalPct)).toBeCloseTo((60_500 / 240_000) * 100, 1);
-    expect(Number(summary.statementGrossProfitLocal)).toBeCloseTo(80_000, 2);
+    expect(Number(summary.statementGrossProfitLocal)).toBeCloseTo(62_000, 2);
   }, 300_000);
 
   it('the reconciliation monitor passes every report check, P&L against Stock on Hand included', async () => {

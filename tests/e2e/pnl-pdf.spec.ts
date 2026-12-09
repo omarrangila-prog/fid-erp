@@ -75,17 +75,18 @@ test('Sales opens the sales list, COGS the cost details, a shipment its expenses
   await open(/^Sales$/);
   const salesLink = page.locator('a[href^="/reports/sales?"]').first();
   await expect(salesLink).toBeVisible();
-  await open(/Cost of Goods Sold/);
+  await open(/^Purchase cost of the coffee sold$/);
   const cogsLink = page.locator('a[href^="/reports/cogs?"]').first();
   await expect(cogsLink).toBeVisible();
-  // The coffee's cost line: a difference between the books and the costing,
-  // if one is waiting to be restated, is a line of its own beside it.
-  const cogsOnStatement = await firstAmount(page.getByRole('row').filter({ hasText: /^Coffee purchase cost of the coffee sold/ }).first());
+  // Cost of Goods Sold, the landed cost (client, 9 Dec): purchase cost + shipment fees.
+  const cogsOnStatement = await firstAmount(page.getByTestId('pnl-cogs-total'));
+  const grossOnStatement = await firstAmount(page.getByTestId('pnl-gross'));
   const salesOnStatement = await firstAmount(page.getByRole('row').filter({ hasText: /^Total Sales/ }).first());
 
-  const shipmentSection = page.locator('table').getByRole('button', { name: /^Shipment Expenses$/ });
+  expect(grossOnStatement).toBeCloseTo(salesOnStatement - cogsOnStatement, 0);
+  const shipmentSection = page.locator('table').getByRole('button', { name: /^Shipment fees on the coffee sold$/ });
   if (await shipmentSection.count()) {
-    await open(/^Shipment Expenses$/);
+    await open(/^Shipment fees on the coffee sold$/);
     // Each shipment opens that shipment, at its expenses.
     await expect(page.locator('a[href*="/shipments/"][href$="#expenses"]').first()).toBeVisible();
   }

@@ -23,13 +23,10 @@ export type ScopedPnl = {
   /** Shipment P&L covers the shipment's whole life; customer P&L the period. */
   periodNote: string;
   revenue: ScopedPair;
-  /** The coffee itself. */
+  /** Landed cost of the coffee sold: purchase cost + shipment fees (client, 9 Dec). */
   cogs: ScopedPair;
   grossProfit: ScopedPair;
-  /**
-   * The shipment expenses that went out with the coffee sold, shown with the
-   * operating expenses — the owner's reading, as on the company statement.
-   */
+  /** Of the COGS, the shipment fees on the coffee sold — deducted once, there. */
   shipmentExpenses: ScopedPair;
   grossMarginPct: Decimal | null;
   /** Period costs booked to the shipment, not capitalised into stock. */
@@ -62,11 +59,11 @@ export async function getShipmentPnl(params: { companyId: string; contractId: st
   const landed = sum((r) => r.allocatedLandedCostLocal);
   // Of the landed cost of what sold, the shipment expenses (the rest is the coffee).
   const shipping = (await getCostOfSalesBreakdown({ companyId: params.companyId, contractId: params.contractId })).expensesTotal.local;
-  const cogs = landed.minus(shipping);
+  const cogs = landed;
   const gross = revenue.minus(cogs);
   const period = sum((r) => r.otherCostsLocal);
   const overhead = sum((r) => r.allocatedOverheadLocal);
-  const net = gross.minus(shipping).minus(period).minus(overhead);
+  const net = gross.minus(period).minus(overhead);
   const company = await getProfitAndLoss({ companyId: params.companyId, from: params.from, to: params.to });
   return {
     scope: 'shipment',
@@ -111,16 +108,16 @@ export async function getCustomerPnl(params: { companyId: string; customerId: st
   // Of that, the shipment expenses that went with the coffee (the rest is the coffee).
   const shippingPart = await getCostOfSalesBreakdown({ companyId: params.companyId, from: params.from, to: params.to, customerId: params.customerId });
   const shipping = shippingPart.expensesTotal.local;
-  const cogs = landed.minus(shipping);
+  const cogs = landed;
   const gross = revenue.minus(cogs);
-  const net = gross.minus(shipping);
+  const net = gross;
   // Each line's dollars at the rate of the order its coffee came from; with
   // a price-only credit there is no order to state it at, so no total.
   const allRated = lines.every((l) => l.rateLocalPerUsd) && priceCreditLocal.isZero();
   const usdOf = (pick: (l: (typeof lines)[number]) => Decimal) =>
     allRated ? lines.reduce((t, l) => t.plus(pick(l).dividedBy(l.rateLocalPerUsd!)), dec(0)) : null;
   const revenueUsd = usdOf((l) => l.revenueLocal);
-  const cogsUsd = usdOf((l) => l.cogsLocal)?.minus(shippingPart.expensesTotal.usd) ?? null;
+  const cogsUsd = usdOf((l) => l.cogsLocal);
   const company = await getProfitAndLoss({ companyId: params.companyId, from: params.from, to: params.to });
   return {
     scope: 'customer',
@@ -133,9 +130,9 @@ export async function getCustomerPnl(params: { companyId: string; customerId: st
     grossMarginPct: revenue.isZero() ? null : percentage(gross, revenue),
     periodCosts: null,
     allocatedOverhead: null,
-    netProfit: pair(net, revenueUsd && cogsUsd ? revenueUsd.minus(cogsUsd).minus(shippingPart.expensesTotal.usd) : null),
+    netProfit: pair(net, revenueUsd && cogsUsd ? revenueUsd.minus(cogsUsd) : null),
     netMarginPct: revenue.isZero() ? null : percentage(net, revenue),
-    netNote: 'After the shipment expenses on what this customer bought. Company overheads are not allocated to customers.',
+    netNote: 'The shipment fees on what this customer bought are in its Cost of Goods Sold. Company overheads are not allocated to customers.',
     unallocatedCompanyExpensesLocal: toMoney(company.totals.operatingExpensesLocal),
     soldKg: lines.reduce((t, l) => t.plus(l.quantityKg), dec(0)),
     lines: lines.length,

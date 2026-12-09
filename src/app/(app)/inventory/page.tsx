@@ -57,7 +57,6 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
   const itemRows = report.items.map((item) => toItemStockRow(item, local, { showCost: showValue, showSales, showProfit }, itemQuery ? `?${itemQuery}` : ''));
   const t = report.total;
   const profit = profitText(t.grossProfit, local);
-  const coffeeProfit = profitText(t.coffeeGrossProfit, local);
   const periodLabel = values.from || values.to ? `${values.from ? formatDate(values.from) : 'Start'} – ${values.to ? formatDate(values.to) : 'today'}` : undefined;
   const siteTotals = new Map<string, { name: string; available: typeof t.availableKg; value: typeof t.stockValue.local }>();
   for (const item of report.items) {
@@ -373,38 +372,30 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
             />
             {showProfit ? (
               <>
-                {/* The Profit and Loss's own headings: Cost of Goods Sold is the
-                    coffee, Gross Profit is sales less it, and the shipment
-                    expenses on the coffee sold come after — once. */}
+                {/* The Profit and Loss's own headings (client, 9 Dec): Cost of
+                    Goods Sold is the landed cost of the coffee sold — purchase
+                    cost + shipment fees — and Gross Profit is sales less it. */}
                 <Figure
                   testId="total-cogs"
                   label="Cost of goods sold"
-                  value={pairText(t.coffeeCogs, local)!.primary}
-                  equivalent={pairText(t.coffeeCogs, local)!.equivalent}
-                  sub="The coffee's purchase cost — as on the Profit & Loss"
+                  value={pairText(t.cogs, local)!.primary}
+                  equivalent={pairText(t.cogs, local)!.equivalent}
+                  sub={`Purchase cost ${pairText(t.coffeeCogs, local)!.primary} + shipment fees ${pairText(t.shipmentExpensesSold, local)!.primary} — as on the Profit & Loss`}
                 />
                 <Figure
                   testId="total-gross-profit"
-                  label={coffeeProfit.label}
-                  value={coffeeProfit.primary}
-                  equivalent={coffeeProfit.equivalent}
-                  tone={coffeeProfit.loss ? 'negative' : t.coffeeGrossProfit.local.isZero() ? 'default' : 'positive'}
-                  sub={!t.revenue.local.isZero() ? `Sales less cost of goods sold · margin ${formatPercent(t.coffeeGrossProfit.local.dividedBy(t.revenue.local).times(100))}` : undefined}
-                />
-                <Figure
-                  testId="total-shipment-expenses"
-                  label="Shipment expenses on the coffee sold"
-                  value={pairText(t.shipmentExpensesSold, local)!.primary}
-                  equivalent={pairText(t.shipmentExpensesSold, local)!.equivalent}
-                  sub={`Landed cost of the coffee sold: ${pairText(t.cogs, local)!.primary}`}
-                />
-                <Figure
-                  testId="total-profit"
-                  label={profit.loss ? 'Loss after shipment expenses' : 'Profit after shipment expenses'}
+                  label={profit.label}
                   value={profit.primary}
                   equivalent={profit.equivalent}
                   tone={profit.loss ? 'negative' : t.grossProfit.local.isZero() ? 'default' : 'positive'}
-                  sub={`${t.marginPct ? `Margin ${formatPercent(t.marginPct)} · ` : ''}before general expenses (on the Profit & Loss)`}
+                  sub={!t.revenue.local.isZero() ? `Sales less cost of goods sold · margin ${formatPercent(t.grossProfit.local.dividedBy(t.revenue.local).times(100))} · before general expenses` : undefined}
+                />
+                <Figure
+                  testId="total-shipment-expenses"
+                  label="Shipment fees on the coffee sold"
+                  value={pairText(t.shipmentExpensesSold, local)!.primary}
+                  equivalent={pairText(t.shipmentExpensesSold, local)!.equivalent}
+                  sub="Part of the cost of goods sold above — deducted once"
                 />
               </>
             ) : null}

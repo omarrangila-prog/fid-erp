@@ -6,8 +6,9 @@ import { getCostOfSalesBreakdown } from '@/lib/services/cost-of-sales-breakdown'
 /**
  * Net Profit, shipment by shipment — what the P&L's Net Profit opens.
  *
- * Each shipment: its sales in the period, the coffee's cost (Cost of Goods
- * Sold), its shipment expenses on the coffee sold, and what is left. Below the
+ * Each shipment: its sales in the period, its Cost of Goods Sold — the landed
+ * cost of the coffee sold: purchase cost plus the shipment fees on it
+ * (client, 9 Dec) — and its gross profit. Below the
  * rows, the company's general expenses and other income, which belong to no
  * shipment, take the shipments' total to the statement's Net Profit — to the
  * cent, with every reconciling line shown rather than spread over shipments.
@@ -21,15 +22,20 @@ export type ShipmentProfitRow = {
   shipmentId: string | null;
   soldKg: Decimal;
   sales: Pair;
+  /** The coffee's purchase cost of the KG sold. */
+  purchaseCost: Pair;
+  /** The shipment fees on the KG sold — part of COGS, deducted once. */
+  shipmentExpenses: Pair;
+  /** Landed cost of the coffee sold: purchase cost + shipment fees. */
   cogs: Pair;
   grossProfit: Pair;
-  shipmentExpenses: Pair;
+  /** The shipment's profit: its gross profit (nothing else is deducted per shipment). */
   profit: Pair;
 };
 
 export type ShipmentProfitList = {
   rows: ShipmentProfitRow[];
-  totals: { soldKg: Decimal; sales: Pair; cogs: Pair; grossProfit: Pair; shipmentExpenses: Pair; profit: Pair };
+  totals: { soldKg: Decimal; sales: Pair; purchaseCost: Pair; shipmentExpenses: Pair; cogs: Pair; grossProfit: Pair; profit: Pair };
   /** Sales on the statement that no shipment's coffee carries (other income accounts). */
   otherSales: Pair;
   /** The ledger's cost of sales less the costing's: a correction not yet restated, shown as it is. */
@@ -64,8 +70,9 @@ export async function getShipmentProfitList(params: { companyId: string; from: D
 
   const rows: ShipmentProfitRow[] = breakdown.byOrder.map((o) => {
     const sales = p(o.revenue.local, o.revenue.usd);
-    const cogs = p(o.coffee.local, o.coffee.usd);
+    const purchaseCost = p(o.coffee.local, o.coffee.usd);
     const shipmentExpenses = p(o.expenses.local, o.expenses.usd);
+    const cogs = add(purchaseCost, shipmentExpenses);
     const grossProfit = p(sales.local.minus(cogs.local), sales.usd.minus(cogs.usd));
     return {
       contractId: o.contractId,
@@ -73,15 +80,17 @@ export async function getShipmentProfitList(params: { companyId: string; from: D
       shipmentId: o.contractId ? (firstShipment.get(o.contractId) ?? null) : null,
       soldKg: o.soldKg,
       sales,
+      purchaseCost,
+      shipmentExpenses,
       cogs,
       grossProfit,
-      shipmentExpenses,
-      profit: p(grossProfit.local.minus(shipmentExpenses.local), grossProfit.usd.minus(shipmentExpenses.usd)),
+      profit: grossProfit,
     };
   });
   const sum = (pick: (r: ShipmentProfitRow) => Pair) => rows.reduce((t, r) => add(t, pick(r)), zero());
   const totals = {
     sales: sum((r) => r.sales),
+    purchaseCost: sum((r) => r.purchaseCost),
     cogs: sum((r) => r.cogs),
     grossProfit: sum((r) => r.grossProfit),
     shipmentExpenses: sum((r) => r.shipmentExpenses),
@@ -102,7 +111,7 @@ export async function getShipmentProfitList(params: { companyId: string; from: D
 
   return {
     rows,
-    totals: { soldKg: rows.reduce((t, r) => t.plus(r.soldKg), dec(0)), sales: p(totals.sales.local, totals.sales.usd), cogs: p(totals.cogs.local, totals.cogs.usd), grossProfit: p(totals.grossProfit.local, totals.grossProfit.usd), shipmentExpenses: p(totals.shipmentExpenses.local, totals.shipmentExpenses.usd), profit: p(totals.profit.local, totals.profit.usd) },
+    totals: { soldKg: rows.reduce((t, r) => t.plus(r.soldKg), dec(0)), sales: p(totals.sales.local, totals.sales.usd), purchaseCost: p(totals.purchaseCost.local, totals.purchaseCost.usd), cogs: p(totals.cogs.local, totals.cogs.usd), grossProfit: p(totals.grossProfit.local, totals.grossProfit.usd), shipmentExpenses: p(totals.shipmentExpenses.local, totals.shipmentExpenses.usd), profit: p(totals.profit.local, totals.profit.usd) },
     otherSales: p(otherSales.local, otherSales.usd),
     booksDifference: p(booksDifference.local, booksDifference.usd),
     generalExpenses: p(generalExpenses.local, generalExpenses.usd),

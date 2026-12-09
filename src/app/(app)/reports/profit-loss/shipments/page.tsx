@@ -23,7 +23,8 @@ export const dynamic = 'force-dynamic';
 
 /**
  * What the Profit and Loss's Net Profit opens: one row per shipment — its
- * sales, Cost of Goods Sold, shipment expenses and profit — and below, the
+ * sales, Cost of Goods Sold (purchase cost + shipment fees on the coffee
+ * sold, client 9 Dec) and gross profit — and below, the
  * company's general expenses, which belong to no shipment, taking the
  * shipments' total to the statement's Net Profit.
  */
@@ -57,7 +58,7 @@ export default async function ShipmentProfitPage({ searchParams }: { searchParam
     </>
   );
   const recon: Array<[string, { local: Decimal; usd: Decimal }, string?]> = [
-    ['Profit of the shipments', list.totals.profit],
+    ['Gross profit of the shipments', list.totals.grossProfit],
     ...(list.otherSales.local.isZero() ? [] : [['Add: sales not tied to a shipment', list.otherSales] as [string, { local: Decimal; usd: Decimal }]]),
     ...(list.booksDifference.local.isZero() ? [] : [['Less: difference between the books and the shipment costing', list.booksDifference] as [string, { local: Decimal; usd: Decimal }]]),
     ['Less: General Expenses (no shipment)', list.generalExpenses, `/reports/profit-loss?from=${from}&to=${to}`],
@@ -81,8 +82,8 @@ export default async function ShipmentProfitPage({ searchParams }: { searchParam
         <CardHeader>
           <CardTitle>Each shipment</CardTitle>
           <CardDescription>
-            Sales of the shipment&rsquo;s coffee in the period, the coffee&rsquo;s cost (Cost of Goods Sold), its shipment expenses on the coffee
-            sold, and the profit. Click a shipment to open it.
+            Sales of the shipment&rsquo;s coffee in the period, and its Cost of Goods Sold: the purchase cost of the KG sold plus the shipment
+            fees on them (each fee deducted once). Gross profit is sales less that. Click a shipment to open it.
           </CardDescription>
         </CardHeader>
         <CardContent className="px-0 pb-0">
@@ -94,10 +95,10 @@ export default async function ShipmentProfitPage({ searchParams }: { searchParam
                   <TH>Sold</TH>
                   <TH numeric>KG sold</TH>
                   <TH numeric>Sales</TH>
+                  <TH numeric>Purchase cost</TH>
+                  <TH numeric>Shipment fees</TH>
                   <TH numeric>COGS</TH>
                   <TH numeric>Gross profit</TH>
-                  <TH numeric>Shipment expenses</TH>
-                  <TH numeric>Profit</TH>
                 </TR>
               </THead>
               <TBody>
@@ -115,10 +116,10 @@ export default async function ShipmentProfitPage({ searchParams }: { searchParam
                     <TD>{r.contractId && progressByOrder.get(r.contractId) ? <SalesProgressBar progress={progressByOrder.get(r.contractId)!} size="sm" className="w-40" /> : '—'}</TD>
                     <TD numeric>{formatQuantityKg(r.soldKg)}</TD>
                     <TD numeric>{money(r.sales)}</TD>
-                    <TD numeric>{money(r.cogs)}</TD>
-                    <TD numeric>{money(r.grossProfit)}</TD>
+                    <TD numeric>{money(r.purchaseCost)}</TD>
                     <TD numeric>{money(r.shipmentExpenses)}</TD>
-                    <TD numeric>{money(r.profit, true)}</TD>
+                    <TD numeric>{money(r.cogs)}</TD>
+                    <TD numeric>{money(r.grossProfit, true)}</TD>
                   </TR>
                 ))}
                 {unsold.map((o) => (
@@ -143,10 +144,10 @@ export default async function ShipmentProfitPage({ searchParams }: { searchParam
                   <TD />
                   <TD numeric>{formatQuantityKg(list.totals.soldKg)}</TD>
                   <TD numeric>{money(list.totals.sales)}</TD>
-                  <TD numeric>{money(list.totals.cogs)}</TD>
-                  <TD numeric>{money(list.totals.grossProfit)}</TD>
+                  <TD numeric>{money(list.totals.purchaseCost)}</TD>
                   <TD numeric>{money(list.totals.shipmentExpenses)}</TD>
-                  <TD numeric>{money(list.totals.profit, true)}</TD>
+                  <TD numeric>{money(list.totals.cogs)}</TD>
+                  <TD numeric>{money(list.totals.grossProfit, true)}</TD>
                 </tr>
               </TFoot>
             </Table>
