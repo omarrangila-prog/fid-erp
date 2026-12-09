@@ -144,6 +144,23 @@ describe('restating an old invoice’s rate moves dollars only', () => {
     expect(fxAgain.reduce((t, l) => t.plus(dec(l.debitUsd)).minus(dec(l.creditUsd)), dec(0)).toFixed(2)).toBe(fxUsd.toFixed(2));
   }, 180_000);
 
+  it('restates an older receipt whose receivable line does not name the invoice', async () => {
+    const inv = await createSalesInvoice(sell('50', '50'), userId);
+    await postSalesInvoice({ id: inv.id, companyId, userId });
+    const receipt = await createReceipt(
+      { companyId, receiptDate: utcDate('2026-09-06'), customerId, currency: 'MAD', amount: '5000', rateToUsd: '9.60', rateLocalPerUsd: '9.60', paymentMethod: 'CASH', cashBankAccountId: madCash, allocations: [{ salesInvoiceId: inv.id, amount: '5000' }] } as never,
+      userId,
+    );
+    await postReceipt({ id: receipt.id, companyId, userId });
+    // As the first receipts were written: the receivable line names no invoice.
+    await prisma.journalLine.updateMany({ where: { journalEntry: { sourceId: receipt.id }, salesInvoiceId: inv.id }, data: { salesInvoiceId: null } });
+    await transaction((tx) => restateInvoiceRate(tx, { companyId, invoiceId: inv.id, rate: dec('9.85') }));
+    await transaction((tx) => restateInvoiceRate(tx, { companyId, invoiceId: inv.id, rate: dec('10.15') }));
+    expect(await usdBalance(receipt.id)).toBe('0.00');
+    const ar = await prisma.journalLine.findFirstOrThrow({ where: { journalEntry: { sourceId: receipt.id }, account: { systemKey: 'ACCOUNTS_RECEIVABLE' } } });
+    expect(dec(ar.creditUsd).toFixed(2)).toBe((5000 / 10.15).toFixed(2));
+  }, 180_000);
+
   it('editing a paid invoice re-locks the rate and keeps the receipt clearing it', async () => {
     const inv = await prisma.salesInvoice.findFirstOrThrow({ where: { companyId, status: 'POSTED', allocations: { some: {} } } });
     const updated = await updateSalesInvoice(inv.id, sell('150', '50'), userId);

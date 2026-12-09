@@ -107,7 +107,22 @@ export async function restateInvoiceRate(
     });
     for (const entry of entries) {
       const mine = entry.lines.filter((l) => l.salesInvoiceId === invoice.id);
-      if (mine.length === 0) continue;
+      if (mine.length === 0) {
+        // Older receipts did not tag their receivable line with the invoice.
+        // When the receipt settles this invoice alone, its one untagged
+        // receivable credit is this invoice's, cleared at the invoice's
+        // dollars — exactly as the allocation records.
+        const ar = await getSystemAccount(tx, params.companyId, ACCOUNT_KEYS.ACCOUNTS_RECEIVABLE);
+        const untagged = entry.lines.filter((l) => l.accountId === ar.id && !l.salesInvoiceId && dec(l.credit).greaterThan(0));
+        if (untagged.length === 0) continue;
+        const others = await tx.receiptAllocation.count({ where: { receiptId: allocation.receipt.id, NOT: { id: allocation.id } } });
+        if (others > 0 || untagged.length > 1 || dec(allocation.writeOffAmount).greaterThan(0) || untagged[0].currency.toUpperCase() !== currency) {
+          throw new BusinessRuleError(`Receipt entry ${entry.entryNumber} settles ${invoice.invoiceNumber} without naming it; restate it by hand.`);
+        }
+        await setLineUsd(tx, untagged[0], usd(allocation.amount), rate);
+        fxUsdChange = fxUsdChange.plus(await rebalanceWithFx(tx, entry.id, fx.id));
+        continue;
+      }
       for (const line of mine) {
         if (line.currency.toUpperCase() !== currency) {
           throw new BusinessRuleError(`Receipt entry ${entry.entryNumber} settles ${invoice.invoiceNumber} in ${line.currency}; restate it by hand.`);
