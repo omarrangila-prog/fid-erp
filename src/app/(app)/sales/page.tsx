@@ -84,6 +84,13 @@ export default async function SalesPage({ searchParams }: { searchParams: Promis
           ? null
           : equivalentText({ amount, currency: inv.currency, localCurrency: local, rateLocalPerUsd: inv.rateLocalPerUsd });
 
+    // In the company's own money, for the cards: as invoiced, or a foreign invoice at its own rate.
+    const localOf = (amount: ReturnType<typeof dec>, usd: number) => Number(inv.currency === local ? amount : dec(usd).times(dec(inv.rateLocalPerUsd)));
+    const paidUsdSort = receivable ? Number(usdOf(receivable.paidAmount.minus(receivable.creditedAmount), dec(receivable.paidAmountUsd).minus(creditedStoredUsd(receivable)))) : 0;
+    const creditedUsdSort = receivable ? Number(usdOf(receivable.creditedAmount, creditedStoredUsd(receivable))) : 0;
+    const outstandingUsdSort = receivable ? Number(usdOf(receivable.outstandingAmount, dec(receivable.outstandingAmountUsd))) : 0;
+    const totalAmountSort = Number(usdOf(dec(inv.totalAmount), dec(inv.totalAmountUsd)));
+
     return {
       id: inv.id,
       invoiceNumber: inv.invoiceNumber,
@@ -95,7 +102,8 @@ export default async function SalesPage({ searchParams }: { searchParams: Promis
       customerId: inv.customer.id,
       currency: inv.currency,
       totalAmount: formatMoney(inv.totalAmount, inv.currency),
-      totalAmountSort: Number(usdOf(dec(inv.totalAmount), dec(inv.totalAmountUsd))),
+      totalAmountSort,
+      totalLocalSort: localOf(dec(inv.totalAmount), totalAmountSort),
       totalAmountUsd: formatMoney(usdOf(dec(inv.totalAmount), dec(inv.totalAmountUsd)), 'USD'),
       // The other currency: at the orders' USD/MAD rate for a local invoice, else at its own rate.
       totalEquivalent: equivalent(dec(inv.totalAmount)),
@@ -116,9 +124,12 @@ export default async function SalesPage({ searchParams }: { searchParams: Promis
       // dollars is only meaningful in one of them.
       // Money received, and credit notes, each in dollars: paidAmount holds
       // both, so the stored dollars are split in the same proportion.
-      paidUsdSort: receivable ? Number(usdOf(receivable.paidAmount.minus(receivable.creditedAmount), dec(receivable.paidAmountUsd).minus(creditedStoredUsd(receivable)))) : 0,
-      creditedUsdSort: receivable ? Number(usdOf(receivable.creditedAmount, creditedStoredUsd(receivable))) : 0,
-      outstandingUsdSort: receivable ? Number(usdOf(receivable.outstandingAmount, dec(receivable.outstandingAmountUsd))) : 0,
+      paidUsdSort,
+      creditedUsdSort,
+      outstandingUsdSort,
+      paidLocalSort: receivable ? localOf(receivable.paidAmount.minus(receivable.creditedAmount), paidUsdSort) : 0,
+      creditedLocalSort: receivable ? localOf(receivable.creditedAmount, creditedUsdSort) : 0,
+      outstandingLocalSort: receivable ? localOf(receivable.outstandingAmount, outstandingUsdSort) : 0,
       settlement: receivable?.status ?? 'UNPAID',
       // Money still due — the Unpaid filter, part-paid included. Decided on
       // what is left, by the one definition every screen uses.
@@ -154,6 +165,8 @@ export default async function SalesPage({ searchParams }: { searchParams: Promis
       />
       <SalesClient
         rows={rows}
+        // Morocco and Pakistan: the cards in the company's own money first, dollars under it.
+        cardCurrency={['MAD', 'PKR'].includes(local.toUpperCase()) ? local : null}
         initialPayment={initialPayment}
         canCreate={can(user, PERMISSIONS.SALES_CREATE)}
         canEdit={can(user, PERMISSIONS.SALES_EDIT)}

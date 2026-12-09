@@ -4,7 +4,7 @@ import { requirePageAccess } from '@/lib/auth/guards';
 import { PERMISSIONS } from '@/lib/constants';
 import { getProfitAndLossByColumns, type PnlLine, type ProfitAndLoss } from '@/lib/services/reports';
 import { formatMoney, formatDate, formatPercent, formatQuantityKg, companyToday, dayParam } from '@/lib/format';
-import { Decimal, dec } from '@/lib/money';
+import { Decimal, dec, toMoney } from '@/lib/money';
 import { PageHeader } from '@/components/shared/page-header';
 import { FilterApply, FilterBar, FilterCell, FilterSelect } from '@/components/shared/filter-bar';
 import { getCostOfSalesBreakdown } from '@/lib/services/cost-of-sales-breakdown';
@@ -111,12 +111,20 @@ export default async function ProfitLossPage({
 
   // The company's own currency first — the ledgers' figures — and the USD equivalent under it, each
   // transaction at its own rate: never the other way round.
-  type Pair = { local: Decimal; usd: Decimal };
+  // `own`: the figure's dollars are its own, not the local figure ÷ the
+  // average rate. Sales are (client, 9 Dec): each invoice's dollars at the
+  // rate locked from its purchase orders, the same as the Sales list.
+  type Pair = { local: Decimal; usd: Decimal; own?: boolean };
   const money = (value: Pair, muted = false): StatementCell => ({
     value: formatMoney(value.local, local),
-    secondary: `≈ ${formatMoney(reportUsd(value.local, value.usd, usdRate), 'USD')}`,
+    secondary: `≈ ${formatMoney(value.own ? toMoney(value.usd) : reportUsd(value.local, value.usd, usdRate), 'USD')}`,
     muted,
   });
+  /** A figure that includes the sales: the sales at their invoices' dollars, the rest ÷ the average rate. */
+  const withSales = (p: ProfitAndLoss, value: Pair): Pair =>
+    usdRate
+      ? { local: value.local, usd: p.totals.revenueUsd.plus(reportUsd(value.local.minus(p.totals.revenueLocal), dec(0), usdRate)), own: true }
+      : value;
   const changeCells = (now: Pair, then: Pair): StatementCell[] => {
     const delta = now.local.minus(then.local);
     const pct = then.local.isZero() ? null : delta.dividedBy(then.local.abs()).times(100);
@@ -128,7 +136,7 @@ export default async function ProfitLossPage({
   };
 
   /** One statement section from the matching group on each column's statement. */
-  const section = (key: string, title: string, pick: (p: ProfitAndLoss) => PnlLine[], totalOf: (p: ProfitAndLoss) => Pair, totalLabel: string): StatementSectionData => {
+  const section = (key: string, title: string, pick: (p: ProfitAndLoss) => PnlLine[], totalOf: (p: ProfitAndLoss) => Pair, totalLabel: string, ownUsd = false): StatementSectionData => {
     // Union of accounts across every column, in the order the total statement lists them.
     const ordered = new Map<string, PnlLine>();
     for (const line of pick(total)) ordered.set(line.accountId, line);
@@ -137,7 +145,7 @@ export default async function ProfitLossPage({
 
     const amountIn = (p: ProfitAndLoss | null, accountId: string): Pair => {
       const line = p ? pick(p).find((l) => l.accountId === accountId) : undefined;
-      return { local: dec(line?.amountLocal ?? 0), usd: dec(line?.amountUsd ?? 0) };
+      return { local: dec(line?.amountLocal ?? 0), usd: dec(line?.amountUsd ?? 0), own: ownUsd };
     };
     // Zero in the books' currency is nothing to show, whatever crumb of USD equivalent is left.
     const isZero = (v: Pair) => v.local.isZero();
@@ -185,7 +193,7 @@ export default async function ProfitLossPage({
   const plusPair = (x: Pair, y: Pair): Pair => ({ local: x.local.plus(y.local), usd: x.usd.plus(y.usd) });
   const minusPair = (x: Pair, y: Pair): Pair => ({ local: x.local.minus(y.local), usd: x.usd.minus(y.usd) });
 
-  const salesSection = section('income', 'Sales', (p) => p.revenue, (p) => ({ local: p.totals.revenueLocal, usd: p.totals.revenueUsd }), 'Total Sales');
+  const salesSection = section('income', 'Sales', (p) => p.revenue, (p) => ({ local: p.totals.revenueLocal, usd: p.totals.revenueUsd, own: true }), 'Total Sales', true);
   // Sales opens the sales list — never an invoice.
   salesSection.lines = salesSection.lines.map((l) => ({ ...l, href: `/reports/sales?from=${from}&to=${to}` }));
   const cogsSection = section('cogs', 'Cost of Goods Sold (COGS)', (p) => p.costOfSales, (p) => ({ local: p.totals.costOfSalesLocal, usd: p.totals.costOfSalesUsd }), 'Total Cost of Goods Sold');
@@ -279,7 +287,7 @@ export default async function ProfitLossPage({
     ],
   });
   // Sales less the landed cost of the coffee sold: the ledger's own figure.
-  const grossOf = (p: ProfitAndLoss): Pair => ({ local: p.totals.grossProfitLocal, usd: p.totals.grossProfitUsd });
+  const grossOf = (p: ProfitAndLoss): Pair => withSales(p, { local: p.totals.grossProfitLocal, usd: p.totals.grossProfitUsd });
   const grossTotal = grossOf(total);
   const periodLabel = `${formatDate(fromDate)} – ${formatDate(toDate)}`;
 
@@ -364,7 +372,7 @@ export default async function ProfitLossPage({
             sections={sections}
             grandTotals={[
               grand('Gross Profit', grossOf, 'cogs', 'strong', { hint: 'Sales less Cost of Goods Sold (purchase cost + shipment fees of the coffee sold)', testId: 'pnl-gross' }),
-              grand('Net Profit / Loss', (p) => ({ local: p.totals.netProfitLocal, usd: p.totals.netProfitUsd }), sections[sections.length - 1].key, 'final', {
+              grand('Net Profit / Loss', (p) => withSales(p, { local: p.totals.netProfitLocal, usd: p.totals.netProfitUsd }), sections[sections.length - 1].key, 'final', {
                 href: pdfView ? `/reports/profit-loss/shipments?from=${from}&to=${to}` : undefined,
                 hint: pdfView ? 'Gross Profit less Expenses — click for the profit of each shipment' : undefined,
                 testId: 'pnl-net',
@@ -374,9 +382,11 @@ export default async function ProfitLossPage({
           <p className="mt-3 px-3 text-xs text-ink-subtle">
             Gross margin {formatPercent(total.totals.revenueLocal.isZero() ? dec(0) : grossTotal.local.dividedBy(total.totals.revenueLocal).times(100))} · net margin{' '}
             {formatPercent(total.totals.revenueLocal.isZero() ? dec(0) : total.totals.netProfitLocal.dividedBy(total.totals.revenueLocal).times(100))}, both in {local}. Figures in {local}, the currency the books
-            are kept in. The ≈ USD under each is the company&rsquo;s dollar books — every transaction at its own day&rsquo;s rate —
-            not the {local} figure divided by one rate, so a {local} total and its dollars need not share a ratio (sales are dollared at
-            the invoice day&rsquo;s rate, the coffee at its order&rsquo;s). Every figure comes from posted journal lines.
+            are kept in.{' '}
+            {usdRate
+              ? `The ≈ USD under Sales is the invoices' own dollars, each invoice at the rate locked from its purchase orders (the same as the Sales list); every other ≈ USD is the ${local} figure ÷ ${usdRate.toFixed(4)}, the purchase orders' average rate. Gross and Net Profit in USD are the sales' dollars less the rest at that rate.`
+              : 'The ≈ USD under each is the company’s dollar books, every transaction at its own rate.'}{' '}
+            Every figure comes from posted journal lines.
           </p>
           {pdfView && breakdown ? (
             <div className="mx-3 mt-3 rounded-md border border-line bg-surface-sunken/40 px-3 py-2 text-xs text-ink-muted" data-testid="pnl-shipment-expenses" data-callout>

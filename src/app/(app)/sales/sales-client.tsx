@@ -47,6 +47,11 @@ export type SaleRow = {
   /** Credit notes against the invoice, in dollars: neither received nor owed. */
   creditedUsdSort: number;
   outstandingUsdSort: number;
+  /** The same figures in the company's own money, for the cards. */
+  totalLocalSort: number;
+  paidLocalSort: number;
+  creditedLocalSort: number;
+  outstandingLocalSort: number;
   settlement: string;
   /** Money still due — Unpaid for every filter, part-paid included. */
   owing: boolean;
@@ -74,8 +79,11 @@ export function SalesClient({
   canReverse,
   canApprove,
   initialPayment = null,
+  cardCurrency = null,
 }: {
   rows: SaleRow[];
+  /** When set, the cards show this currency's figures with the dollars under them. */
+  cardCurrency?: string | null;
   initialPayment?: PaymentFilter | null;
   canCreate: boolean;
   canEdit: boolean;
@@ -110,14 +118,18 @@ export function SalesClient({
       count: matching.length,
       paidUsd: matching.reduce((total, row) => total + row.paidUsdSort, 0),
       outstandingUsd: matching.reduce((total, row) => total + row.outstandingUsdSort, 0),
+      outstandingLocal: matching.reduce((total, row) => total + row.outstandingLocalSort, 0),
     };
   };
   const standings = [
     { ...summarise('unpaid'), label: PAYMENT_FILTER_LABELS.unpaid, hint: 'Unpaid and partially paid — still to collect', amount: 'outstanding' as const },
     { ...summarise('paid'), label: 'Paid (received)', hint: 'All money received · click for the invoices paid in full', amount: 'paid' as const },
   ];
-  const money = (value: number) =>
+  const usdText = (value: number) =>
     `USD ${value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  // A card figure: in the company's money when it has one set, else in dollars.
+  const money = (usd: number, localValue: number) =>
+    cardCurrency ? `${cardCurrency} ${localValue.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : usdText(usd);
   // The three figures add up (client, 9 Dec): Total sold = Received + Unpaid.
   // Received is every dirham collected, the part payments on invoices still
   // owing included — before, those were in neither card.
@@ -127,6 +139,17 @@ export function SalesClient({
   const receivedUsd = posted.reduce((t, row) => t + row.paidUsdSort, 0);
   const partPaid = posted.filter((row) => row.owing && row.paidUsdSort > 0.005);
   const partReceivedUsd = partPaid.reduce((t, row) => t + row.paidUsdSort, 0);
+  const creditedLocal = posted.reduce((t, row) => t + row.creditedLocalSort, 0);
+  const soldLocal = posted.reduce((t, row) => t + row.totalLocalSort, 0) - creditedLocal;
+  const receivedLocal = posted.reduce((t, row) => t + row.paidLocalSort, 0);
+  const partReceivedLocal = partPaid.reduce((t, row) => t + row.paidLocalSort, 0);
+  // The dollars under a card's figure, when the figure is in the company's money.
+  const usdUnder = (usd: number, testId: string) =>
+    cardCurrency ? (
+      <p className="tnum text-xs text-ink-subtle" data-testid={testId}>
+        ≈ {usdText(usd)}
+      </p>
+    ) : null;
 
   // A deleted invoice is not on this list at all: the page only loads live
   // documents. Its journal and the trail of who deleted it stay in the books
@@ -360,13 +383,15 @@ export function SalesClient({
           className={cn('rounded-xl border p-4 text-left transition-colors', payment === null ? 'border-forest-500 bg-forest-50/60' : 'border-line bg-surface hover:border-forest-300')}
         >
           <p className="text-xs font-medium text-ink-muted">Total sold</p>
-          <p className="tnum mt-1 text-xl font-semibold text-ink">{money(soldUsd)}</p>
+          <p className="tnum mt-1 text-xl font-semibold text-ink">{money(soldUsd, soldLocal)}</p>
+          {usdUnder(soldUsd, 'invoice-standing-total-usd')}
           <p className="mt-0.5 text-xs text-ink-subtle">{posted.length === 1 ? '1 invoice' : `${posted.length} invoices`} · invoiced</p>
-          <p className="mt-1 text-[11px] text-ink-subtle">Received + Unpaid{creditedUsd > 0.005 ? ` · after ${money(creditedUsd)} credit notes` : ''}</p>
+          <p className="mt-1 text-[11px] text-ink-subtle">Received + Unpaid{creditedUsd > 0.005 ? ` · after ${money(creditedUsd, creditedLocal)} credit notes` : ''}</p>
         </button>
         {standings.map((card) => {
           const active = payment === card.filter;
           const figure = card.amount === 'paid' ? receivedUsd : card.outstandingUsd;
+          const figureLocal = card.amount === 'paid' ? receivedLocal : card.outstandingLocal;
           return (
             <button
               key={card.filter}
@@ -382,10 +407,11 @@ export function SalesClient({
               )}
             >
               <p className="text-xs font-medium text-ink-muted">{card.label}</p>
-              <p className="tnum mt-1 text-xl font-semibold text-ink">{money(figure)}</p>
+              <p className="tnum mt-1 text-xl font-semibold text-ink">{money(figure, figureLocal)}</p>
+              {usdUnder(figure, `invoice-standing-${card.filter}-usd`)}
               <p className="mt-0.5 text-xs text-ink-subtle">
                 {card.amount === 'paid'
-                  ? `${card.count === 1 ? '1 invoice' : `${card.count} invoices`} paid in full${partPaid.length ? ` + ${money(partReceivedUsd)} on ${partPaid.length} part-paid` : ''}`
+                  ? `${card.count === 1 ? '1 invoice' : `${card.count} invoices`} paid in full${partPaid.length ? ` + ${money(partReceivedUsd, partReceivedLocal)} on ${partPaid.length} part-paid` : ''}`
                   : `${card.count === 1 ? '1 invoice' : `${card.count} invoices`} · still owed`}
               </p>
               <p className="mt-1 text-[11px] text-ink-subtle">{active ? 'Showing these — click to clear' : card.hint}</p>

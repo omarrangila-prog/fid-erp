@@ -259,6 +259,10 @@ test('the invoice standing cards filter the list to the invoices behind them', a
   const usdOf = async (id: string) => Number(((await page.getByTestId(id).innerText()).match(/USD ([\d,]+\.\d{2})/) ?? ['', '0'])[1].replace(/,/g, ''));
   const [totalUsd, paidUsd, unpaidUsd] = [await usdOf('invoice-standing-total'), await usdOf('invoice-standing-paid'), await usdOf('invoice-standing-unpaid')];
   expect(Math.abs(totalUsd - paidUsd - unpaidUsd)).toBeLessThan(0.02);
+  // Morocco: the cards lead with dirhams, the dollars under them (client, 9 Dec); they add up too.
+  const madOf = async (id: string) => Number(((await page.getByTestId(id).innerText()).match(/MAD ([\d,]+\.\d{2})/) ?? ['', 'NaN'])[1].replace(/,/g, ''));
+  const [totalMad, paidMad, unpaidMad] = [await madOf('invoice-standing-total'), await madOf('invoice-standing-paid'), await madOf('invoice-standing-unpaid')];
+  expect(Math.abs(totalMad - paidMad - unpaidMad)).toBeLessThan(0.05);
 
   const rowsBefore = await page.locator('main table tbody tr').count();
 
