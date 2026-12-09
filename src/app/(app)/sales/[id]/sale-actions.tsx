@@ -4,7 +4,7 @@ import * as React from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { toast } from 'sonner';
-import { CheckCircle2, Trash2, Pencil, Banknote, MoreHorizontal } from 'lucide-react';
+import { CheckCircle2, Trash2, Pencil, Banknote, MoreHorizontal, Percent } from 'lucide-react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/confirm';
@@ -31,6 +31,7 @@ export function SaleActions({
   canDelete,
   canReverse,
   canReceipt,
+  canDiscount = false,
 }: {
   id: string;
   status: string;
@@ -40,6 +41,8 @@ export function SaleActions({
   canDelete: boolean;
   canReverse: boolean;
   canReceipt: boolean;
+  /** May give a customer discount (the credit-note permission). */
+  canDiscount?: boolean;
 }) {
   const router = useRouter();
   const [confirm, setConfirm] = React.useState<'post' | null>(null);
@@ -105,6 +108,15 @@ export function SaleActions({
           <Link href={`/finance/receipts/new?invoice=${id}`}>
             <Banknote />
             Receive Payment
+          </Link>
+        </Button>
+      ) : null}
+
+      {status === 'POSTED' && canReceipt && canDiscount && outstanding ? (
+        <Button asChild variant="outline" data-testid="give-discount">
+          <Link href={`/finance/receipts/new?invoice=${id}&method=DISCOUNT`}>
+            <Percent />
+            Give Customer Discount
           </Link>
         </Button>
       ) : null}

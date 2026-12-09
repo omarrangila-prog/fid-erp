@@ -18,9 +18,9 @@ export const dynamic = 'force-dynamic';
 export default async function NewReceiptPage({
   searchParams,
 }: {
-  searchParams: Promise<{ invoice?: string }>;
+  searchParams: Promise<{ invoice?: string; method?: string }>;
 }) {
-  const { invoice } = await searchParams;
+  const { invoice, method } = await searchParams;
   const user = await requirePageAccess(PERMISSIONS.RECEIPTS_CREATE);
   const companyId = user.activeCompany.id;
 
@@ -131,6 +131,7 @@ export default async function NewReceiptPage({
         ratesByCurrency={{ ...rates.byCurrency, [rates.localCurrency]: quietLocalRate }}
         agents={agents.map((a) => ({ id: a.id, name: a.agentName }))}
         preselectedInvoiceId={invoice}
+        preselectedMethod={method}
         canPost={can(user, PERMISSIONS.RECEIPTS_POST)}
         canCreateCashBank={can(user, PERMISSIONS.CASHBANK_MANAGE)}
         canWriteOff={can(user, PERMISSIONS.CREDIT_NOTES_POST)}

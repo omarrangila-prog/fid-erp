@@ -43,7 +43,7 @@ export const receiptSchema = z
     rateToUsd: optionalDecimalString('Exchange rate'),
     usdEquivalent: optionalDecimalString('USD equivalent'),
     rateLocalPerUsd: decimalString('Local exchange rate'),
-    paymentMethod: z.enum(['CASH', 'BANK_TRANSFER', 'CHEQUE', 'AGENT_COLLECTION', 'LEDGER_TRANSFER']),
+    paymentMethod: z.enum(['CASH', 'BANK_TRANSFER', 'CHEQUE', 'AGENT_COLLECTION', 'LEDGER_TRANSFER', 'DISCOUNT']),
     cashBankAccountId: optionalCuid,
     /** The account on the other side, when settled ledger to ledger. */
     ledgerAccountId: optionalCuid,
@@ -91,6 +91,7 @@ export const receiptSchema = z
       v.paymentMethod === 'CHEQUE' ||
       v.paymentMethod === 'AGENT_COLLECTION' ||
       v.paymentMethod === 'LEDGER_TRANSFER' ||
+      v.paymentMethod === 'DISCOUNT' ||
       Boolean(v.cashBankAccountId),
     {
       message: 'Choose the cash or bank account the money was received into.',

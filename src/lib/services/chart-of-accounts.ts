@@ -316,6 +316,13 @@ const STANDARD_ACCOUNTS: AccountSeed[] = [
     reportGroup: REPORT_GROUPS.OPERATING,
     systemKey: ACCOUNT_KEYS.SETTLEMENT_ADJUSTMENT,
   },
+  {
+    code: '6912',
+    name: 'Customer Discounts',
+    type: 'EXPENSE',
+    reportGroup: REPORT_GROUPS.OPERATING,
+    systemKey: ACCOUNT_KEYS.CUSTOMER_DISCOUNTS,
+  },
   // --- Operating expenses --------------------------------------------------
   {
     code: '6000',

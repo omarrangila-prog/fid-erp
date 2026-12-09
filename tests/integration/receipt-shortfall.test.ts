@@ -142,13 +142,13 @@ describe('MAD 112,928 settled with MAD 112,920', () => {
     // Still unpaid, as the client reads it — and part paid in detail.
     expect(after.status).toBe('PARTIAL');
     // Nothing was written off.
-    expect((await control(ACCOUNT_KEYS.SETTLEMENT_ROUNDING)).toFixed(2)).toBe('0.00');
+    expect((await control(ACCOUNT_KEYS.CUSTOMER_DISCOUNTS)).toFixed(2)).toBe('0.00');
     expect(await unbalanced()).toBe(0);
   }, 120_000);
 
   it('writes the eight dirhams off as a round-off: the invoice clears and the giveaway is on the profit and loss', async () => {
     const invoice = await invoiceFor('112928.00');
-    const before = await control(ACCOUNT_KEYS.SETTLEMENT_ROUNDING);
+    const before = await control(ACCOUNT_KEYS.CUSTOMER_DISCOUNTS);
 
     await receive(invoice.id, '112920', 'ROUND_OFF');
 
@@ -156,7 +156,7 @@ describe('MAD 112,928 settled with MAD 112,920', () => {
     expect(after.amount.toFixed(2)).toBe('0.00');
     expect(after.status).toBe('PAID');
     // The eight dirhams are an expense, not a debtor.
-    expect((await control(ACCOUNT_KEYS.SETTLEMENT_ROUNDING)).minus(before).toFixed(2)).toBe('8.00');
+    expect((await control(ACCOUNT_KEYS.CUSTOMER_DISCOUNTS)).minus(before).toFixed(2)).toBe('8.00');
     expect(await unbalanced()).toBe(0);
   }, 120_000);
 
@@ -203,7 +203,7 @@ describe('MAD 112,928 settled with MAD 112,920', () => {
 
   it('puts the debt back when the receipt is reversed', async () => {
     const invoice = await invoiceFor('112928.00');
-    const before = await control(ACCOUNT_KEYS.SETTLEMENT_ROUNDING);
+    const before = await control(ACCOUNT_KEYS.CUSTOMER_DISCOUNTS);
     const receipt = await receive(invoice.id, '112920', 'ROUND_OFF');
     expect((await outstandingOn(invoice.id)).status).toBe('PAID');
 
@@ -214,7 +214,7 @@ describe('MAD 112,928 settled with MAD 112,920', () => {
     const after = await outstandingOn(invoice.id);
     expect(after.amount.toFixed(2)).toBe('112928.00');
     expect(after.status).toBe('UNPAID');
-    expect((await control(ACCOUNT_KEYS.SETTLEMENT_ROUNDING)).minus(before).toFixed(2)).toBe('0.00');
+    expect((await control(ACCOUNT_KEYS.CUSTOMER_DISCOUNTS)).minus(before).toFixed(2)).toBe('0.00');
     expect(await unbalanced()).toBe(0);
   }, 120_000);
 });

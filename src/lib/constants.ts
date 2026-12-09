@@ -727,6 +727,7 @@ export const PAYMENT_METHOD_LABELS: Record<string, string> = {
   CHEQUE: 'Cheque',
   AGENT_COLLECTION: 'Agent cheque / Agent collection',
   LEDGER_TRANSFER: 'Ledger to ledger',
+  DISCOUNT: 'Customer discount',
 };
 
 export const PAYMENT_TYPE_LABELS: Record<string, string> = {
@@ -960,6 +961,12 @@ export const ACCOUNT_KEYS = {
    * round-off so the client can see at a glance which is which.
    */
   SETTLEMENT_ADJUSTMENT: 'SETTLEMENT_ADJUSTMENT',
+  /**
+   * Discounts allowed to customers (client, 9 Dec): an invoice of 601,200
+   * settled with 600,000 and the 1,200 given as a discount. An expense of its
+   * own on the profit and loss, apart from rounding and tips; no money moves.
+   */
+  CUSTOMER_DISCOUNTS: 'CUSTOMER_DISCOUNTS',
   /**
    * The other direction: a customer pays more than the invoice and tells us
    * to keep the difference. That is income, not a debt owed back to them,

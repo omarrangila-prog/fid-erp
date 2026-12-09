@@ -82,6 +82,7 @@ export function ReceiptForm({
   defaultLocalRate,
   ratesByCurrency,
   preselectedInvoiceId,
+  preselectedMethod,
   agents,
   canCreateCashBank = false,
   canPost = true,
@@ -97,6 +98,8 @@ export function ReceiptForm({
   defaultLocalRate: string;
   ratesByCurrency?: Record<string, string>;
   preselectedInvoiceId?: string;
+  /** DISCOUNT when opened from an invoice's "Give customer discount". */
+  preselectedMethod?: string;
   /** Collection agents from the master list. Names are never hardcoded. */
   agents: Array<{ id: string; name: string }>;
   canPost?: boolean;
@@ -140,7 +143,7 @@ export function ReceiptForm({
     rateToUsd: initial?.rateToUsd ?? rateFor(initialCurrency),
     usdEquivalent: '',
     rateLocalPerUsd: initial?.rateLocalPerUsd ?? defaultLocalRate,
-    paymentMethod: initial?.paymentMethod ?? 'BANK_TRANSFER',
+    paymentMethod: initial?.paymentMethod ?? (preselectedMethod === 'DISCOUNT' && canWriteOff ? 'DISCOUNT' : 'BANK_TRANSFER'),
     cashBankAccountId: (initial?.cashBankAccountId ?? null) as string | null,
     ledgerAccountId: ledgerTargetValue(initial?.ledgerAccountId, initial?.ledgerAgentId),
     reference: initial?.reference ?? '',
@@ -229,6 +232,8 @@ export function ReceiptForm({
   const isAgentCollection = form.paymentMethod === 'AGENT_COLLECTION';
   // Settled against another account in the books: no drawer to choose.
   const isLedger = form.paymentMethod === 'LEDGER_TRANSFER';
+  // A discount allowed: no money, no account — Customer Discounts takes it.
+  const isDiscount = form.paymentMethod === 'DISCOUNT';
 
   // The USD value of this receipt, however the user chose to express it.
   const amountUsd = React.useMemo(() => {
@@ -309,7 +314,7 @@ export function ReceiptForm({
       usdEquivalent: isForeign && entryMode === 'usd' && form.usdEquivalent ? form.usdEquivalent : undefined,
       rateLocalPerUsd: form.currency === localCurrency ? form.rateToUsd || '1' : form.rateLocalPerUsd,
       paymentMethod: form.paymentMethod,
-      cashBankAccountId: isLedger ? '' : (cashBankAccountId ?? ''),
+      cashBankAccountId: isLedger || isDiscount ? '' : (cashBankAccountId ?? ''),
       ...ledgerTargetPayload(isLedger ? form.ledgerAccountId : null),
       agentId: isAgentCollection || isCheque ? (form.agentId ?? '') : '',
       cheque: isCheque
@@ -331,7 +336,7 @@ export function ReceiptForm({
           // Only a real shortfall carries a decision; nothing to write off
           // means the default, whatever radio was last touched.
           const short = shortfallOn(salesInvoiceId, amount);
-          const choice = short.greaterThan('0.005') ? (shortfalls[salesInvoiceId] ?? 'KEEP_OUTSTANDING') : 'KEEP_OUTSTANDING';
+          const choice = !isDiscount && short.greaterThan('0.005') ? (shortfalls[salesInvoiceId] ?? 'KEEP_OUTSTANDING') : 'KEEP_OUTSTANDING';
           return {
             salesInvoiceId,
             amount,
@@ -438,6 +443,7 @@ export function ReceiptForm({
               <option value="CHEQUE">Cheque (held by FID)</option>
               <option value="AGENT_COLLECTION">Agent cheque / Agent collection</option>
               <option value="LEDGER_TRANSFER">Ledger to ledger</option>
+              {canWriteOff ? <option value="DISCOUNT">Customer discount (no money received)</option> : null}
             </Select>
           </Field>
 
@@ -474,7 +480,12 @@ export function ReceiptForm({
           </Field>
           )}
 
-          <Field label="Amount received" required error={fieldIssues.amount}>
+          <Field
+            label={isDiscount ? 'Discount amount' : 'Amount received'}
+            required
+            error={fieldIssues.amount}
+            hint={isDiscount ? 'Comes off what the customer owes on the invoice and goes to Customer Discounts on the Profit & Loss. Cash and bank do not change.' : undefined}
+          >
             <MoneyInput
               currency={form.currency}
               value={form.amount}
@@ -497,7 +508,7 @@ export function ReceiptForm({
             />
           ) : null}
 
-          {!isCheque && !isAgentCollection && !isLedger ? (
+          {!isCheque && !isAgentCollection && !isLedger && !isDiscount ? (
             <Field
               label="Deposit to"
               required
@@ -759,7 +770,7 @@ export function ReceiptForm({
               customerInvoices.map((invoice) => {
                 const applied = allocations[invoice.id] ?? '';
                 const short = shortfallOn(invoice.id, applied);
-                const hasShortfall = short.greaterThan('0.005');
+                const hasShortfall = !isDiscount && short.greaterThan('0.005');
                 const choice = shortfalls[invoice.id] ?? 'KEEP_OUTSTANDING';
                 const needsReason =
                   (choice === 'ROUND_OFF' && short.greaterThan(ROUND_OFF_LIMIT)) || choice === 'OTHER_ADJUSTMENT';
@@ -802,7 +813,7 @@ export function ReceiptForm({
                             ['KEEP_OUTSTANDING', 'Keep outstanding', 'Still owed on this invoice.'],
                             ...(canWriteOff
                               ? ([
-                                  ['ROUND_OFF', 'Discount or tip given', 'The customer keeps it with our agreement — a discount, a tip, a rounding. The invoice is settled and it goes to Discounts, Tips & Round-Off Allowed.'],
+                                  ['ROUND_OFF', 'Customer discount', 'The customer keeps it with our agreement — a discount, a tip, a rounding. The invoice is settled and it goes to Customer Discounts.'],
                                   ['OTHER_ADJUSTMENT', 'Other adjustment', 'Settled short for another reason — a bank charge the customer deducted, say. Goes to Settlement Adjustments.'],
                                 ] as const)
                               : []),

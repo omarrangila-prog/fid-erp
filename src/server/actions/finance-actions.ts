@@ -120,7 +120,10 @@ export async function saveReceiptAction(id: string | null, payload: string): Pro
      * record receipts but not post credits must not be able to do it from
      * here instead — checked on the server, not by hiding the radio.
      */
-    if (input.allocations.some((a) => a.shortfall !== 'KEEP_OUTSTANDING') && !can(user, PERMISSIONS.CREDIT_NOTES_POST)) {
+    if (
+      (input.paymentMethod === 'DISCOUNT' || input.allocations.some((a) => a.shortfall !== 'KEEP_OUTSTANDING')) &&
+      !can(user, PERMISSIONS.CREDIT_NOTES_POST)
+    ) {
       throw new ForbiddenError(
         'You do not have permission to write off what a customer still owes. Keep the difference outstanding, or ask someone who can post credit notes.',
       );

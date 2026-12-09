@@ -84,3 +84,26 @@ test('the invoice lists every real payment, agent collections included, and the 
   expect(summary).toMatch(/Partially Paid/i);
   console.log(`  invoice: total ${totalAmount}, paid ${paid}, outstanding ${outstanding}, partially paid`);
 });
+
+test('a part-paid invoice offers a big Give Customer Discount, which opens the receipt as a discount', async ({ page }) => {
+  await page.goto('/sales?standing=OUTSTANDING', { waitUntil: 'domcontentloaded' });
+  const row = page.locator('main table tbody tr').filter({ hasText: 'E2E Torréfacteur Casablanca' }).first();
+  await expect(row).toBeVisible({ timeout: 45_000 });
+  await row.getByRole('link', { name: /INV \d+/ }).first().click();
+  await page.waitForURL(/\/sales\/[\w-]+$/, { waitUntil: 'domcontentloaded' });
+
+  const panel = page.getByTestId('discount-panel');
+  await expect(panel).toBeVisible({ timeout: 30_000 });
+  await expect(panel).toContainText(/Customer Discounts/);
+  await expect(page.getByTestId('give-discount')).toBeVisible();
+  const owed = figure(await panel.innerText());
+  expect(owed).toBeGreaterThan(0);
+
+  await page.getByTestId('discount-panel-button').click();
+  await page.waitForURL(/\/finance\/receipts\/new\?invoice=.+&method=DISCOUNT/, { waitUntil: 'domcontentloaded' });
+  const main = page.getByRole('main');
+  await expect(main.getByRole('combobox', { name: /Payment method/ }).or(main.locator('select').first())).toHaveValue('DISCOUNT', { timeout: 30_000 });
+  await expect(main).toContainText(/Discount amount/);
+  await expect(main).toContainText(/Cash and bank do not change/);
+  await expect(main).not.toContainText(/Deposit to/);
+});

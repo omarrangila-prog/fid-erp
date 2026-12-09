@@ -13,6 +13,7 @@ import type { PaymentMethod } from '@prisma/client';
 import { writeAudit } from '@/lib/services/audit';
 import { resolveLedgerSettlement } from '@/lib/services/ledger-settlement';
 import { isInvoiceOutstanding } from '@/lib/invoice-payment';
+import { ensureChartOfAccounts } from '@/lib/services/chart-of-accounts';
 
 /**
  * ReceiptService — money in from customers.
@@ -416,6 +417,9 @@ async function validateSettlement(tx: Tx, input: ReceiptInput) {
     return method;
   }
 
+  // A discount allowed: no money, no drawer. Its shape is checked by asDiscount.
+  if (method === 'DISCOUNT') return method;
+
   // Settled against another account in the books: no drawer moves.
   if (method === 'LEDGER_TRANSFER') {
     await resolveLedgerSettlement(tx, input.companyId, input, input.currency);
@@ -427,6 +431,55 @@ async function validateSettlement(tx: Tx, input: ReceiptInput) {
   }
   await assertAccountCurrencyMatches(tx, input.companyId, input.cashBankAccountId, input.currency);
   return method;
+}
+
+/**
+ * A customer discount (client, 9 Dec): an invoice of 601,200 paid with
+ * 600,000, the 1,200 left given as a discount. Recorded as its own voucher
+ * — no money, no drawer — on one invoice, for no more than is still owed,
+ * at the invoice's own rate so it clears exactly the dollars it booked. The
+ * journal debits Customer Discounts and credits the customer's receivable.
+ */
+async function asDiscount(tx: Tx, input: ReceiptInput): Promise<ReceiptInput> {
+  const allocations = input.allocations ?? [];
+  if (allocations.length !== 1) {
+    throw new BusinessRuleError('A customer discount is given on one invoice at a time. Choose the invoice it is for.');
+  }
+  const [alloc] = allocations;
+  const invoice = await tx.salesInvoice.findFirst({
+    where: { id: alloc.salesInvoiceId, companyId: input.companyId },
+    select: { invoiceNumber: true, currency: true, rateToUsd: true, rateLocalPerUsd: true },
+  });
+  if (!invoice) throw new NotFoundError('Sales invoice');
+  if (invoice.currency !== input.currency) {
+    throw new BusinessRuleError(`${invoice.invoiceNumber} is in ${invoice.currency}; give the discount in ${invoice.currency}.`);
+  }
+  const amount = toMoney(input.amount);
+  if (!toMoney(alloc.amount).equals(amount)) {
+    throw new BusinessRuleError('The discount must be applied in full to the invoice it is for.');
+  }
+  return {
+    ...input,
+    amount: amount.toString(),
+    rateToUsd: invoice.rateToUsd.toString(),
+    rateLocalPerUsd: invoice.rateLocalPerUsd.toString(),
+    usdEquivalent: null,
+    cashBankAccountId: null,
+    ledgerAccountId: null,
+    ledgerAgentId: null,
+    agentId: null,
+    cheque: null,
+    allocations: [{ salesInvoiceId: alloc.salesInvoiceId, amount: amount.toString(), shortfall: 'KEEP_OUTSTANDING' }],
+    keepRemainderAsAdvance: false,
+    overpayment: 'ADVANCE',
+    tipReason: null,
+  };
+}
+
+/** Customer Discounts, opened on first use for a company set up before it existed. */
+async function ensureCustomerDiscountsAccount(tx: Tx, companyId: string) {
+  const found = await tx.account.findFirst({ where: { companyId, systemKey: ACCOUNT_KEYS.CUSTOMER_DISCOUNTS }, select: { id: true } });
+  if (!found) await ensureChartOfAccounts(tx, companyId);
 }
 
 async function lockSalesInvoices(tx: Tx, invoiceIds: string[]) {
@@ -609,6 +662,8 @@ export async function createReceiptIn(tx: Tx, input: ReceiptInput, userId: strin
 
   const method = await validateSettlement(tx, input);
 
+  if (method === 'DISCOUNT') input = await asDiscount(tx, input);
+
   const amounts = computeReceiptAmounts({ ...input, localCurrency: company.localCurrency });
   const allocations = await buildAllocations(tx, {
     companyId: input.companyId,
@@ -639,7 +694,7 @@ export async function createReceiptIn(tx: Tx, input: ReceiptInput, userId: strin
       amountUsd: amounts.amountUsd,
       rateLocalPerUsd: amounts.rateLocalPerUsd,
       amountLocal: amounts.amountLocal,
-      cashBankAccountId: method === 'LEDGER_TRANSFER' ? null : (input.cashBankAccountId ?? null),
+      cashBankAccountId: method === 'LEDGER_TRANSFER' || method === 'DISCOUNT' ? null : (input.cashBankAccountId ?? null),
       ledgerAccountId: method === 'LEDGER_TRANSFER' && !input.ledgerAgentId ? (input.ledgerAccountId ?? null) : null,
       ledgerAgentId: method === 'LEDGER_TRANSFER' ? (input.ledgerAgentId ?? null) : null,
       agentId: input.agentId ?? null,
@@ -737,6 +792,7 @@ export async function updateReceipt(id: string, input: ReceiptInput, userId: str
 
     const company = await getCompanyContext(tx, input.companyId);
     const method = await validateSettlement(tx, input);
+    if (method === 'DISCOUNT') input = await asDiscount(tx, input);
 
     const amounts = computeReceiptAmounts({ ...input, localCurrency: company.localCurrency });
     const allocations = await buildAllocations(tx, {
@@ -764,7 +820,7 @@ export async function updateReceipt(id: string, input: ReceiptInput, userId: str
         amountUsd: amounts.amountUsd,
         rateLocalPerUsd: amounts.rateLocalPerUsd,
         amountLocal: amounts.amountLocal,
-        cashBankAccountId: method === 'LEDGER_TRANSFER' ? null : (input.cashBankAccountId ?? null),
+        cashBankAccountId: method === 'LEDGER_TRANSFER' || method === 'DISCOUNT' ? null : (input.cashBankAccountId ?? null),
         ledgerAccountId: method === 'LEDGER_TRANSFER' && !input.ledgerAgentId ? (input.ledgerAccountId ?? null) : null,
         ledgerAgentId: method === 'LEDGER_TRANSFER' ? (input.ledgerAgentId ?? null) : null,
         agentId: input.agentId ?? null,
@@ -847,7 +903,8 @@ export async function postReceiptIn(tx: Tx, params: { id: string; companyId: str
   const needsAccount =
     receipt.paymentMethod !== 'CHEQUE' &&
     receipt.paymentMethod !== 'AGENT_COLLECTION' &&
-    receipt.paymentMethod !== 'LEDGER_TRANSFER';
+    receipt.paymentMethod !== 'LEDGER_TRANSFER' &&
+    receipt.paymentMethod !== 'DISCOUNT';
   if (needsAccount && !receipt.cashBankAccountId) {
     throw new BusinessRuleError('This receipt has no cash or bank account and cannot be posted.');
   }
@@ -860,6 +917,9 @@ export async function postReceiptIn(tx: Tx, params: { id: string; companyId: str
     throw new BusinessRuleError('This receipt was collected by an agent, but no agent is named on it.');
   }
   const company = await getCompanyContext(tx, params.companyId);
+  if (receipt.paymentMethod === 'DISCOUNT' || receipt.allocations.some((a) => a.shortfall === 'ROUND_OFF')) {
+    await ensureCustomerDiscountsAccount(tx, params.companyId);
+  }
 
   await lockSalesInvoices(tx, receipt.allocations.map((alloc) => alloc.salesInvoiceId));
 
@@ -1013,13 +1073,13 @@ export async function postReceiptIn(tx: Tx, params: { id: string; companyId: str
     });
     const wording =
       allocation.shortfall === 'ROUND_OFF'
-        ? `Discount or tip on ${invoice.invoiceNumber}`
+        ? `Customer discount on ${invoice.invoiceNumber}`
         : `Adjustment on ${invoice.invoiceNumber}`;
     const description = allocation.writeOffReason ? `${wording} — ${allocation.writeOffReason}` : wording;
     return [
       {
         accountKey:
-          allocation.shortfall === 'ROUND_OFF' ? ACCOUNT_KEYS.SETTLEMENT_ROUNDING : ACCOUNT_KEYS.SETTLEMENT_ADJUSTMENT,
+          allocation.shortfall === 'ROUND_OFF' ? ACCOUNT_KEYS.CUSTOMER_DISCOUNTS : ACCOUNT_KEYS.SETTLEMENT_ADJUSTMENT,
         direction: 'DEBIT' as const,
         currency: invoice.currency,
         amount,
@@ -1059,7 +1119,20 @@ export async function postReceiptIn(tx: Tx, params: { id: string; companyId: str
     localCurrency: company.localCurrency,
     rateLocalPerUsd: receipt.rateLocalPerUsd,
     lines: [
-      receipt.paymentMethod === 'AGENT_COLLECTION'
+      receipt.paymentMethod === 'DISCOUNT'
+        ? {
+            // No money: what the customer did not pay is the company's discount.
+            accountKey: ACCOUNT_KEYS.CUSTOMER_DISCOUNTS,
+            direction: 'DEBIT' as const,
+            currency: receipt.currency,
+            amount: receipt.amount,
+            rateToUsd: receipt.rateToUsd,
+            description: `Discount allowed to ${receipt.customer.customerName}${receipt.allocations[0] ? ` on ${receipt.allocations[0].salesInvoice.invoiceNumber}` : ''}${receipt.description ? ` — ${receipt.description}` : ''}`,
+            customerId: receipt.customerId,
+            salesInvoiceId: receipt.allocations[0]?.salesInvoiceId,
+            shipmentId: receipt.shipmentId,
+          }
+        : receipt.paymentMethod === 'AGENT_COLLECTION'
         ? {
             // Not cash, not bank, and not a cheque the company is holding —
             // the agent is holding it. An asset owed by him until he pays.

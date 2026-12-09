@@ -168,7 +168,15 @@ export default async function SaleDetailPage({ params }: { params: Promise<{ id:
    * outstanding" — that would count a credit note as money in. Credit notes
    * reduce what is owed and are shown as what they are.
    */
-  const paidAmount = livePayments.filter((a) => !failed(a)).reduce((t, a) => t.plus(dec(a.amount)), dec(0));
+  // A customer discount clears the invoice like a payment but is not money: shown on its own.
+  const isDiscount = (a: (typeof livePayments)[number]) => a.receipt.paymentMethod === 'DISCOUNT';
+  const paidAmount = livePayments.filter((a) => !failed(a) && !isDiscount(a)).reduce((t, a) => t.plus(dec(a.amount)), dec(0));
+  const discountAmount = livePayments.filter((a) => !failed(a) && isDiscount(a)).reduce((t, a) => t.plus(dec(a.amount)), dec(0));
+  // A shortfall given as a customer discount on a payment counts as a discount too.
+  const discountGiven = discountAmount.plus(
+    livePayments.filter((a) => !failed(a) && a.shortfall === 'ROUND_OFF').reduce((t, a) => t.plus(dec(a.writeOffAmount)), dec(0)),
+  );
+  const canDiscount = can(user, PERMISSIONS.RECEIPTS_CREATE) && can(user, PERMISSIONS.CREDIT_NOTES_POST);
   // A shortfall the company wrote off: not money received, but it did clear
   // the invoice, so the status below must count it.
   const writtenOff = livePayments
@@ -181,7 +189,7 @@ export default async function SaleDetailPage({ params }: { params: Promise<{ id:
   // Derived from the balance: nothing left is Paid; something received with
   // something left is Partially paid; nothing received is Unpaid.
   const settlement = outstanding
-    ? getInvoicePaymentStatus({ paid: paidAmount.plus(creditedAmount).plus(writtenOff), outstanding: outstanding.amount })
+    ? getInvoicePaymentStatus({ paid: paidAmount.plus(discountAmount).plus(creditedAmount).plus(writtenOff), outstanding: outstanding.amount })
     : 'UNPAID';
 
   return (
@@ -220,6 +228,7 @@ export default async function SaleDetailPage({ params }: { params: Promise<{ id:
             canDelete={can(user, PERMISSIONS.SALES_DELETE)}
             canReverse={can(user, PERMISSIONS.SALES_REVERSE)}
               canReceipt={can(user, PERMISSIONS.RECEIPTS_CREATE)}
+              canDiscount={canDiscount}
             />
           </>
         }
@@ -252,8 +261,15 @@ export default async function SaleDetailPage({ params }: { params: Promise<{ id:
               label="Paid"
               value={<DualAmount hideEquivalent={hideFx} amount={paidAmount} currency={invoice.currency} localCurrency={user.activeCompany.localCurrency} rateLocalPerUsd={invoice.rateLocalPerUsd} rateSource="This invoice's own rate" />}
               tone="positive"
-              hint={`${livePayments.filter((a) => !failed(a)).length} ${livePayments.filter((a) => !failed(a)).length === 1 ? 'payment' : 'payments'}`}
+              hint={`${livePayments.filter((a) => !failed(a) && !isDiscount(a)).length} ${livePayments.filter((a) => !failed(a) && !isDiscount(a)).length === 1 ? 'payment' : 'payments'}`}
             />
+            {discountGiven.greaterThan(0) ? (
+              <Metric
+                label="Customer discount"
+                value={<DualAmount hideEquivalent={hideFx} amount={discountGiven} currency={invoice.currency} localCurrency={user.activeCompany.localCurrency} rateLocalPerUsd={invoice.rateLocalPerUsd} rateSource="This invoice's own rate" />}
+                tone="muted"
+              />
+            ) : null}
             {creditedAmount.greaterThan(0) ? (
               <Metric
                 label="Credit notes"
@@ -280,6 +296,23 @@ export default async function SaleDetailPage({ params }: { params: Promise<{ id:
           </>
         ) : null}
       </MetricGrid>
+
+      {invoice.status === 'POSTED' && canDiscount && outstanding && outstanding.amount.greaterThan(0) ? (
+        <div className="flex flex-col gap-3 rounded-xl border-2 border-gold-400 bg-gold-50/70 p-5 sm:flex-row sm:items-center sm:justify-between" data-testid="discount-panel">
+          <div>
+            <p className="text-lg font-semibold text-ink">Customer paid less? Give the rest as a discount</p>
+            <p className="mt-1 text-sm text-ink-muted">
+              {formatMoney(outstanding.amount, invoice.currency)} is still owed on this invoice. A discount clears it from the customer&rsquo;s balance and
+              goes to <span className="font-medium text-ink">Customer Discounts</span> on the Profit &amp; Loss. Cash and bank do not change.
+            </p>
+          </div>
+          <Button asChild size="lg" className="shrink-0">
+            <Link href={`/finance/receipts/new?invoice=${invoice.id}&method=DISCOUNT`} data-testid="discount-panel-button">
+              Give Customer Discount
+            </Link>
+          </Button>
+        </div>
+      ) : null}
 
       {profitRows.length > 0 ? (
         <Card data-testid="invoice-profit">
@@ -535,6 +568,12 @@ export default async function SaleDetailPage({ params }: { params: Promise<{ id:
                   <dd className="tnum text-right">{formatMoney(invoice.totalAmount, invoice.currency)}</dd>
                   <dt className="text-ink-muted">Total paid</dt>
                   <dd className="tnum text-right">{formatMoney(paidAmount, invoice.currency)}</dd>
+                  {discountGiven.greaterThan(0) ? (
+                    <>
+                      <dt className="text-ink-muted">Customer discount</dt>
+                      <dd className="tnum text-right" data-testid="invoice-discount-total">{formatMoney(discountGiven, invoice.currency)}</dd>
+                    </>
+                  ) : null}
                   {creditedAmount.greaterThan(0) ? (
                     <>
                       <dt className="text-ink-muted">Credit notes</dt>

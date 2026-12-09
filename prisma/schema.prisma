@@ -96,6 +96,9 @@ enum PaymentMethod {
   /// Settled against another ledger account — a person's, a loan, the other
   /// FID company — instead of cash, bank or a cheque. No money moves.
   LEDGER_TRANSFER
+  /// A discount allowed to the customer: what is left on an invoice is
+  /// cleared to Customer Discounts. No money moves.
+  DISCOUNT
 }
 
 /// A cash sale is settled as it is raised; a credit sale is not.
