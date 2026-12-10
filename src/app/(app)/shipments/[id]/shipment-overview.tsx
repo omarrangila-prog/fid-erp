@@ -93,7 +93,17 @@ export function ShipmentOverview({
             <Figure label="Sold">{formatQuantityKg(stock.soldKg)}</Figure>
             <Figure label="Lost" tone={stock.lostKg.isZero() ? 'muted' : undefined} testId="overview-lost-kg">{formatQuantityKg(stock.lostKg)}</Figure>
             <Figure label="Remaining" testId="overview-remaining-kg">{formatQuantityKg(stock.onHandKg)}</Figure>
-            <Figure label="Actual sales" testId="overview-sales-pct">{progress.pctLabel}</Figure>
+            {/* Cleared by sales and KG loss: complete, 100% (client, 11 Dec); the true sales share stays beside it. */}
+            <Figure label={progress.cleared && progress.lostKg > 0 ? 'Sales' : 'Actual sales'} tone={progress.cleared ? 'positive' : undefined} testId="overview-sales-pct">
+              {progress.cleared && progress.lostKg > 0 ? (
+                <>
+                  100%
+                  <span className="block text-[11px] font-normal text-ink-muted">{progress.pctLabel} sold + KG loss</span>
+                </>
+              ) : (
+                progress.pctLabel
+              )}
+            </Figure>
             <Figure label="Clearance" tone={progress.cleared ? 'positive' : undefined} testId="overview-clearance">
               {progress.cleared ? '100% Cleared' : progress.clearanceLabel}
             </Figure>
