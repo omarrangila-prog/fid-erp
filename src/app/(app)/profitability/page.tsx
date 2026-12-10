@@ -190,6 +190,7 @@ async function ShipmentTable({
             grossProfitLocal: grossLocal,
             soldKg: sold,
             periodCostsLocal: add(children, (r) => r.otherCostsLocal),
+            kgLossLocal: add(children, (r) => r.kgLossLocal),
             overheadLocal: add(children, (r) => r.allocatedOverheadLocal),
           });
           const closedAt = closed

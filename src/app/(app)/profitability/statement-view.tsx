@@ -45,6 +45,7 @@ export async function ProfitabilityStatement({
         grossProfitLocal: r.grossProfitLocal,
         soldKg: r.soldQuantityKg,
         periodCostsLocal: r.otherCostsLocal,
+        kgLossLocal: r.kgLossLocal,
         overheadLocal: r.allocatedOverheadLocal,
       });
       return [r.shipmentId, { stage, result }] as const;
@@ -128,6 +129,7 @@ export async function ProfitabilityStatement({
     { key: 'cogsUsd', label: 'Cost of goods sold', of: (r) => r.allocatedLandedCostUsd, kind: 'usd' },
     { key: 'grossUsd', label: 'Gross profit on sold goods', of: (r) => r.grossProfitUsd, kind: 'usd', emphasis: 'strong', tone: 'profit' },
     { key: 'otherUsd', label: 'Other shipment costs', of: (r) => r.otherCostsUsd, kind: 'usd' },
+    { key: 'kgLossUsd', label: 'KG loss expense', of: (r) => r.kgLossUsd, kind: 'usd' },
     { key: 'netUsd', label: 'Net profit — to date until closed', of: (r) => r.netProfitUsd, kind: 'usd', emphasis: 'strong', tone: 'profit' },
     { key: 'revenueLocal', label: `Sales revenue (${local})`, of: (r) => r.salesRevenueLocal, kind: 'local' },
     { key: 'cogsLocal', label: `Cost of goods sold (${local})`, of: (r) => r.allocatedLandedCostLocal, kind: 'local' },

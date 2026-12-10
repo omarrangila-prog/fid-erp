@@ -31,6 +31,8 @@ export type ScopedPnl = {
   grossMarginPct: Decimal | null;
   /** Period costs booked to the shipment, not capitalised into stock. */
   periodCosts: ScopedPair | null;
+  /** Landed cost of the KG written off as lost on the shipment (KG Loss Expense). */
+  kgLoss?: ScopedPair | null;
   /** Management's overhead share, where one was allocated. */
   allocatedOverhead: ScopedPair | null;
   /** Gross profit less the costs above — only where they are attributable. */
@@ -63,7 +65,8 @@ export async function getShipmentPnl(params: { companyId: string; contractId: st
   const gross = revenue.minus(cogs);
   const period = sum((r) => r.otherCostsLocal);
   const overhead = sum((r) => r.allocatedOverheadLocal);
-  const net = gross.minus(period).minus(overhead);
+  const kgLoss = sum((r) => r.kgLossLocal);
+  const net = gross.minus(period).minus(kgLoss).minus(overhead);
   const company = await getProfitAndLoss({ companyId: params.companyId, from: params.from, to: params.to });
   return {
     scope: 'shipment',
@@ -75,6 +78,7 @@ export async function getShipmentPnl(params: { companyId: string; contractId: st
     shipmentExpenses: pair(shipping, usd(shipping)),
     grossMarginPct: revenue.isZero() ? null : percentage(gross, revenue),
     periodCosts: pair(period, usd(period)),
+    kgLoss: kgLoss.isZero() ? null : pair(kgLoss, usd(kgLoss)),
     allocatedOverhead: overhead.isZero() ? null : pair(overhead, usd(overhead)),
     netProfit: pair(net, usd(net)),
     netMarginPct: revenue.isZero() ? null : percentage(net, revenue),

@@ -1,5 +1,6 @@
 import { getOverheadByShipment } from '@/lib/services/overhead-allocation';
 import { salesProgress, type SalesProgress } from '@/lib/shipment-progress';
+import { getLostKgByOrder } from '@/lib/services/kg-loss';
 import { prisma } from '@/lib/db';
 import { sellsInLocalCurrencyOnly } from '@/lib/company-currencies';
 import { getReportUsdRate } from '@/lib/services/management-fx';
@@ -103,6 +104,11 @@ export type ShipmentProfitability = {
   /** The shipment expenses still carried by coffee not sold (in stock or still to arrive). */
   remainingExpenseUsd: Decimal;
   remainingExpenseLocal: Decimal;
+  /** KG written off as lost (kg-loss.ts): out of stock, never sold. */
+  lostQuantityKg: Decimal;
+  /** Their landed cost — the KG Loss Expense of this shipment, counted once, outside cost of sales. */
+  kgLossUsd: Decimal;
+  kgLossLocal: Decimal;
 };
 
 type RawRow = {
@@ -136,6 +142,11 @@ type RawRow = {
   otherCostsLocal: string;
   soldGoodsUsd: string;
   soldGoodsLocal: string;
+  lostKg: string;
+  kgLossUsd: string;
+  kgLossLocal: string;
+  lostGoodsLocal: string;
+  lostGoodsUsd: string;
 };
 
 /**
@@ -160,7 +171,10 @@ function shape(row: RawRow, poUsd = false): ShipmentProfitability {
   const closingStockValueUsd = usdOf(row.closingStockValueUsd, row.closingStockValueLocal);
   const otherCostsUsd = usdOf(row.otherCostsUsd, row.otherCostsLocal);
   const grossProfitUsd = toMoney(salesRevenueUsd.minus(allocatedLandedCostUsd));
-  const netProfitUsd = toMoney(grossProfitUsd.minus(otherCostsUsd));
+  const lostQuantityKg = toQuantity(row.lostKg);
+  const kgLossUsd = usdOf(row.kgLossUsd, row.kgLossLocal);
+  // Net = Sales − COGS − shipment expenses − KG loss, each cost once.
+  const netProfitUsd = toMoney(grossProfitUsd.minus(otherCostsUsd).minus(kgLossUsd));
   const goodsCostLocal = toMoney(row.goodsCostLocal);
   const capitalisedCostLocal = toMoney(row.capitalisedCostLocal);
   const totalLandedCostLocal = toMoney(goodsCostLocal.plus(capitalisedCostLocal));
@@ -168,19 +182,30 @@ function shape(row: RawRow, poUsd = false): ShipmentProfitability {
   const salesRevenueLocal = toMoney(row.salesRevenueLocal);
   const otherCostsLocal = toMoney(row.otherCostsLocal);
   const grossProfitLocal = toMoney(salesRevenueLocal.minus(allocatedLandedCostLocal));
-  const netProfitLocal = toMoney(grossProfitLocal.minus(otherCostsLocal));
+  const kgLossLocal = toMoney(row.kgLossLocal);
+  const netProfitLocal = toMoney(grossProfitLocal.minus(otherCostsLocal).minus(kgLossLocal));
   const soldPurchaseCostLocal = toMoney(row.soldGoodsLocal);
   const soldPurchaseCostUsd = poUsd && orderRate.greaterThan(0) ? toMoney(soldPurchaseCostLocal.dividedBy(orderRate)) : toMoney(row.soldGoodsUsd);
   const soldExpenseLocal = toMoney(allocatedLandedCostLocal.minus(soldPurchaseCostLocal));
   const soldExpenseUsd = toMoney(allocatedLandedCostUsd.minus(soldPurchaseCostUsd));
+  // The shipment expenses the lost KG carried: gone with them, not still on the shelf.
+  const lostGoodsLocal = toMoney(row.lostGoodsLocal);
+  const lostExpenseLocal = toMoney(kgLossLocal.minus(lostGoodsLocal));
+  const lostExpenseUsd =
+    poUsd && orderRate.greaterThan(0)
+      ? toMoney(lostExpenseLocal.dividedBy(orderRate))
+      : toMoney(kgLossUsd.minus(toMoney(row.lostGoodsUsd)));
 
   return {
     soldPurchaseCostUsd,
     soldPurchaseCostLocal,
     soldExpenseUsd,
     soldExpenseLocal,
-    remainingExpenseUsd: toMoney(capitalisedCostUsd.minus(soldExpenseUsd)),
-    remainingExpenseLocal: toMoney(capitalisedCostLocal.minus(soldExpenseLocal)),
+    remainingExpenseUsd: toMoney(capitalisedCostUsd.minus(soldExpenseUsd).minus(lostExpenseUsd)),
+    remainingExpenseLocal: toMoney(capitalisedCostLocal.minus(soldExpenseLocal).minus(lostExpenseLocal)),
+    lostQuantityKg,
+    kgLossUsd,
+    kgLossLocal,
     shipmentId: row.shipmentId,
     shipmentNumber: row.shipmentNumber,
     jobNumber: row.jobNumber,
@@ -195,7 +220,7 @@ function shape(row: RawRow, poUsd = false): ShipmentProfitability {
     purchaseQuantityKg,
     receivedQuantityKg: toQuantity(row.receivedKg),
     soldQuantityKg,
-    remainingQuantityKg: toQuantity(purchaseQuantityKg.minus(soldQuantityKg)),
+    remainingQuantityKg: toQuantity(purchaseQuantityKg.minus(soldQuantityKg).minus(lostQuantityKg)),
     bags: Number(row.bags),
     goodsCostUsd,
     capitalisedCostUsd,
@@ -345,6 +370,23 @@ export async function getShipmentProfitability(params: {
                            * (b."purchaseCostUsd" * COALESCE(pc."actualRateLocalPerUsd", pc."rateLocalPerUsd") + b."capitalisedCostUsd" * COALESCE(cr."rate", COALESCE(pc."actualRateLocalPerUsd", pc."rateLocalPerUsd")))
                            / NULLIF(b."orderedQuantityKg", 0))
                   FROM batches b WHERE b."shipmentId" = s."id"), 0)::text AS "allocatedLandedCostLocal",
+      -- KG written off as lost, at the same landed cost per KG as what sold:
+      -- a cost of the shipment, never a sale and never cost of sales.
+      COALESCE((SELECT SUM(kl."quantityKg") FROM kg_losses kl JOIN batches b ON b."id" = kl."batchId"
+                 WHERE b."shipmentId" = s."id" AND kl."status" = 'POSTED'), 0)::text AS "lostKg",
+      COALESCE((SELECT SUM(kl."quantityKg" * b."landedUnitCostUsd") FROM kg_losses kl JOIN batches b ON b."id" = kl."batchId"
+                 WHERE b."shipmentId" = s."id" AND kl."status" = 'POSTED'), 0)::text AS "kgLossUsd",
+      COALESCE((SELECT SUM(kl."quantityKg"
+                           * (b."purchaseCostUsd" * COALESCE(pc."actualRateLocalPerUsd", pc."rateLocalPerUsd") + b."capitalisedCostUsd" * COALESCE(cr."rate", COALESCE(pc."actualRateLocalPerUsd", pc."rateLocalPerUsd")))
+                           / NULLIF(b."orderedQuantityKg", 0))
+                  FROM kg_losses kl JOIN batches b ON b."id" = kl."batchId"
+                 WHERE b."shipmentId" = s."id" AND kl."status" = 'POSTED'), 0)::text AS "kgLossLocal",
+      COALESCE((SELECT SUM(kl."quantityKg" * b."purchaseCostUsd" * COALESCE(pc."actualRateLocalPerUsd", pc."rateLocalPerUsd") / NULLIF(b."orderedQuantityKg", 0))
+                  FROM kg_losses kl JOIN batches b ON b."id" = kl."batchId"
+                 WHERE b."shipmentId" = s."id" AND kl."status" = 'POSTED'), 0)::text AS "lostGoodsLocal",
+      COALESCE((SELECT SUM(kl."quantityKg" * b."purchaseCostUsd" / NULLIF(b."orderedQuantityKg", 0))
+                  FROM kg_losses kl JOIN batches b ON b."id" = kl."batchId"
+                 WHERE b."shipmentId" = s."id" AND kl."status" = 'POSTED'), 0)::text AS "lostGoodsUsd",
       COALESCE((SELECT SUM(ib."onHandKg"
                            * (b."purchaseCostUsd" * COALESCE(pc."actualRateLocalPerUsd", pc."rateLocalPerUsd") + b."capitalisedCostUsd" * COALESCE(cr."rate", COALESCE(pc."actualRateLocalPerUsd", pc."rateLocalPerUsd")))
                            / NULLIF(b."orderedQuantityKg", 0))
@@ -1020,12 +1062,13 @@ export async function getOrderSalesProgress(companyId: string): Promise<Map<stri
     where: { companyId, status: 'ACTIVE', purchaseContract: { status: 'POSTED' } },
     _sum: { orderedQuantityKg: true, receivedQuantityKg: true, soldQuantityKg: true },
   });
+  const lost = await getLostKgByOrder(companyId);
   return new Map(
     rows
       .filter((r) => r.purchaseContractId)
       .map((r) => [
         r.purchaseContractId as string,
-        salesProgress({ orderedKg: r._sum.orderedQuantityKg ?? 0, receivedKg: r._sum.receivedQuantityKg ?? 0, soldKg: r._sum.soldQuantityKg ?? 0 }),
+        salesProgress({ orderedKg: r._sum.orderedQuantityKg ?? 0, receivedKg: r._sum.receivedQuantityKg ?? 0, soldKg: r._sum.soldQuantityKg ?? 0, lostKg: lost.get(r.purchaseContractId as string) ?? 0 }),
       ]),
   );
 }

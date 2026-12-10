@@ -159,7 +159,9 @@ export async function getShipmentDeletePreview(
         })
       : Promise.resolve([]),
     batchIds.length
-      ? prisma.inventoryTransaction.count({ where: { companyId, batchId: { in: batchIds }, transactionType: { in: ['ADJUSTMENT_IN', 'ADJUSTMENT_OUT'] } } })
+      ? prisma.inventoryTransaction.count({
+          where: { companyId, batchId: { in: batchIds }, transactionType: { in: ['ADJUSTMENT_IN', 'ADJUSTMENT_OUT'] }, NOT: { referenceType: 'KG_LOSS' } },
+        })
       : Promise.resolve(0),
     prisma.paymentAllocation.findMany({
       where: { purchaseContractId: contractId, payment: { status: 'POSTED' } },
@@ -198,6 +200,11 @@ export async function getShipmentDeletePreview(
   const stockCounts = [...new Map(countLines.map((l) => [l.stockCount.id, { id: l.stockCount.id, number: l.stockCount.countNumber }])).values()];
   if (stockCounts.length > 0 || adjustments > 0) {
     blockers.push('This shipment’s coffee has been counted or adjusted in a stock count. Cancel that count first.');
+  }
+  // A KG loss is undone on the shipment page, where its stock and entry come back together.
+  const kgLosses = await prisma.kgLoss.count({ where: { companyId, purchaseContractId: contractId, status: 'POSTED' } });
+  if (kgLosses > 0) {
+    blockers.push(`${kgLosses} KG loss record${kgLosses === 1 ? ' is' : 's are'} recorded on this shipment. Delete ${kgLosses === 1 ? 'it' : 'them'} under KG Loss Records first.`);
   }
   const reservedWithoutSale = batches.some((b) => dec(b.allocatedQuantityKg).greaterThan(0)) && draftSales.length === 0;
 

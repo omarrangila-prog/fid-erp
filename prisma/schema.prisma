@@ -206,6 +206,8 @@ enum JournalSourceType {
   STOCK_COUNT
   /// Money handed over by a collection agent, or commission paid to one.
   AGENT_SETTLEMENT
+  /// Coffee weight lost on the way or in store (moisture, drying): stock out, an expense in.
+  KG_LOSS
   MANUAL
 }
 
@@ -306,6 +308,7 @@ model Company {
   sessionsActiveHere  Session[]
   creditNotes         CreditNote[]
   stockCounts         StockCount[]
+  kgLosses            KgLoss[]
   bankReconciliations BankReconciliation[]
   backupRuns          BackupRun[]
   taxCodes            TaxCode[]
@@ -371,6 +374,7 @@ model User {
   creditNotesCreated      CreditNote[]                    @relation("CreditNoteCreatedBy")
   creditNotesPosted       CreditNote[]                    @relation("CreditNotePostedBy")
   stockCountsCreated      StockCount[]                    @relation("StockCountCreatedBy")
+  kgLossesCreated         KgLoss[]                        @relation("KgLossCreatedBy")
   stockCountsCounted      StockCount[]                    @relation("StockCountCountedBy")
   stockCountsApproved     StockCount[]                    @relation("StockCountApprovedBy")
   reconciliations         BankReconciliation[]            @relation("ReconciliationCreatedBy")
@@ -616,6 +620,7 @@ model Warehouse {
   transfersTo     StockTransfer[]        @relation("TransferTo")
   creditNoteLines CreditNoteLine[]
   stockCounts     StockCount[]
+  kgLosses        KgLoss[]
 
   @@unique([companyId, code])
   @@index([companyId, status])
@@ -1099,6 +1104,7 @@ model Shipment {
   containerList           Container[]
   goodsReceipts           GoodsReceipt[]
   inventoryTxns           InventoryTransaction[]
+  kgLosses                KgLoss[]
   invoiceLines            SalesInvoiceLine[]
   salesInvoices           SalesInvoice[]
   receipts                Receipt[]
@@ -1217,6 +1223,7 @@ model Batch {
   expenseShares    ExpenseBatchShare[]
   stockCountLines  StockCountLine[]
   expenses         Expense[]
+  kgLosses         KgLoss[]
 
   @@unique([companyId, batchNumber])
   @@index([companyId, itemId])
@@ -2542,4 +2549,60 @@ model ExpenseBatchShare {
   @@index([expenseId])
   @@index([batchId])
   @@map("expense_batch_shares")
+}
+
+// ---------------------------------------------------------------------------
+// KG loss
+// ---------------------------------------------------------------------------
+
+enum KgLossReason {
+  MOISTURE_LOSS
+  DRYING
+  TRANSPORTATION_LOSS
+  HANDLING_LOSS
+  OTHER
+}
+
+/// Coffee weight lost from one batch in one warehouse — moisture, drying, the
+/// heat of the container. The KG leave stock (no sale, no revenue) and their
+/// landed cost goes to KG Loss Expense. One row per batch and warehouse; a
+/// shipment may have many. Reversed, never deleted.
+model KgLoss {
+  id                 String            @id @default(cuid())
+  companyId          String
+  lossNumber         String
+  shipmentId         String
+  purchaseContractId String
+  batchId            String
+  warehouseId        String
+  itemId             String
+  containerId        String?
+  lossDate           DateTime          @db.Date
+  quantityKg         Decimal           @db.Decimal(18, 3)
+  /// The batch's landed cost per KG when the loss was posted (purchase + capitalised costs).
+  costPerKgLocal     Decimal           @db.Decimal(18, 8)
+  amountLocal        Decimal           @db.Decimal(18, 4)
+  costPerKgUsd       Decimal           @db.Decimal(18, 8)
+  amountUsd          Decimal           @db.Decimal(18, 4)
+  reason             KgLossReason
+  remarks            String?
+  status             TransactionStatus @default(POSTED)
+  reversedAt         DateTime?
+  reversalReason     String?
+  createdById        String
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
+
+  company   Company   @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  shipment  Shipment  @relation(fields: [shipmentId], references: [id])
+  batch     Batch     @relation(fields: [batchId], references: [id])
+  warehouse Warehouse @relation(fields: [warehouseId], references: [id])
+  createdBy User      @relation("KgLossCreatedBy", fields: [createdById], references: [id])
+
+  @@unique([companyId, lossNumber])
+  @@index([companyId, lossDate])
+  @@index([shipmentId])
+  @@index([purchaseContractId])
+  @@index([batchId])
+  @@map("kg_losses")
 }

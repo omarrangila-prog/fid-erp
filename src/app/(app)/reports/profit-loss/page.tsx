@@ -81,7 +81,7 @@ export default async function ProfitLossPage({
   // shipment expense on the coffee sold. Shown on the single-column statement.
   // `compare` is 'none' when off — a string, so it is compared, not tested for truth.
   const single = columnsBy === 'total' && compare === 'none';
-  const [breakdown, cogsAccount, soldToDate, recorded] = await Promise.all([
+  const [breakdown, cogsAccount, soldToDate, recorded, kgLossAccount] = await Promise.all([
     single ? getCostOfSalesBreakdown({ companyId, from: fromDate, to: toDate }) : Promise.resolve(null),
     prisma.account.findFirst({ where: { companyId, systemKey: 'COST_OF_GOODS_SOLD' }, select: { id: true } }),
     // Every shipment expense recorded to the end date, and how much of it has
@@ -93,6 +93,7 @@ export default async function ProfitLossPage({
           _sum: { amountLocal: true },
         })
       : Promise.resolve(null),
+    prisma.account.findFirst({ where: { companyId, systemKey: 'KG_LOSS_EXPENSE' }, select: { id: true } }),
   ]);
   const shipmentExpensesRecorded = recorded && soldToDate
     ? { recorded: dec(recorded._sum.amountLocal ?? 0), inStock: dec(recorded._sum.amountLocal ?? 0).minus(soldToDate.expensesTotal.local) }
@@ -198,6 +199,10 @@ export default async function ProfitLossPage({
   salesSection.lines = salesSection.lines.map((l) => ({ ...l, href: `/reports/sales?from=${from}&to=${to}` }));
   const cogsSection = section('cogs', 'Cost of Goods Sold (COGS)', (p) => p.costOfSales, (p) => ({ local: p.totals.costOfSalesLocal, usd: p.totals.costOfSalesUsd }), 'Total Cost of Goods Sold');
   const generalSection = section('general', 'General Expenses', (p) => p.operatingExpenses, (p) => ({ local: p.totals.operatingExpensesLocal, usd: p.totals.operatingExpensesUsd }), 'Total General Expenses');
+  // KG Loss Expense opens its breakdown — every loss, batch by batch — not the bare ledger.
+  generalSection.lines = generalSection.lines.map((l) =>
+    l.key === kgLossAccount?.id ? { ...l, label: 'Total KG Loss Expense', href: `/reports/kg-loss?from=${from}&to=${to}` } : l,
+  );
 
   let shipmentExpenses: Pair = zeroPair;
   let shipmentSection: StatementSectionData | null = null;
@@ -440,6 +445,7 @@ function ScopedStatement({ p, local, company, period, usdRate }: { p: ScopedPnl;
                 <td className="tnum px-3 py-1.5 text-right">{p.grossMarginPct ? formatPercent(p.grossMarginPct) : '—'}</td>
               </tr>
               {p.periodCosts ? row('Other expenses allocated to the shipment', p.periodCosts, { less: true }) : null}
+              {p.kgLoss ? row('KG Loss Expense', p.kgLoss, { less: true, testId: 'scoped-kg-loss' }) : null}
               {p.allocatedOverhead ? row('Allocated company overhead (management)', p.allocatedOverhead, { less: true }) : null}
               {p.netProfit ? row('Net Profit / Loss', p.netProfit, { final: true, testId: 'scoped-net' }) : null}
               {p.netProfit ? (

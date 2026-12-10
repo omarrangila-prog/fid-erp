@@ -135,7 +135,10 @@ export function ShipmentPerformanceView({
         <p className="text-xs text-ink-subtle" data-testid="cost-reconciliation">
           COGS {formatMoney(f.cogsLocal, f.local)} + remaining inventory {formatMoney(f.remainingLandedLocal, f.local)} = {formatMoney(f.cogsLocal.plus(f.remainingLandedLocal), f.local)} of{' '}
           {formatMoney(f.totalLandedLocal, f.local)} landed
-          {difference.abs().lessThan('0.05') ? ' ✓' : ` — ${formatMoney(difference, f.local)} written off or adjusted by stock counts`}.
+          {result.kgLossLocal.isZero() ? '' : `, with ${formatMoney(result.kgLossLocal, f.local)} KG loss`}
+          {difference.minus(result.kgLossLocal).abs().lessThan('0.05')
+            ? ' ✓'
+            : ` — ${formatMoney(difference.minus(result.kgLossLocal), f.local)} written off or adjusted by stock counts`}.
         </p>
       ) : null}
 
@@ -148,6 +151,7 @@ export function ShipmentPerformanceView({
             {result.hasDeductions ? (
               <>
                 <Metric label="Period / allocated expenses" value={mad(result.periodCostsLocal.plus(result.overheadLocal))} tone="muted" />
+                {result.kgLossLocal.isZero() ? null : <Metric label="Total KG Loss Expense" value={mad(result.kgLossLocal)} tone="muted" />}
                 <Metric label={netLoss ? 'Final net loss' : 'Final net profit'} value={mad(result.netLocal)} tone={netLoss ? 'negative' : 'positive'} />
                 <Metric label="Net margin" value={result.netMarginPct ? formatPercent(result.netMarginPct) : '—'} tone={netLoss ? 'negative' : 'default'} />
               </>
@@ -168,6 +172,7 @@ export function ShipmentPerformanceView({
         <Section title="Profit to date" hint="Not final — the shipment is still open." testId="profit-to-date">
           <MetricGrid>
             <Metric label="Period / allocated expenses to date" value={mad(result.periodCostsLocal.plus(result.overheadLocal))} tone="muted" />
+            {result.kgLossLocal.isZero() ? null : <Metric label="Total KG Loss Expense" value={mad(result.kgLossLocal)} tone="muted" />}
             <Metric label={netLoss ? 'Current net loss / loss to date' : 'Current net profit / profit to date'} value={mad(result.netLocal)} tone={netLoss ? 'negative' : 'positive'} />
             <Metric label="Final net profit" value="Not final" tone="muted" />
           </MetricGrid>

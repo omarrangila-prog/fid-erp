@@ -621,8 +621,8 @@ async function reportChecks(companyId: string): Promise<ReconciliationCheck[]> {
   // that differs cannot be, and stops that from running.
   const costSplit = await computeInventorySplit(companyId);
   add('books-costing-total', 'The books hold the coffee at the costing’s total cost',
-    'Inventory + Inventory in Transit + Cost of Goods Sold in the books against stock + on the way + sold in the shipment costing. While they agree, the split between them is restated automatically.',
-    'Books', costSplit.glInventory.plus(costSplit.glTransit).plus(costSplit.glCogs), 'Shipment costing', costSplit.costingStock.plus(costSplit.costingTransit).plus(costSplit.costingCogs));
+    'Inventory + Inventory in Transit + Cost of Goods Sold + KG Loss Expense in the books against stock + on the way + sold + lost in the shipment costing. While they agree, the split between them is restated automatically.',
+    'Books', costSplit.glInventory.plus(costSplit.glTransit).plus(costSplit.glCogs).plus(costSplit.glLoss), 'Shipment costing', costSplit.costingStock.plus(costSplit.costingTransit).plus(costSplit.costingCogs).plus(costSplit.costingLoss));
   add('shipment-profit-net', 'Profit by Shipment adds up to Net Profit',
     'The profit of each shipment, less the general expenses that belong to no shipment, against the Profit & Loss Net Profit.',
     'Profit by Shipment', dec(byShipment.netProfit.local), 'Profit & Loss', dec(pnl.totals.netProfitLocal));

@@ -2,6 +2,7 @@ import { prisma } from '@/lib/db';
 import { dec, toMoney, type Decimal } from '@/lib/money';
 import { getProfitAndLoss } from '@/lib/services/reports';
 import { getCostOfSalesBreakdown } from '@/lib/services/cost-of-sales-breakdown';
+import { ACCOUNT_KEYS } from '@/lib/constants';
 
 /**
  * Net Profit, shipment by shipment — what the P&L's Net Profit opens.
@@ -29,13 +30,15 @@ export type ShipmentProfitRow = {
   /** Landed cost of the coffee sold: purchase cost + shipment fees. */
   cogs: Pair;
   grossProfit: Pair;
-  /** The shipment's profit: its gross profit (nothing else is deducted per shipment). */
+  /** KG Loss Expense booked to the shipment in the period: weight lost, at its landed cost. */
+  kgLoss: Pair;
+  /** The shipment's profit: gross profit less its KG loss. */
   profit: Pair;
 };
 
 export type ShipmentProfitList = {
   rows: ShipmentProfitRow[];
-  totals: { soldKg: Decimal; sales: Pair; purchaseCost: Pair; shipmentExpenses: Pair; cogs: Pair; grossProfit: Pair; profit: Pair };
+  totals: { soldKg: Decimal; sales: Pair; purchaseCost: Pair; shipmentExpenses: Pair; cogs: Pair; grossProfit: Pair; kgLoss: Pair; profit: Pair };
   /** Sales on the statement that no shipment's coffee carries (other income accounts). */
   otherSales: Pair;
   /** The ledger's cost of sales less the costing's: a correction not yet restated, shown as it is. */
@@ -58,7 +61,33 @@ export async function getShipmentProfitList(params: { companyId: string; from: D
     getProfitAndLoss({ companyId: params.companyId, from: params.from, to: params.to }),
     prisma.account.findFirst({ where: { companyId: params.companyId, systemKey: 'COST_OF_GOODS_SOLD' }, select: { id: true } }),
   ]);
-  const contractIds = breakdown.byOrder.map((o) => o.contractId).filter((id): id is string => Boolean(id));
+  // KG Loss Expense in the period, by the order its lines are tagged to. A
+  // shipment's loss is deducted on its own row — and so taken out of the
+  // general expenses below, so it is counted once.
+  const lossRows = await prisma.$queryRaw<Array<{ contractId: string | null; local: string; usd: string }>>`
+    SELECT COALESCE(jl."purchaseContractId", s."purchaseContractId", b."purchaseContractId") AS "contractId",
+           SUM(jl."debitLocal" - jl."creditLocal")::text AS local,
+           SUM(jl."debitUsd" - jl."creditUsd")::text AS usd
+      FROM journal_lines jl JOIN journal_entries je ON je."id" = jl."journalEntryId" JOIN accounts a ON a."id" = jl."accountId"
+      LEFT JOIN shipments s ON s."id" = jl."shipmentId"
+      LEFT JOIN batches b ON b."id" = jl."batchId"
+     WHERE je."companyId" = ${params.companyId} AND je."status" = 'POSTED' AND a."systemKey" = ${ACCOUNT_KEYS.KG_LOSS_EXPENSE}
+       AND je."entryDate" BETWEEN ${params.from}::date AND ${params.to}::date
+     GROUP BY 1`;
+  const lossByOrder = new Map<string, Pair>();
+  for (const r of lossRows) {
+    if (r.contractId && !(dec(r.local).isZero() && dec(r.usd).isZero())) lossByOrder.set(r.contractId, { local: dec(r.local), usd: dec(r.usd) });
+  }
+  // An order with a loss but no sale in the period still gets its row.
+  const lossOnly = [...lossByOrder.keys()].filter((id) => !breakdown.byOrder.some((o) => o.contractId === id));
+  const lossOnlyRefs = lossOnly.length
+    ? await prisma.purchaseContract.findMany({ where: { companyId: params.companyId, id: { in: lossOnly } }, select: { id: true, contractReference: true } })
+    : [];
+  const orders = [
+    ...breakdown.byOrder,
+    ...lossOnlyRefs.map((c) => ({ contractId: c.id, reference: c.contractReference, soldKg: dec(0), revenue: zero(), coffee: zero(), expenses: zero() })),
+  ];
+  const contractIds = orders.map((o) => o.contractId).filter((id): id is string => Boolean(id));
   const shipments = contractIds.length
     ? await prisma.shipment.findMany({
         where: { companyId: params.companyId, purchaseContractId: { in: contractIds } },
@@ -68,12 +97,13 @@ export async function getShipmentProfitList(params: { companyId: string; from: D
     : [];
   const firstShipment = new Map(shipments.map((s) => [s.purchaseContractId, s.id]));
 
-  const rows: ShipmentProfitRow[] = breakdown.byOrder.map((o) => {
+  const rows: ShipmentProfitRow[] = orders.map((o) => {
     const sales = p(o.revenue.local, o.revenue.usd);
     const purchaseCost = p(o.coffee.local, o.coffee.usd);
     const shipmentExpenses = p(o.expenses.local, o.expenses.usd);
     const cogs = add(purchaseCost, shipmentExpenses);
     const grossProfit = p(sales.local.minus(cogs.local), sales.usd.minus(cogs.usd));
+    const kgLoss = (o.contractId ? lossByOrder.get(o.contractId) : undefined) ?? zero();
     return {
       contractId: o.contractId,
       reference: o.reference,
@@ -84,7 +114,8 @@ export async function getShipmentProfitList(params: { companyId: string; from: D
       shipmentExpenses,
       cogs,
       grossProfit,
-      profit: grossProfit,
+      kgLoss: p(kgLoss.local, kgLoss.usd),
+      profit: p(grossProfit.local.minus(kgLoss.local), grossProfit.usd.minus(kgLoss.usd)),
     };
   });
   const sum = (pick: (r: ShipmentProfitRow) => Pair) => rows.reduce((t, r) => add(t, pick(r)), zero());
@@ -94,6 +125,7 @@ export async function getShipmentProfitList(params: { companyId: string; from: D
     cogs: sum((r) => r.cogs),
     grossProfit: sum((r) => r.grossProfit),
     shipmentExpenses: sum((r) => r.shipmentExpenses),
+    kgLoss: sum((r) => r.kgLoss),
     profit: sum((r) => r.profit),
   };
 
@@ -105,13 +137,13 @@ export async function getShipmentProfitList(params: { companyId: string; from: D
     otherCostOfSales,
   );
   const otherSales = sub(statementSales, totals.sales);
-  const generalExpenses: Pair = { local: pnl.totals.operatingExpensesLocal, usd: pnl.totals.operatingExpensesUsd };
+  const generalExpenses: Pair = sub({ local: pnl.totals.operatingExpensesLocal, usd: pnl.totals.operatingExpensesUsd }, totals.kgLoss);
   const otherIncome: Pair = { local: pnl.totals.otherLocal, usd: pnl.totals.otherUsd };
   const netProfit = sub(sub(add(add(totals.profit, otherSales), otherIncome), booksDifference), generalExpenses);
 
   return {
     rows,
-    totals: { soldKg: rows.reduce((t, r) => t.plus(r.soldKg), dec(0)), sales: p(totals.sales.local, totals.sales.usd), purchaseCost: p(totals.purchaseCost.local, totals.purchaseCost.usd), cogs: p(totals.cogs.local, totals.cogs.usd), grossProfit: p(totals.grossProfit.local, totals.grossProfit.usd), shipmentExpenses: p(totals.shipmentExpenses.local, totals.shipmentExpenses.usd), profit: p(totals.profit.local, totals.profit.usd) },
+    totals: { soldKg: rows.reduce((t, r) => t.plus(r.soldKg), dec(0)), sales: p(totals.sales.local, totals.sales.usd), purchaseCost: p(totals.purchaseCost.local, totals.purchaseCost.usd), cogs: p(totals.cogs.local, totals.cogs.usd), grossProfit: p(totals.grossProfit.local, totals.grossProfit.usd), shipmentExpenses: p(totals.shipmentExpenses.local, totals.shipmentExpenses.usd), kgLoss: p(totals.kgLoss.local, totals.kgLoss.usd), profit: p(totals.profit.local, totals.profit.usd) },
     otherSales: p(otherSales.local, otherSales.usd),
     booksDifference: p(booksDifference.local, booksDifference.usd),
     generalExpenses: p(generalExpenses.local, generalExpenses.usd),

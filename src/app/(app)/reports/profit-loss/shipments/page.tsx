@@ -57,8 +57,10 @@ export default async function ShipmentProfitPage({ searchParams }: { searchParam
       <span className="block text-[11px] text-ink-subtle">≈ {formatMoney(reportUsd(v.local, v.usd, usdRate), 'USD')}</span>
     </>
   );
+  const hasLoss = !list.totals.kgLoss.local.isZero();
   const recon: Array<[string, { local: Decimal; usd: Decimal }, string?]> = [
     ['Gross profit of the shipments', list.totals.grossProfit],
+    ...(hasLoss ? [['Less: KG Loss Expense of the shipments', list.totals.kgLoss, `/reports/kg-loss?from=${from}&to=${to}`] as [string, { local: Decimal; usd: Decimal }, string]] : []),
     ...(list.otherSales.local.isZero() ? [] : [['Add: sales not tied to a shipment', list.otherSales] as [string, { local: Decimal; usd: Decimal }]]),
     ...(list.booksDifference.local.isZero() ? [] : [['Less: difference between the books and the shipment costing', list.booksDifference] as [string, { local: Decimal; usd: Decimal }]]),
     ['Less: General Expenses (no shipment)', list.generalExpenses, `/reports/profit-loss?from=${from}&to=${to}`],
@@ -99,6 +101,8 @@ export default async function ShipmentProfitPage({ searchParams }: { searchParam
                   <TH numeric>Shipment fees</TH>
                   <TH numeric>COGS</TH>
                   <TH numeric>Gross profit</TH>
+                  {hasLoss ? <TH numeric>KG loss</TH> : null}
+                  {hasLoss ? <TH numeric>Profit after KG loss</TH> : null}
                 </TR>
               </THead>
               <TBody>
@@ -120,6 +124,8 @@ export default async function ShipmentProfitPage({ searchParams }: { searchParam
                     <TD numeric>{money(r.shipmentExpenses)}</TD>
                     <TD numeric>{money(r.cogs)}</TD>
                     <TD numeric>{money(r.grossProfit, true)}</TD>
+                    {hasLoss ? <TD numeric>{r.kgLoss.local.isZero() ? '—' : money(r.kgLoss)}</TD> : null}
+                    {hasLoss ? <TD numeric>{money(r.profit, true)}</TD> : null}
                   </TR>
                 ))}
                 {unsold.map((o) => (
@@ -134,7 +140,7 @@ export default async function ShipmentProfitPage({ searchParams }: { searchParam
                       )}
                     </TD>
                     <TD>{progressByOrder.get(o.id) ? <SalesProgressBar progress={progressByOrder.get(o.id)!} size="sm" className="w-40" /> : null}</TD>
-                    <TD colSpan={6} className="text-xs text-ink-subtle">No Sales Yet — its costs stay in stock</TD>
+                    <TD colSpan={hasLoss ? 8 : 6} className="text-xs text-ink-subtle">No Sales Yet — its costs stay in stock</TD>
                   </TR>
                 ))}
               </TBody>
@@ -148,6 +154,8 @@ export default async function ShipmentProfitPage({ searchParams }: { searchParam
                   <TD numeric>{money(list.totals.shipmentExpenses)}</TD>
                   <TD numeric>{money(list.totals.cogs)}</TD>
                   <TD numeric>{money(list.totals.grossProfit, true)}</TD>
+                  {hasLoss ? <TD numeric>{money(list.totals.kgLoss)}</TD> : null}
+                  {hasLoss ? <TD numeric>{money(list.totals.profit, true)}</TD> : null}
                 </tr>
               </TFoot>
             </Table>

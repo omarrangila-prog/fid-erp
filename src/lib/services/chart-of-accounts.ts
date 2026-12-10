@@ -323,6 +323,13 @@ const STANDARD_ACCOUNTS: AccountSeed[] = [
     reportGroup: REPORT_GROUPS.OPERATING,
     systemKey: ACCOUNT_KEYS.CUSTOMER_DISCOUNTS,
   },
+  {
+    code: '6913',
+    name: 'KG Loss Expense',
+    type: 'EXPENSE',
+    reportGroup: REPORT_GROUPS.OPERATING,
+    systemKey: ACCOUNT_KEYS.KG_LOSS_EXPENSE,
+  },
   // --- Operating expenses --------------------------------------------------
   {
     code: '6000',

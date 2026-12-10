@@ -9,6 +9,7 @@ import { reverseSalesInvoice } from '@/lib/services/sales';
 import { reverseCreditNote } from '@/lib/services/credit-note';
 import { reversePurchaseContract } from '@/lib/services/purchase';
 import { cancelStockCount } from '@/lib/services/stock-count';
+import { reverseKgLoss } from '@/lib/services/kg-loss';
 
 /**
  * Delete anything that has been posted, from wherever it is being read.
@@ -114,6 +115,10 @@ export async function deletePostedEntry(params: {
       return entry;
     case 'STOCK_COUNT':
       await cancelStockCount({ id: entry.sourceId, ...common });
+      return entry;
+    case 'KG_LOSS':
+      // The KG come back to stock with the entry.
+      await reverseKgLoss({ id: entry.sourceId, ...common });
       return entry;
     default:
       break;

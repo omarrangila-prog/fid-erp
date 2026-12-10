@@ -3,14 +3,14 @@ import { getReportUsdRate } from '@/lib/services/management-fx';
 import { getOrderCostSheets } from '@/lib/services/order-cost';
 import { NextResponse } from 'next/server';
 import { requirePermission, can } from '@/lib/auth/guards';
-import { PERMISSIONS, REPORT_GROUPS } from '@/lib/constants';
+import { PERMISSIONS, REPORT_GROUPS, KG_LOSS_REASON_LABELS } from '@/lib/constants';
 import { toErrorResponse, NotFoundError, ForbiddenError } from '@/lib/errors';
 import { prisma } from '@/lib/db';
 import { getCostOfSalesBreakdown } from '@/lib/services/cost-of-sales-breakdown';
 import { BALANCE_SHEET_GROUPS } from '@/lib/balance-sheet-groups';
 import { agentNettedBalanceSheet, agentNettedTrialBalance, getAgentNetting } from '@/lib/services/agent-position';
 import { clientLabel, isUnusedInPeriod, isZeroAtClose, combineTrialRows, moveIntoOperating, OPERATING_ROW_ID } from '@/lib/trial-balance-view';
-import { dec, sum } from '@/lib/money';
+import { dec, sum, type Decimal } from '@/lib/money';
 import {
   buildWorkbook,
   buildStatementWorkbook,
@@ -55,6 +55,7 @@ import { getShipmentCostSheet } from '@/lib/services/landed-cost';
 import { getTaxReturn } from '@/lib/services/tax-return';
 import { reconcile } from '@/lib/services/reconciliation';
 import { getShipmentProfitList } from '@/lib/services/pnl-by-shipment';
+import { listKgLosses } from '@/lib/services/kg-loss';
 import { getCustomerLedger, getVendorLedger, ledgerKindToSourceType, resolvePartyLedgerQuery } from '@/lib/services/ledger';
 import {
   getShipmentProfitability,
@@ -579,6 +580,7 @@ const REPORTS: Record<string, Report> = {
             grossProfitLocal: r.grossProfitLocal,
             soldKg: r.soldQuantityKg,
             periodCostsLocal: r.otherCostsLocal,
+            kgLossLocal: r.kgLossLocal,
             overheadLocal: r.allocatedOverheadLocal,
           });
           return [r.shipmentId, { stage, result }] as const;
@@ -1129,13 +1131,13 @@ const REPORTS: Record<string, Report> = {
         title: 'Profit by Shipment',
         subtitle: `${period(from, to)} · Net Profit ${local} ${list.netProfit.local.toFixed(2)} (the Profit and Loss: ${list.statementNetProfit.local.toFixed(2)})`,
         rows: [
-          ...list.rows.map((r) => ({ label: r.reference, kg: Number(r.soldKg), sales: Number(r.sales.local), purchase: Number(r.purchaseCost.local), cogs: Number(r.cogs.local), gross: Number(r.grossProfit.local), expenses: Number(r.shipmentExpenses.local), profit: Number(r.profit.local) })),
-          { label: 'All shipments', kg: Number(list.totals.soldKg), sales: Number(list.totals.sales.local), purchase: Number(list.totals.purchaseCost.local), cogs: Number(list.totals.cogs.local), gross: Number(list.totals.grossProfit.local), expenses: Number(list.totals.shipmentExpenses.local), profit: Number(list.totals.profit.local) },
-          ...(list.otherSales.local.isZero() ? [] : [{ label: 'Add: sales not tied to a shipment', kg: 0, sales: 0, purchase: 0, cogs: 0, gross: 0, expenses: 0, profit: Number(list.otherSales.local) }]),
-          ...(list.booksDifference.local.isZero() ? [] : [{ label: 'Less: difference between the books and the shipment costing', kg: 0, sales: 0, purchase: 0, cogs: 0, gross: 0, expenses: 0, profit: -Number(list.booksDifference.local) }]),
-          { label: 'Less: General Expenses (no shipment)', kg: 0, sales: 0, purchase: 0, cogs: 0, gross: 0, expenses: 0, profit: -Number(list.generalExpenses.local) },
-          ...(list.otherIncome.local.isZero() ? [] : [{ label: 'Add: Other income / expenses', kg: 0, sales: 0, purchase: 0, cogs: 0, gross: 0, expenses: 0, profit: Number(list.otherIncome.local) }]),
-          { label: 'Net Profit', kg: 0, sales: 0, purchase: 0, cogs: 0, gross: 0, expenses: 0, profit: Number(list.netProfit.local) },
+          ...list.rows.map((r) => ({ label: r.reference, kg: Number(r.soldKg), sales: Number(r.sales.local), purchase: Number(r.purchaseCost.local), cogs: Number(r.cogs.local), gross: Number(r.grossProfit.local), loss: Number(r.kgLoss.local), expenses: Number(r.shipmentExpenses.local), profit: Number(r.profit.local) })),
+          { label: 'All shipments', kg: Number(list.totals.soldKg), sales: Number(list.totals.sales.local), purchase: Number(list.totals.purchaseCost.local), cogs: Number(list.totals.cogs.local), gross: Number(list.totals.grossProfit.local), loss: Number(list.totals.kgLoss.local), expenses: Number(list.totals.shipmentExpenses.local), profit: Number(list.totals.profit.local) },
+          ...(list.otherSales.local.isZero() ? [] : [{ label: 'Add: sales not tied to a shipment', kg: 0, sales: 0, purchase: 0, cogs: 0, gross: 0, loss: 0, expenses: 0, profit: Number(list.otherSales.local) }]),
+          ...(list.booksDifference.local.isZero() ? [] : [{ label: 'Less: difference between the books and the shipment costing', kg: 0, sales: 0, purchase: 0, cogs: 0, gross: 0, loss: 0, expenses: 0, profit: -Number(list.booksDifference.local) }]),
+          { label: 'Less: General Expenses (no shipment)', kg: 0, sales: 0, purchase: 0, cogs: 0, gross: 0, loss: 0, expenses: 0, profit: -Number(list.generalExpenses.local) },
+          ...(list.otherIncome.local.isZero() ? [] : [{ label: 'Add: Other income / expenses', kg: 0, sales: 0, purchase: 0, cogs: 0, gross: 0, loss: 0, expenses: 0, profit: Number(list.otherIncome.local) }]),
+          { label: 'Net Profit', kg: 0, sales: 0, purchase: 0, cogs: 0, gross: 0, loss: 0, expenses: 0, profit: Number(list.netProfit.local) },
         ],
         columns: [
           { header: 'Shipment', value: (r) => r.label, width: 40 },
@@ -1145,7 +1147,57 @@ const REPORTS: Record<string, Report> = {
           { header: `Shipment fees ${local}`, value: (r) => r.expenses, type: 'money' },
           { header: `COGS (landed) ${local}`, value: (r) => r.cogs, type: 'money' },
           { header: `Gross profit ${local}`, value: (r) => r.gross, type: 'money' },
+          { header: `KG loss ${local}`, value: (r) => r.loss, type: 'money' },
           { header: `To Net Profit ${local}`, value: (r) => r.profit, type: 'money' },
+        ],
+      });
+    },
+  },
+
+  'kg-loss': {
+    title: 'Total KG Loss Expense',
+    permission: PERMISSIONS.ACCOUNTING_VIEW,
+    build: async (user, query) => {
+      const from = dateParam(query, 'from') ?? startOfYear();
+      const to = dateParam(query, 'to') ?? new Date();
+      const local = user.activeCompany.localCurrency;
+      const rows = await listKgLosses({ companyId: user.activeCompany.id, from, to });
+      type R = { date: Date | ''; no: string; reference: string; item: string; container: string; batch: string; warehouse: string; kg: number | ''; perKg: number | ''; total: number; usd: number; reason: string };
+      const lines: R[] = rows.map((r) => ({
+        date: r.lossDate,
+        no: r.lossNumber,
+        reference: r.reference,
+        item: r.itemName,
+        container: r.containerNumber ?? '',
+        batch: r.batchNumber,
+        warehouse: r.warehouseName,
+        kg: Number(r.quantityKg),
+        perKg: Number(r.costPerKgLocal),
+        total: Number(r.amountLocal),
+        usd: Number(r.amountUsd),
+        reason: `${KG_LOSS_REASON_LABELS[r.reason]}${r.remarks ? ` — ${r.remarks}` : ''}`,
+      }));
+      const sumOf = (pick: (r: (typeof rows)[number]) => Decimal) => rows.reduce((t, r) => t.plus(pick(r)), dec(0));
+      lines.push({ date: '', no: '', reference: 'Total', item: '', container: '', batch: '', warehouse: '', kg: Number(sumOf((r) => r.quantityKg)), perKg: '', total: Number(sumOf((r) => r.amountLocal)), usd: Number(sumOf((r) => r.amountUsd)), reason: '' });
+      return buildWorkbook({
+        companyName: user.activeCompany.name,
+        timeZone: user.activeCompany.timezone,
+        title: 'Total KG Loss Expense',
+        subtitle: period(from, to),
+        rows: lines,
+        columns: [
+          { header: 'Date', value: (r) => r.date, type: 'date' },
+          { header: 'No.', value: (r) => r.no },
+          { header: 'Shipment / contract', value: (r) => r.reference, width: 30 },
+          { header: 'Item', value: (r) => r.item, width: 24 },
+          { header: 'Container', value: (r) => r.container },
+          { header: 'Batch', value: (r) => r.batch },
+          { header: 'Warehouse', value: (r) => r.warehouse, width: 20 },
+          { header: 'KG', value: (r) => r.kg, type: 'quantity' },
+          { header: `Cost / KG ${local}`, value: (r) => r.perKg, type: 'number' },
+          { header: `Total ${local}`, value: (r) => r.total, type: 'money' },
+          ...(local === 'USD' ? [] : [{ header: 'Total USD (equivalent)', value: (r: R) => r.usd, type: 'money' as const }]),
+          { header: 'Reason', value: (r) => r.reason, width: 30 },
         ],
       });
     },
@@ -1194,7 +1246,11 @@ const REPORTS: Record<string, Report> = {
         const at = cogsRows.findIndex((r) => r.kind === 'line' && r.label === ledgerCogs.name);
         if (at >= 0) cogsRows.splice(at, 1, ...parts);
       }
-      const generalRows = pnlSection('Expenses', pnl.operatingExpenses, { usd: t.operatingExpensesUsd, local: t.operatingExpensesLocal }, 'Total Expenses');
+      const kgLossAccount = await prisma.account.findFirst({ where: { companyId: user.activeCompany.id, systemKey: 'KG_LOSS_EXPENSE' }, select: { id: true } });
+      const kgLossLine = pnl.operatingExpenses.find((l) => l.accountId === kgLossAccount?.id);
+      const generalRows = pnlSection('Expenses', pnl.operatingExpenses, { usd: t.operatingExpensesUsd, local: t.operatingExpensesLocal }, 'Total Expenses').map((r) =>
+        kgLossLine && r.kind === 'line' && r.code === kgLossLine.code ? { ...r, label: 'Total KG Loss Expense' } : r,
+      );
 
       const pair = (local: unknown, usd: unknown) => [Number(local), Number(usd)];
       const rows: StatementRow[] = [

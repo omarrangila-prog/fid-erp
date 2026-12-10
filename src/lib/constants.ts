@@ -730,6 +730,14 @@ export const PAYMENT_METHOD_LABELS: Record<string, string> = {
   DISCOUNT: 'Customer discount',
 };
 
+export const KG_LOSS_REASON_LABELS = {
+  MOISTURE_LOSS: 'Moisture loss',
+  DRYING: 'Drying',
+  TRANSPORTATION_LOSS: 'Transportation loss',
+  HANDLING_LOSS: 'Handling loss',
+  OTHER: 'Other',
+} as const;
+
 export const PAYMENT_TYPE_LABELS: Record<string, string> = {
   CASH: 'Cash',
   CREDIT: 'Credit',
@@ -968,6 +976,12 @@ export const ACCOUNT_KEYS = {
    */
   CUSTOMER_DISCOUNTS: 'CUSTOMER_DISCOUNTS',
   /**
+   * Coffee weight lost in transit or in store — moisture, drying, the heat of
+   * the container (client, 10 Dec). The KG leave stock at their landed cost
+   * and the cost lands here, an expense of its own, never in cost of sales.
+   */
+  KG_LOSS_EXPENSE: 'KG_LOSS_EXPENSE',
+  /**
    * The other direction: a customer pays more than the invoice and tells us
    * to keep the difference. That is income, not a debt owed back to them,
    * and not coffee sales either — it is kept apart so revenue stays the
@@ -1112,6 +1126,7 @@ export const DOC_TYPES = {
   CREDIT_NOTE: 'CN',
   DEBIT_NOTE: 'DN',
   STOCK_COUNT: 'SC',
+  KG_LOSS: 'KGL',
   /// Money handed over by a collection agent, or commission paid to one.
   AGENT_SETTLEMENT: 'AGS',
 } as const;

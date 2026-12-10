@@ -27,6 +27,7 @@ export function SalesProgressBar({
 }) {
   const p = progress;
   const label = p.state === 'none' ? 'No Sales Yet' : p.state === 'soldOut' ? 'Sold Out' : `${p.pctLabel} Sold`;
+  const lossShown = p.lostKg > 0;
   return (
     <div className={cn('min-w-[8rem]', className)} data-testid="sales-progress" data-state={p.state}>
       <div className="flex items-baseline justify-between gap-2">
@@ -46,7 +47,7 @@ export function SalesProgressBar({
         ) : null}
       </div>
       <div
-        className={cn('mt-1 w-full overflow-hidden rounded-full bg-surface-sunken', size === 'sm' ? 'h-1.5' : 'h-2.5')}
+        className={cn('mt-1 flex w-full overflow-hidden rounded-full bg-surface-sunken', size === 'sm' ? 'h-1.5' : 'h-2.5')}
         role="progressbar"
         aria-valuenow={Math.round(p.pct)}
         aria-valuemin={0}
@@ -54,7 +55,13 @@ export function SalesProgressBar({
         aria-label="Share of the shipment sold"
       >
         <span className={cn('block h-full rounded-full', BAR[p.state])} style={{ width: `${p.state === 'soldOut' ? 100 : p.pct}%` }} />
+        {lossShown ? <span className="block h-full bg-amber-400" style={{ width: `${Math.max(0, p.clearancePct - p.pct)}%` }} /> : null}
       </div>
+      {lossShown ? (
+        <span className="mt-0.5 block text-[11px] text-ink-subtle" data-testid="clearance">
+          {formatQuantityKg(p.lostKg)} lost · {p.cleared ? '100% Cleared' : `${p.clearanceLabel} cleared`}
+        </span>
+      ) : null}
       {p.partlyReceived && p.totalKg > 0 ? (
         <span className="mt-0.5 block text-[11px] text-ink-subtle">
           {p.pctOfReceived === null ? 'Not received yet' : `Part still to arrive · ${Math.round(p.pctOfReceived)}% of what landed is sold`}

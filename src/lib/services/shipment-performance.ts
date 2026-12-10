@@ -43,6 +43,8 @@ export type ShipmentResult = {
   periodCostsLocal: Decimal;
   /** The shipment's share of company overheads, when management allocated one. */
   overheadLocal: Decimal;
+  /** Landed cost of the KG written off as lost (KG Loss Expense). */
+  kgLossLocal: Decimal;
   /** Whether there is anything to deduct from gross profit at all. */
   hasDeductions: boolean;
   /** Gross profit less period costs and overhead: profit to date, or final once closed. */
@@ -57,16 +59,19 @@ export function shipmentResult(params: {
   soldKg: Decimal;
   periodCostsLocal: Decimal;
   overheadLocal: Decimal;
+  kgLossLocal?: Decimal;
 }): ShipmentResult {
   const periodCostsLocal = toMoney(params.periodCostsLocal);
   const overheadLocal = toMoney(params.overheadLocal);
-  const netLocal = toMoney(params.grossProfitLocal.minus(periodCostsLocal).minus(overheadLocal));
+  const kgLossLocal = toMoney(params.kgLossLocal ?? 0);
+  const netLocal = toMoney(params.grossProfitLocal.minus(periodCostsLocal).minus(overheadLocal).minus(kgLossLocal));
   return {
     stage: params.stage,
     profitPerKgSold: params.soldKg.greaterThan(0) ? toUnitCost(params.grossProfitLocal.dividedBy(params.soldKg)) : null,
     periodCostsLocal,
     overheadLocal,
-    hasDeductions: !periodCostsLocal.isZero() || !overheadLocal.isZero(),
+    kgLossLocal,
+    hasDeductions: !periodCostsLocal.isZero() || !overheadLocal.isZero() || !kgLossLocal.isZero(),
     netLocal,
     netMarginPct: params.revenueLocal.isZero() ? null : percentage(netLocal, params.revenueLocal),
   };

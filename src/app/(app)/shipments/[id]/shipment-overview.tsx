@@ -21,6 +21,8 @@ export type OverviewFinance = {
   cogsLocal: Decimal;
   /** Costs booked to the shipment but not added to the coffee — deducted in full. */
   periodCostsLocal: Decimal;
+  /** Landed cost of the KG written off as lost — deducted once, never in cost of sales. */
+  kgLossLocal: Decimal;
   profitLocal: Decimal;
   marginPct: Decimal | null;
   split: ShipmentExpenseSplit[];
@@ -58,7 +60,7 @@ export function ShipmentOverview({
   finance,
 }: {
   progress: SalesProgress;
-  stock: { orderedKg: Decimal; receivedKg: Decimal; soldKg: Decimal; onHandKg: Decimal };
+  stock: { orderedKg: Decimal; receivedKg: Decimal; soldKg: Decimal; onHandKg: Decimal; lostKg: Decimal };
   finance: OverviewFinance | null;
 }) {
   const f = finance;
@@ -79,7 +81,17 @@ export function ShipmentOverview({
           <dl className="grid grid-cols-3 gap-3">
             <Figure label={stock.receivedKg.lessThan(stock.orderedKg) ? `Received (of ${formatQuantityKg(stock.orderedKg)})` : 'Received'}>{formatQuantityKg(stock.receivedKg)}</Figure>
             <Figure label="Sold">{formatQuantityKg(stock.soldKg)}</Figure>
+            <Figure label="Lost" tone={stock.lostKg.isZero() ? 'muted' : undefined} testId="overview-lost-kg">{formatQuantityKg(stock.lostKg)}</Figure>
             <Figure label="Remaining" testId="overview-remaining-kg">{formatQuantityKg(stock.onHandKg)}</Figure>
+            <Figure label="Actual sales" testId="overview-sales-pct">{progress.pctLabel}</Figure>
+            <Figure label="Clearance" tone={progress.cleared ? 'positive' : undefined} testId="overview-clearance">
+              {progress.cleared ? '100% Cleared' : progress.clearanceLabel}
+            </Figure>
+            {f ? (
+              <Figure label="Total KG Loss Expense" tone={f.kgLossLocal.isZero() ? 'muted' : 'negative'} testId="overview-kg-loss-expense">
+                {formatMoney(f.kgLossLocal, f.local)}
+              </Figure>
+            ) : null}
           </dl>
         </Card>
         {f ? (
@@ -158,7 +170,8 @@ export function ShipmentOverview({
               <li>
                 Cost of sold stock {formatMoney(f.soldPurchaseLocal, f.local)} + {formatMoney(f.soldExpenseLocal, f.local)} = {formatMoney(f.cogsLocal, f.local)} landed
                 cost · Sales {formatMoney(f.revenueLocal, f.local)} − {formatMoney(f.cogsLocal, f.local)}
-                {f.periodCostsLocal.isZero() ? '' : ` − ${formatMoney(f.periodCostsLocal, f.local)} not added to the coffee`} = {formatMoney(f.profitLocal, f.local)}.
+                {f.periodCostsLocal.isZero() ? '' : ` − ${formatMoney(f.periodCostsLocal, f.local)} not added to the coffee`}
+                {f.kgLossLocal.isZero() ? '' : ` − ${formatMoney(f.kgLossLocal, f.local)} KG loss`} = {formatMoney(f.profitLocal, f.local)}.
               </li>
               {rateMix.abs().greaterThanOrEqualTo('0.05') ? (
                 <li>The categories are at each expense&rsquo;s own rate; the costing uses the order&rsquo;s blended rate — {formatMoney(rateMix, f.local)} apart.</li>

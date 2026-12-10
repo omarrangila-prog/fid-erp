@@ -30,17 +30,35 @@ export type SalesProgress = {
   /** Sold ÷ received × 100, when part is still to arrive. */
   pctOfReceived: number | null;
   state: SalesProgressState;
+  /** KG written off as lost (moisture, drying, handling…): out of stock, never sold. */
+  lostKg: number;
+  /** (Sold + Lost) ÷ total × 100 — how much of the shipment is gone, sold or lost. */
+  clearancePct: number;
+  clearanceLabel: string;
+  /** Nothing left on hand once sales and recorded KG losses are counted. */
+  cleared: boolean;
 };
 
-export function salesProgress(params: { orderedKg: DecimalInput; receivedKg: DecimalInput; soldKg: DecimalInput }): SalesProgress {
+export function salesProgress(params: {
+  orderedKg: DecimalInput;
+  receivedKg: DecimalInput;
+  soldKg: DecimalInput;
+  lostKg?: DecimalInput;
+}): SalesProgress {
   const ordered = dec(params.orderedKg);
   const received = dec(params.receivedKg);
   const sold = dec(params.soldKg).greaterThan(0) ? dec(params.soldKg) : dec(0);
+  const lost = params.lostKg !== undefined && dec(params.lostKg).greaterThan(0) ? dec(params.lostKg) : dec(0);
   const partlyReceived = received.lessThan(ordered);
   const total = partlyReceived ? ordered : received;
-  const remaining = total.minus(sold).greaterThan(0) ? total.minus(sold) : dec(0);
+  // Remaining = Received − Sold − Lost. A loss clears stock but is never a sale.
+  const left = total.minus(sold).minus(lost);
+  const remaining = left.greaterThan(0) ? left : dec(0);
   const pct = total.greaterThan(0) ? Math.min(100, Number(sold.dividedBy(total).times(100))) : 0;
-  const soldOut = sold.greaterThan(0) && !partlyReceived && remaining.lessThan('0.5');
+  const clearancePct = total.greaterThan(0) ? Math.min(100, Number(sold.plus(lost).dividedBy(total).times(100))) : 0;
+  const cleared = sold.plus(lost).greaterThan(0) && !partlyReceived && remaining.lessThan('0.005');
+  // With a loss recorded, the sales share stays the true one (99.80%), never 100.
+  const soldOut = sold.greaterThan(0) && !partlyReceived && remaining.lessThan('0.5') && lost.isZero();
   const state: SalesProgressState = sold.isZero() ? 'none' : soldOut ? 'soldOut' : pct >= 90 ? 'nearly' : 'partial';
   // Two decimals, as sold (client, 5 Dec): 64.49%, never rounded to 64% or up to 100%.
   const shown = soldOut ? '100.00' : sold.isZero() ? '0.00' : Math.min(99.99, Math.max(0.01, Math.round(pct * 100) / 100)).toFixed(2);
@@ -53,5 +71,9 @@ export function salesProgress(params: { orderedKg: DecimalInput; receivedKg: Dec
     partlyReceived,
     pctOfReceived: partlyReceived && received.greaterThan(0) ? Math.min(100, Number(sold.dividedBy(received).times(100))) : null,
     state,
+    lostKg: Number(lost),
+    clearancePct,
+    clearanceLabel: `${cleared ? '100.00' : sold.plus(lost).isZero() ? '0.00' : Math.min(99.99, Math.max(0.01, Math.round(clearancePct * 100) / 100)).toFixed(2)}%`,
+    cleared,
   };
 }

@@ -12,12 +12,15 @@ import {
   SETTLEMENT_STATUS_META,
   INCOTERM_LABELS,
   SHIPMENT_STATUSES_LANDED,
+  KG_LOSS_REASON_LABELS,
 } from '@/lib/constants';
 import { prisma, transaction } from '@/lib/db';
 import { dec, toMoney } from '@/lib/money';
 import { getShipmentSettlement } from '@/lib/services/shipment';
 import { getShipmentProfitability, getShipmentExpenseSplit } from '@/lib/services/profitability';
 import { salesProgress } from '@/lib/shipment-progress';
+import { listKgLosses } from '@/lib/services/kg-loss';
+import { RecordKgLossButton, KgLossRowActions, type KgLossChoice } from '@/app/(app)/shipments/[id]/kg-loss';
 import { ShipmentOverview, type OverviewFinance } from '@/app/(app)/shipments/[id]/shipment-overview';
 import { DualAmount } from '@/components/shared/dual-amount';
 import { effectiveLocalRate } from '@/lib/purchase-fx';
@@ -30,7 +33,7 @@ import { getBatchStock } from '@/lib/services/stock';
 import { getWarehouseChoices } from '@/lib/services/container-warehouse';
 import { ChangeWarehouseButton } from '@/app/(app)/shipments/[id]/change-warehouse';
 import { warehouseScope } from '@/lib/auth/scope';
-import { formatMoney, formatQuantityKg, formatQuantityMt, formatDate, formatDateTime, formatRate, toDateInputValue } from '@/lib/format';
+import { formatMoney, formatQuantityKg, formatQuantityMt, formatDate, formatDateTime, formatRate, toDateInputValue, companyToday } from '@/lib/format';
 import { PageHeader } from '@/components/shared/page-header';
 import { Metric, MetricGrid, DetailRow } from '@/components/shared/stat-card';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
@@ -373,6 +376,7 @@ export default async function ShipmentDetailPage({ params }: { params: Promise<{
             grossProfitLocal: costSheet.grossProfitLocal,
             soldKg: costSheet.soldKg,
             periodCostsLocal: profit?.otherCostsLocal ?? dec(0),
+            kgLossLocal: total((r) => r.kgLossLocal),
             overheadLocal: total((r) => r.allocatedOverheadLocal),
           }),
         };
@@ -385,19 +389,59 @@ export default async function ShipmentDetailPage({ params }: { params: Promise<{
   const quantityKg = records.reduce((t, r) => t.plus(dec(r.quantityKg)), dec(0));
 
   // The one sales progress, from the order's containers (shipment-progress.ts).
-  const [qty, onHand, expenseSplit] = await Promise.all([
+  const canAdjust = can(user, PERMISSIONS.INVENTORY_ADJUST);
+  const scopedWarehouses = warehouseScope(user);
+  const [qty, onHand, expenseSplit, kgLosses, lossStock] = await Promise.all([
     prisma.batch.aggregate({
       where: { companyId, shipmentId: { in: ids }, status: 'ACTIVE' },
       _sum: { orderedQuantityKg: true, receivedQuantityKg: true, soldQuantityKg: true },
     }),
     prisma.inventoryBalance.aggregate({ where: { companyId, batch: { shipmentId: { in: ids } } }, _sum: { onHandKg: true } }),
     showProfit && showCost ? getShipmentExpenseSplit(companyId, ids) : Promise.resolve([]),
+    listKgLosses({ companyId, purchaseContractId: shipment.purchaseContract.id, includeReversed: true }),
+    // Where a loss can come from: each batch of the order with coffee free in a warehouse.
+    canAdjust
+      ? prisma.inventoryBalance.findMany({
+          where: {
+            companyId,
+            availableKg: { gt: 0 },
+            batch: { purchaseContractId: shipment.purchaseContract.id, status: 'ACTIVE' },
+            ...(scopedWarehouses ? { warehouseId: { in: scopedWarehouses } } : {}),
+          },
+          orderBy: [{ batch: { batchNumber: 'asc' } }],
+          select: {
+            batchId: true,
+            warehouseId: true,
+            availableKg: true,
+            warehouse: { select: { name: true } },
+            batch: { select: { batchNumber: true, item: { select: { itemName: true } }, container: { select: { containerNumber: true } } } },
+          },
+        })
+      : Promise.resolve([]),
   ]);
+  const postedLosses = kgLosses.filter((l) => l.status === 'POSTED');
+  const lossCost =
+    showCost && lossStock.length
+      ? new Map((await getBatchCostings({ companyId, batchIds: [...new Set(lossStock.map((b) => b.batchId))] })).map((c) => [c.batchId, c.landedPerKgLocal]))
+      : new Map<string, unknown>();
+  const lossChoices: KgLossChoice[] = lossStock.map((b) => ({
+    batchId: b.batchId,
+    warehouseId: b.warehouseId,
+    batchNumber: b.batch.batchNumber,
+    itemName: b.batch.item.itemName,
+    containerNumber: b.batch.container?.containerNumber ?? null,
+    warehouseName: b.warehouse.name,
+    availableKg: dec(b.availableKg).toString(),
+    costPerKgLocal: lossCost.has(b.batchId) ? dec(lossCost.get(b.batchId) as string).toString() : null,
+  }));
+  const freeKg = new Map(lossStock.map((b) => [`${b.batchId}:${b.warehouseId}`, dec(b.availableKg)]));
+  const todayInput = toDateInputValue(companyToday(user.activeCompany.timezone));
   const stockFigures = {
     orderedKg: dec(qty._sum.orderedQuantityKg ?? 0),
     receivedKg: dec(qty._sum.receivedQuantityKg ?? 0),
     soldKg: dec(qty._sum.soldQuantityKg ?? 0),
     onHandKg: dec(onHand._sum.onHandKg ?? 0),
+    lostKg: postedLosses.reduce((t, l) => t.plus(l.quantityKg), dec(0)),
   };
   const progress = salesProgress(stockFigures);
   const overviewFinance: OverviewFinance | null =
@@ -413,6 +457,7 @@ export default async function ShipmentDetailPage({ params }: { params: Promise<{
           soldPurchaseLocal: total((r) => r.soldPurchaseCostLocal),
           cogsLocal: total((r) => r.allocatedLandedCostLocal),
           periodCostsLocal: total((r) => r.otherCostsLocal),
+          kgLossLocal: total((r) => r.kgLossLocal),
           profitLocal: total((r) => r.netProfitLocal),
           marginPct: profit && profit.salesRevenueLocal.greaterThan(0) ? profit.netMarginPct : null,
           split: expenseSplit,
@@ -475,6 +520,16 @@ export default async function ShipmentDetailPage({ params }: { params: Promise<{
                   Add shipment expense
                 </Link>
               </Button>
+            ) : null}
+            {canAdjust && shipment.purchaseContract.status === 'POSTED' ? (
+              <RecordKgLossButton
+                shipmentId={shipment.id}
+                reference={shipment.purchaseContract.contractReference}
+                companyName={user.activeCompany.name}
+                currency={local}
+                today={todayInput}
+                choices={lossChoices}
+              />
             ) : null}
             <ShipmentWorkflow
             shipmentId={shipment.id}
@@ -1083,6 +1138,98 @@ export default async function ShipmentDetailPage({ params }: { params: Promise<{
           </CardContent>
         </Card>
       </div>
+
+      <Card data-testid="kg-loss-records">
+        <CardHeader>
+          <CardTitle id="kg-loss" className="scroll-mt-24">KG Loss Records</CardTitle>
+          <CardDescription>
+            Weight lost from this shipment&rsquo;s stock — moisture, drying, handling. Out of stock and into KG Loss Expense at each batch&rsquo;s landed cost; never a sale.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          {kgLosses.length === 0 ? (
+            <p className="py-4 text-center text-xs text-ink-subtle">No KG loss recorded on this shipment.</p>
+          ) : (
+            <TableWrap>
+              <Table>
+                <THead>
+                  <TR className="hover:bg-transparent">
+                    <TH>No.</TH>
+                    <TH>Date</TH>
+                    <TH>Item / batch</TH>
+                    <TH>Container</TH>
+                    <TH>Warehouse</TH>
+                    <TH numeric>KG lost</TH>
+                    {showCost ? <TH numeric>Cost / KG ({local})</TH> : null}
+                    {showCost ? <TH numeric>Total ({local})</TH> : null}
+                    <TH>Reason</TH>
+                    <TH>By</TH>
+                    {canAdjust ? <TH /> : null}
+                  </TR>
+                </THead>
+                <TBody>
+                  {kgLosses.map((l) => {
+                    const deleted = l.status !== 'POSTED';
+                    return (
+                      <TR key={l.id} className={deleted ? 'text-ink-subtle line-through decoration-ink-subtle/50' : undefined} data-testid={`kg-loss-row-${l.lossNumber}`}>
+                        <TD className="whitespace-nowrap font-medium">{l.lossNumber}</TD>
+                        <TD className="whitespace-nowrap">{formatDate(l.lossDate)}</TD>
+                        <TD>
+                          {l.batchNumber}
+                          <span className="block text-xs text-ink-muted">{l.itemName}</span>
+                        </TD>
+                        <TD>{l.containerNumber ?? '—'}</TD>
+                        <TD>{l.warehouseName}</TD>
+                        <TD numeric>{formatQuantityKg(l.quantityKg)}</TD>
+                        {showCost ? <TD numeric>{l.costPerKgLocal.toFixed(4)}</TD> : null}
+                        {showCost ? <TD numeric>{formatMoney(l.amountLocal, local)}</TD> : null}
+                        <TD>
+                          {KG_LOSS_REASON_LABELS[l.reason]}
+                          {l.remarks ? <span className="block text-xs text-ink-muted">{l.remarks}</span> : null}
+                          {deleted ? <span className="block text-xs no-underline">Deleted{l.reversalReason ? ` — ${l.reversalReason}` : ''}</span> : null}
+                        </TD>
+                        <TD className="text-xs text-ink-muted">{l.createdBy}</TD>
+                        {canAdjust ? (
+                          <TD>
+                            {deleted ? null : (
+                              <KgLossRowActions
+                                id={l.id}
+                                lossNumber={l.lossNumber}
+                                batchNumber={l.batchNumber}
+                                quantityKg={l.quantityKg.toString()}
+                                maxKg={l.quantityKg.plus(freeKg.get(`${l.batchId}:${l.warehouseId}`) ?? 0).toString()}
+                                lossDate={toDateInputValue(l.lossDate)}
+                                reason={l.reason}
+                                remarks={l.remarks}
+                                today={todayInput}
+                              />
+                            )}
+                          </TD>
+                        ) : null}
+                      </TR>
+                    );
+                  })}
+                </TBody>
+                {postedLosses.length ? (
+                  <TFoot>
+                    <tr>
+                      <TD colSpan={5}>Total KG loss</TD>
+                      <TD numeric data-testid="kg-loss-records-total-kg">{formatQuantityKg(stockFigures.lostKg)}</TD>
+                      {showCost ? <TD /> : null}
+                      {showCost ? (
+                        <TD numeric data-testid="kg-loss-records-total-amount">
+                          {formatMoney(postedLosses.reduce((t, l) => t.plus(l.amountLocal), dec(0)), local)}
+                        </TD>
+                      ) : null}
+                      <TD colSpan={canAdjust ? 3 : 2} />
+                    </tr>
+                  </TFoot>
+                ) : null}
+              </Table>
+            </TableWrap>
+          )}
+        </CardContent>
+      </Card>
 
       <Card>
         <CardHeader>
