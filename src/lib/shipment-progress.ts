@@ -59,7 +59,8 @@ export function salesProgress(params: {
   const cleared = sold.plus(lost).greaterThan(0) && !partlyReceived && remaining.lessThan('0.005');
   // With a loss recorded, the sales share stays the true one (99.80%), never 100.
   const soldOut = sold.greaterThan(0) && !partlyReceived && remaining.lessThan('0.5') && lost.isZero();
-  const state: SalesProgressState = sold.isZero() ? 'none' : soldOut ? 'soldOut' : pct >= 90 ? 'nearly' : 'partial';
+  // Cleared by sales and recorded KG loss: the shipment is complete (client, 11 Dec), though the sales share stays the true one.
+  const state: SalesProgressState = sold.isZero() ? 'none' : soldOut || cleared ? 'soldOut' : pct >= 90 ? 'nearly' : 'partial';
   // Two decimals, as sold (client, 5 Dec): 64.49%, never rounded to 64% or up to 100%.
   const shown = soldOut ? '100.00' : sold.isZero() ? '0.00' : Math.min(99.99, Math.max(0.01, Math.round(pct * 100) / 100)).toFixed(2);
   return {

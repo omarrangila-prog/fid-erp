@@ -183,7 +183,7 @@ describe('KG loss — the client example (44.42 + 38.66 KG)', () => {
 
     const progress = (await getOrderSalesProgress(companyId)).get(contractId)!;
     expect(progress.pctLabel).toBe('99.80%');
-    expect(progress.state).not.toBe('soldOut');
+    expect(progress.state).toBe('soldOut');
     expect(progress.lostKg.toFixed(2)).toBe('83.08');
     expect(progress.remainingKg).toBe(0);
     expect(progress.cleared).toBe(true);

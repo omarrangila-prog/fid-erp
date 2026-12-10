@@ -11,7 +11,7 @@ import { RowActions, viewAction } from '@/components/shared/row-actions';
 import { Badge, StatusBadge } from '@/components/ui/badge';
 import { SHIPMENT_STATUS_META, DOCUMENT_STATUS_META, SETTLEMENT_STATUS_META, type BadgeTone } from '@/lib/constants';
 import { EtaDialog } from '@/app/(app)/loading/eta-dialog';
-import { SalesProgressBar } from '@/components/shared/sales-progress';
+import { SalesProgressBar, salesProgressLabel } from '@/components/shared/sales-progress';
 import { formatQuantityKg } from '@/lib/format';
 import type { SalesProgress } from '@/lib/shipment-progress';
 
@@ -158,7 +158,7 @@ export function ShipmentsClient({
       header: 'Sales progress',
       mobile: 'meta',
       sortValue: (r) => r.progress.pct,
-      exportValue: (r) => (r.progress.state === 'none' ? 'No Sales Yet' : r.progress.state === 'soldOut' ? 'Sold Out' : `${r.progress.pctLabel} Sold`),
+      exportValue: (r) => salesProgressLabel(r.progress),
       cell: (r) => <SalesProgressBar progress={r.progress} size="sm" className="min-w-40" />,
     },
     {

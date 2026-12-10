@@ -2,6 +2,13 @@ import { formatQuantityKg } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import type { SalesProgress } from '@/lib/shipment-progress';
 
+/** "Sold Out", or "100% Completed" once a KG loss cleared what sales left; otherwise the share sold. */
+export function salesProgressLabel(p: SalesProgress): string {
+  if (p.state === 'none') return 'No Sales Yet';
+  if (p.state === 'soldOut') return p.lostKg > 0 ? '100% Completed' : 'Sold Out';
+  return `${p.pctLabel} Sold`;
+}
+
 const BAR: Record<SalesProgress['state'], string> = {
   none: 'bg-ink-subtle/40',
   partial: 'bg-sky-500',
@@ -26,8 +33,8 @@ export function SalesProgressBar({
   className?: string;
 }) {
   const p = progress;
-  const label = p.state === 'none' ? 'No Sales Yet' : p.state === 'soldOut' ? 'Sold Out' : `${p.pctLabel} Sold`;
   const lossShown = p.lostKg > 0;
+  const label = salesProgressLabel(p);
   return (
     <div className={cn('min-w-[8rem]', className)} data-testid="sales-progress" data-state={p.state}>
       <div className="flex items-baseline justify-between gap-2">
@@ -55,11 +62,11 @@ export function SalesProgressBar({
         aria-label="Share of the shipment sold"
       >
         <span className={cn('block h-full rounded-full', BAR[p.state])} style={{ width: `${p.state === 'soldOut' ? 100 : p.pct}%` }} />
-        {lossShown ? <span className="block h-full bg-amber-400" style={{ width: `${Math.max(0, p.clearancePct - p.pct)}%` }} /> : null}
+        {lossShown && p.state !== 'soldOut' ? <span className="block h-full bg-amber-400" style={{ width: `${Math.max(0, p.clearancePct - p.pct)}%` }} /> : null}
       </div>
       {lossShown ? (
         <span className="mt-0.5 block text-[11px] text-ink-subtle" data-testid="clearance">
-          {formatQuantityKg(p.lostKg)} lost · {p.cleared ? '100% Cleared' : `${p.clearanceLabel} cleared`}
+          {p.cleared ? `${p.pctLabel} sold · ${formatQuantityKg(p.lostKg)} lost` : `${formatQuantityKg(p.lostKg)} lost · ${p.clearanceLabel} cleared`}
         </span>
       ) : null}
       {p.partlyReceived && p.totalKg > 0 ? (
