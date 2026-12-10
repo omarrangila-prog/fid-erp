@@ -14,6 +14,8 @@ export type OverviewFinance = {
   purchaseLocal: Decimal;
   expensesLocal: Decimal;
   soldExpenseLocal: Decimal;
+  /** The shipment expenses carried by KG written off as lost (inside KG Loss Expense, not counted again). */
+  lostExpenseLocal: Decimal;
   remainingExpenseLocal: Decimal;
   revenueLocal: Decimal;
   soldPurchaseLocal: Decimal;
@@ -68,7 +70,15 @@ export function ShipmentOverview({
     f ? <DualAmount amount={v} currency={f.local} localCurrency={f.local} rateLocalPerUsd={f.rateLocalPerUsd} rateSource="Management equivalent at this order's USD rate" /> : null;
   const noSales = progress.state === 'none';
   const loss = f ? f.profitLocal.isNegative() : false;
-  const splitTotal = f ? f.split.reduce((t, s) => ({ total: t.total.plus(s.totalLocal), sold: t.sold.plus(s.soldLocal), rem: t.rem.plus(s.remainingLocal) }), { total: dec(0), sold: dec(0), rem: dec(0) }) : null;
+  const splitTotal = f
+    ? f.split.reduce(
+        (t, s) => ({ total: t.total.plus(s.totalLocal), sold: t.sold.plus(s.soldLocal), lost: t.lost.plus(s.lostLocal), rem: t.rem.plus(s.remainingLocal) }),
+        { total: dec(0), sold: dec(0), lost: dec(0), rem: dec(0) },
+      )
+    : null;
+  const hasLoss = Boolean(f && !f.lostExpenseLocal.isZero());
+  // Sold + lost: the share of the shipment's expenses used up — 100% once nothing is left.
+  const usedPct = f && f.expensesLocal.greaterThan(0) ? f.soldExpenseLocal.plus(f.lostExpenseLocal).dividedBy(f.expensesLocal).times(100) : null;
   const rateMix = f && splitTotal ? splitTotal.sold.minus(f.soldExpenseLocal) : dec(0);
 
   return (
@@ -115,6 +125,14 @@ export function ShipmentOverview({
               <Figure label="Purchase cost">{money(f.purchaseLocal)}</Figure>
               <Figure label="Shipment expenses">{money(f.expensesLocal)}</Figure>
               <Figure label="Expense on sold stock" testId="overview-sold-expense">{money(f.soldExpenseLocal)}</Figure>
+              {hasLoss ? (
+                <Figure label="Expense on lost KG (in KG Loss Expense)" testId="overview-lost-expense">{money(f.lostExpenseLocal)}</Figure>
+              ) : null}
+              {hasLoss ? (
+                <Figure label={`Expense used — sold + lost${usedPct ? ` (${formatPercent(usedPct.greaterThan('99.995') ? dec(100) : usedPct)})` : ''}`} testId="overview-used-expense">
+                  {money(f.soldExpenseLocal.plus(f.lostExpenseLocal))}
+                </Figure>
+              ) : null}
               <Figure label="Expense still with stock" tone="muted" testId="overview-remaining-expense">{money(f.remainingExpenseLocal)}</Figure>
             </dl>
           </Card>
@@ -140,6 +158,7 @@ export function ShipmentOverview({
                     <TH>Category</TH>
                     <TH numeric>Total expense</TH>
                     <TH numeric>On sold stock</TH>
+                    {hasLoss ? <TH numeric>On lost KG</TH> : null}
                     <TH numeric>Still with stock</TH>
                   </TR>
                 </THead>
@@ -149,6 +168,7 @@ export function ShipmentOverview({
                       <TD>{s.category}</TD>
                       <TD numeric>{formatMoney(s.totalLocal, f.local)}</TD>
                       <TD numeric>{formatMoney(s.soldLocal, f.local)}</TD>
+                      {hasLoss ? <TD numeric>{formatMoney(s.lostLocal, f.local)}</TD> : null}
                       <TD numeric className="text-ink-muted">{formatMoney(s.remainingLocal, f.local)}</TD>
                     </TR>
                   ))}
@@ -159,6 +179,7 @@ export function ShipmentOverview({
                       <TD>Total</TD>
                       <TD numeric>{formatMoney(splitTotal.total, f.local)}</TD>
                       <TD numeric>{formatMoney(splitTotal.sold, f.local)}</TD>
+                      {hasLoss ? <TD numeric>{formatMoney(splitTotal.lost, f.local)}</TD> : null}
                       <TD numeric>{formatMoney(splitTotal.rem, f.local)}</TD>
                     </tr>
                   </TFoot>
@@ -167,6 +188,12 @@ export function ShipmentOverview({
             </TableWrap>
             <ul className="space-y-0.5 px-4 text-xs text-ink-subtle" data-testid="overview-working">
               <li>Each container carries its own share of the expenses; the share on the KG sold goes to the sold stock, the rest stays with the stock.</li>
+              {hasLoss ? (
+                <li>
+                  The share on the KG lost, {formatMoney(f.lostExpenseLocal, f.local)}, is used up with them: it is inside the KG Loss Expense
+                  {f.kgLossLocal.isZero() ? '' : ` (${formatMoney(f.kgLossLocal, f.local)} with their purchase cost)`}, deducted once from the profit.
+                </li>
+              ) : null}
               <li>
                 Cost of sold stock {formatMoney(f.soldPurchaseLocal, f.local)} + {formatMoney(f.soldExpenseLocal, f.local)} = {formatMoney(f.cogsLocal, f.local)} landed
                 cost · Sales {formatMoney(f.revenueLocal, f.local)} − {formatMoney(f.cogsLocal, f.local)}

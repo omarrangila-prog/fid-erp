@@ -452,6 +452,7 @@ export default async function ShipmentDetailPage({ params }: { params: Promise<{
           purchaseLocal: total((r) => r.goodsCostLocal),
           expensesLocal: total((r) => r.capitalisedCostLocal),
           soldExpenseLocal: total((r) => r.soldExpenseLocal),
+          lostExpenseLocal: total((r) => r.lostExpenseLocal),
           remainingExpenseLocal: total((r) => r.remainingExpenseLocal),
           revenueLocal: total((r) => r.salesRevenueLocal),
           soldPurchaseLocal: total((r) => r.soldPurchaseCostLocal),

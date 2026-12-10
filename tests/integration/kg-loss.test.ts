@@ -6,7 +6,7 @@ import { createSalesInvoice, postSalesInvoice } from '@/lib/services/sales';
 import { computeInventorySplit, restateInventorySplit } from '@/lib/services/inventory-split';
 import { recordKgLosses, updateKgLoss, reverseKgLoss, listKgLosses } from '@/lib/services/kg-loss';
 import { getBatchCostings } from '@/lib/services/landed-cost';
-import { getOrderSalesProgress, getShipmentProfitability } from '@/lib/services/profitability';
+import { getOrderSalesProgress, getShipmentProfitability, getShipmentExpenseSplit } from '@/lib/services/profitability';
 import { getShipmentProfitList } from '@/lib/services/pnl-by-shipment';
 import { getProfitAndLoss } from '@/lib/services/reports';
 import { getReceivables } from '@/lib/services/receivables';
@@ -210,7 +210,15 @@ describe('KG loss — the client example (44.42 + 38.66 KG)', () => {
       expect(r.remainingQuantityKg.toFixed(3)).toBe('0.000');
       // The lost KG's share of the shipment costs left the shelf with them.
       expect(r.remainingExpenseLocal.abs().lessThan('0.05')).toBe(true);
+      // Sold + lost = 100% of the shipment expenses, each counted once.
+      expect(r.soldExpenseLocal.plus(r.lostExpenseLocal).minus(r.capitalisedCostLocal).abs().lessThan('0.05')).toBe(true);
+      expect(r.lostExpenseLocal.greaterThan(0)).toBe(true);
     }
+    const ids = [...new Set(mine.map((r) => r.shipmentId))];
+    const split = await getShipmentExpenseSplit(companyId, ids);
+    const s = split.reduce((t, x) => ({ total: t.total.plus(x.totalLocal), used: t.used.plus(x.soldLocal).plus(x.lostLocal), rem: t.rem.plus(x.remainingLocal) }), { total: dec(0), used: dec(0), rem: dec(0) });
+    expect(s.rem.abs().lessThan('0.05')).toBe(true);
+    expect(s.used.minus(s.total).abs().lessThan('0.05')).toBe(true);
 
     const list = await getShipmentProfitList({ companyId, from: utcDate('2026-01-01'), to: utcDate('2026-12-31') });
     const row = list.rows.find((r) => r.contractId === contractId)!;

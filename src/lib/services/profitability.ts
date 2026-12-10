@@ -109,6 +109,9 @@ export type ShipmentProfitability = {
   /** Their landed cost — the KG Loss Expense of this shipment, counted once, outside cost of sales. */
   kgLossUsd: Decimal;
   kgLossLocal: Decimal;
+  /** Of that, the shipment expenses the lost KG carried — so sold + lost + still in stock = 100% of the expenses. */
+  lostExpenseUsd: Decimal;
+  lostExpenseLocal: Decimal;
 };
 
 type RawRow = {
@@ -206,6 +209,8 @@ function shape(row: RawRow, poUsd = false): ShipmentProfitability {
     lostQuantityKg,
     kgLossUsd,
     kgLossLocal,
+    lostExpenseUsd,
+    lostExpenseLocal,
     shipmentId: row.shipmentId,
     shipmentNumber: row.shipmentNumber,
     jobNumber: row.jobNumber,
@@ -1030,15 +1035,20 @@ export type ShipmentExpenseSplit = {
   totalLocal: Decimal;
   soldLocal: Decimal;
   remainingLocal: Decimal;
+  /** The share carried by KG written off as lost: used up with them, inside KG Loss Expense. */
+  lostLocal: Decimal;
 };
 
 export async function getShipmentExpenseSplit(companyId: string, shipmentIds: string[]): Promise<ShipmentExpenseSplit[]> {
   if (shipmentIds.length === 0) return [];
-  const rows = await prisma.$queryRaw<Array<{ category: string; total: string; sold: string }>>`
+  const rows = await prisma.$queryRaw<Array<{ category: string; total: string; sold: string; lost: string | null }>>`
     SELECT ec."name" AS category,
            SUM(sh."amountUsd" * e."amountLocal" / NULLIF(e."amountUsd", 0))::text AS total,
            SUM(sh."amountUsd" * e."amountLocal" / NULLIF(e."amountUsd", 0)
-               * b."soldQuantityKg" / NULLIF(b."orderedQuantityKg", 0))::text AS sold
+               * b."soldQuantityKg" / NULLIF(b."orderedQuantityKg", 0))::text AS sold,
+           SUM(sh."amountUsd" * e."amountLocal" / NULLIF(e."amountUsd", 0)
+               * COALESCE((SELECT SUM(kl."quantityKg") FROM kg_losses kl WHERE kl."batchId" = b."id" AND kl."status" = 'POSTED'), 0)
+               / NULLIF(b."orderedQuantityKg", 0))::text AS lost
       FROM expense_batch_shares sh
       JOIN expenses e ON e."id" = sh."expenseId"
       JOIN expense_categories ec ON ec."id" = e."expenseCategoryId"
@@ -1051,7 +1061,8 @@ export async function getShipmentExpenseSplit(companyId: string, shipmentIds: st
   return rows.map((r) => {
     const totalLocal = toMoney(r.total ?? 0);
     const soldLocal = toMoney(r.sold ?? 0);
-    return { category: r.category, totalLocal, soldLocal, remainingLocal: toMoney(totalLocal.minus(soldLocal)) };
+    const lostLocal = toMoney(r.lost ?? 0);
+    return { category: r.category, totalLocal, soldLocal, lostLocal, remainingLocal: toMoney(totalLocal.minus(soldLocal).minus(lostLocal)) };
   });
 }
 
