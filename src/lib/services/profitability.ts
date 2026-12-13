@@ -112,6 +112,14 @@ export type ShipmentProfitability = {
   /** Of that, the shipment expenses the lost KG carried — so sold + lost + still in stock = 100% of the expenses. */
   lostExpenseUsd: Decimal;
   lostExpenseLocal: Decimal;
+  /** KG sent to the roaster (roasting.ts): they left this shipment as roasted coffee, neither sold nor lost. */
+  roastedQuantityKg: Decimal;
+  /** Their landed cost, carried into the roasted coffee's cost. */
+  roastedCostUsd: Decimal;
+  roastedCostLocal: Decimal;
+  /** Of that, the shipment expenses those KG carried into the roasted coffee. */
+  roastedExpenseUsd: Decimal;
+  roastedExpenseLocal: Decimal;
 };
 
 type RawRow = {
@@ -150,6 +158,11 @@ type RawRow = {
   kgLossLocal: string;
   lostGoodsLocal: string;
   lostGoodsUsd: string;
+  roastedKg: string;
+  roastedUsd: string;
+  roastedLocal: string;
+  roastedGoodsLocal: string;
+  roastedGoodsUsd: string;
 };
 
 /**
@@ -199,13 +212,28 @@ function shape(row: RawRow, poUsd = false): ShipmentProfitability {
       ? toMoney(lostExpenseLocal.dividedBy(orderRate))
       : toMoney(kgLossUsd.minus(toMoney(row.lostGoodsUsd)));
 
+  // The KG roasted, the same way: their goods and the expenses they carried into the roasted coffee.
+  const roastedQuantityKg = toQuantity(row.roastedKg ?? 0);
+  const roastedCostLocal = toMoney(row.roastedLocal ?? 0);
+  const roastedCostUsd = usdOf(row.roastedUsd ?? '0', row.roastedLocal ?? '0');
+  const roastedExpenseLocal = toMoney(roastedCostLocal.minus(toMoney(row.roastedGoodsLocal ?? 0)));
+  const roastedExpenseUsd =
+    poUsd && orderRate.greaterThan(0)
+      ? toMoney(roastedExpenseLocal.dividedBy(orderRate))
+      : toMoney(roastedCostUsd.minus(toMoney(row.roastedGoodsUsd ?? 0)));
+
   return {
     soldPurchaseCostUsd,
     soldPurchaseCostLocal,
     soldExpenseUsd,
     soldExpenseLocal,
-    remainingExpenseUsd: toMoney(capitalisedCostUsd.minus(soldExpenseUsd).minus(lostExpenseUsd)),
-    remainingExpenseLocal: toMoney(capitalisedCostLocal.minus(soldExpenseLocal).minus(lostExpenseLocal)),
+    remainingExpenseUsd: toMoney(capitalisedCostUsd.minus(soldExpenseUsd).minus(lostExpenseUsd).minus(roastedExpenseUsd)),
+    remainingExpenseLocal: toMoney(capitalisedCostLocal.minus(soldExpenseLocal).minus(lostExpenseLocal).minus(roastedExpenseLocal)),
+    roastedQuantityKg,
+    roastedCostUsd,
+    roastedCostLocal,
+    roastedExpenseUsd,
+    roastedExpenseLocal,
     lostQuantityKg,
     kgLossUsd,
     kgLossLocal,
@@ -225,7 +253,7 @@ function shape(row: RawRow, poUsd = false): ShipmentProfitability {
     purchaseQuantityKg,
     receivedQuantityKg: toQuantity(row.receivedKg),
     soldQuantityKg,
-    remainingQuantityKg: toQuantity(purchaseQuantityKg.minus(soldQuantityKg).minus(lostQuantityKg)),
+    remainingQuantityKg: toQuantity(purchaseQuantityKg.minus(soldQuantityKg).minus(lostQuantityKg).minus(roastedQuantityKg)),
     bags: Number(row.bags),
     goodsCostUsd,
     capitalisedCostUsd,
@@ -392,6 +420,23 @@ export async function getShipmentProfitability(params: {
       COALESCE((SELECT SUM(kl."quantityKg" * b."purchaseCostUsd" / NULLIF(b."orderedQuantityKg", 0))
                   FROM kg_losses kl JOIN batches b ON b."id" = kl."batchId"
                  WHERE b."shipmentId" = s."id" AND kl."status" = 'POSTED'), 0)::text AS "lostGoodsUsd",
+      -- KG sent to the roaster (roasting.ts): out of this shipment's stock into
+      -- roasted coffee, at the same landed cost per KG. Neither sold nor lost.
+      COALESCE((SELECT SUM(rb."inputKg") FROM roasting_batches rb JOIN batches b ON b."id" = rb."greenBatchId"
+                 WHERE b."shipmentId" = s."id" AND rb."status" <> 'CANCELLED'), 0)::text AS "roastedKg",
+      COALESCE((SELECT SUM(rb."inputKg" * b."landedUnitCostUsd") FROM roasting_batches rb JOIN batches b ON b."id" = rb."greenBatchId"
+                 WHERE b."shipmentId" = s."id" AND rb."status" <> 'CANCELLED'), 0)::text AS "roastedUsd",
+      COALESCE((SELECT SUM(rb."inputKg"
+                           * (b."purchaseCostUsd" * COALESCE(pc."actualRateLocalPerUsd", pc."rateLocalPerUsd") + b."capitalisedCostUsd" * COALESCE(cr."rate", COALESCE(pc."actualRateLocalPerUsd", pc."rateLocalPerUsd")))
+                           / NULLIF(b."orderedQuantityKg", 0))
+                  FROM roasting_batches rb JOIN batches b ON b."id" = rb."greenBatchId"
+                 WHERE b."shipmentId" = s."id" AND rb."status" <> 'CANCELLED'), 0)::text AS "roastedLocal",
+      COALESCE((SELECT SUM(rb."inputKg" * b."purchaseCostUsd" * COALESCE(pc."actualRateLocalPerUsd", pc."rateLocalPerUsd") / NULLIF(b."orderedQuantityKg", 0))
+                  FROM roasting_batches rb JOIN batches b ON b."id" = rb."greenBatchId"
+                 WHERE b."shipmentId" = s."id" AND rb."status" <> 'CANCELLED'), 0)::text AS "roastedGoodsLocal",
+      COALESCE((SELECT SUM(rb."inputKg" * b."purchaseCostUsd" / NULLIF(b."orderedQuantityKg", 0))
+                  FROM roasting_batches rb JOIN batches b ON b."id" = rb."greenBatchId"
+                 WHERE b."shipmentId" = s."id" AND rb."status" <> 'CANCELLED'), 0)::text AS "roastedGoodsUsd",
       COALESCE((SELECT SUM(ib."onHandKg"
                            * (b."purchaseCostUsd" * COALESCE(pc."actualRateLocalPerUsd", pc."rateLocalPerUsd") + b."capitalisedCostUsd" * COALESCE(cr."rate", COALESCE(pc."actualRateLocalPerUsd", pc."rateLocalPerUsd")))
                            / NULLIF(b."orderedQuantityKg", 0))
@@ -909,6 +954,8 @@ export type CogsLine = {
   /** The USD/MAD rate of the order the sold coffee came from: management dollars are stated at it. */
   rateLocalPerUsd: Decimal | null;
   source: 'INVOICE' | 'CREDIT';
+  /** Green coffee as bought, or roasted (roasting.ts): the Profit and Loss shows each apart. */
+  itemForm: 'GREEN' | 'ROASTED';
 };
 
 /** Posted cost of goods sold, line by line, for the named report. */
@@ -931,6 +978,7 @@ export async function getCogsReport(params: { companyId: string; from?: Date; to
       batchId: string | null;
       revenueLocal: string;
       source: string;
+      itemForm: string | null;
     }>
   >`
     SELECT * FROM (
@@ -943,7 +991,8 @@ export async function getCogsReport(params: { companyId: string; from?: Date; to
              sil."costTotalUsd"::text AS "cogsUsd",
              sil."batchId",
              (CASE WHEN si."currency" = co."localCurrency" THEN sil."lineTotal" ELSE sil."lineTotalUsd" * si."rateLocalPerUsd" END)::text AS "revenueLocal",
-             'INVOICE'::text AS source
+             'INVOICE'::text AS source,
+             ci."form"::text AS "itemForm"
         FROM sales_invoice_lines sil
         JOIN sales_invoices si ON si."id" = sil."salesInvoiceId"
         JOIN customers c ON c."id" = si."customerId"
@@ -967,7 +1016,8 @@ export async function getCogsReport(params: { companyId: string; from?: Date; to
              (-cnl."costTotalUsd")::text AS "cogsUsd",
              cnl."batchId",
              (-(CASE WHEN cn."currency" = co."localCurrency" THEN cnl."lineTotal" ELSE cnl."lineTotalUsd" * cn."rateLocalPerUsd" END))::text AS "revenueLocal",
-             'CREDIT'::text AS source
+             'CREDIT'::text AS source,
+             ci."form"::text AS "itemForm"
         FROM credit_note_lines cnl
         JOIN credit_notes cn ON cn."id" = cnl."creditNoteId"
         JOIN customers c ON c."id" = cn."customerId"
@@ -1017,6 +1067,7 @@ export async function getCogsReport(params: { companyId: string; from?: Date; to
       grossProfitLocal: toMoney(revenueLocal.minus(cogsLocal)),
       rateLocalPerUsd: batchCosting?.rateLocalPerUsd ?? null,
       source: row.source === 'CREDIT' ? 'CREDIT' : 'INVOICE',
+      itemForm: row.itemForm === 'ROASTED' ? 'ROASTED' : 'GREEN',
     };
   });
 }
@@ -1037,18 +1088,23 @@ export type ShipmentExpenseSplit = {
   remainingLocal: Decimal;
   /** The share carried by KG written off as lost: used up with them, inside KG Loss Expense. */
   lostLocal: Decimal;
+  /** The share carried by green KG sent to the roaster: it went on into the roasted coffee's cost. */
+  roastedLocal: Decimal;
 };
 
 export async function getShipmentExpenseSplit(companyId: string, shipmentIds: string[]): Promise<ShipmentExpenseSplit[]> {
   if (shipmentIds.length === 0) return [];
-  const rows = await prisma.$queryRaw<Array<{ category: string; total: string; sold: string; lost: string | null }>>`
+  const rows = await prisma.$queryRaw<Array<{ category: string; total: string; sold: string; lost: string | null; roasted: string | null }>>`
     SELECT ec."name" AS category,
            SUM(sh."amountUsd" * e."amountLocal" / NULLIF(e."amountUsd", 0))::text AS total,
            SUM(sh."amountUsd" * e."amountLocal" / NULLIF(e."amountUsd", 0)
                * b."soldQuantityKg" / NULLIF(b."orderedQuantityKg", 0))::text AS sold,
            SUM(sh."amountUsd" * e."amountLocal" / NULLIF(e."amountUsd", 0)
                * COALESCE((SELECT SUM(kl."quantityKg") FROM kg_losses kl WHERE kl."batchId" = b."id" AND kl."status" = 'POSTED'), 0)
-               / NULLIF(b."orderedQuantityKg", 0))::text AS lost
+               / NULLIF(b."orderedQuantityKg", 0))::text AS lost,
+           SUM(sh."amountUsd" * e."amountLocal" / NULLIF(e."amountUsd", 0)
+               * COALESCE((SELECT SUM(rb."inputKg") FROM roasting_batches rb WHERE rb."greenBatchId" = b."id" AND rb."status" IN ('IN_ROASTING', 'COMPLETED')), 0)
+               / NULLIF(b."orderedQuantityKg", 0))::text AS roasted
       FROM expense_batch_shares sh
       JOIN expenses e ON e."id" = sh."expenseId"
       JOIN expense_categories ec ON ec."id" = e."expenseCategoryId"
@@ -1062,7 +1118,8 @@ export async function getShipmentExpenseSplit(companyId: string, shipmentIds: st
     const totalLocal = toMoney(r.total ?? 0);
     const soldLocal = toMoney(r.sold ?? 0);
     const lostLocal = toMoney(r.lost ?? 0);
-    return { category: r.category, totalLocal, soldLocal, lostLocal, remainingLocal: toMoney(totalLocal.minus(soldLocal).minus(lostLocal)) };
+    const roastedLocal = toMoney(r.roasted ?? 0);
+    return { category: r.category, totalLocal, soldLocal, lostLocal, roastedLocal, remainingLocal: toMoney(totalLocal.minus(soldLocal).minus(lostLocal).minus(roastedLocal)) };
   });
 }
 
@@ -1074,12 +1131,14 @@ export async function getOrderSalesProgress(companyId: string): Promise<Map<stri
     _sum: { orderedQuantityKg: true, receivedQuantityKg: true, soldQuantityKg: true },
   });
   const lost = await getLostKgByOrder(companyId);
+  const { getRoastedKgByOrder } = await import('@/lib/services/roasting');
+  const roasted = await getRoastedKgByOrder(companyId);
   return new Map(
     rows
       .filter((r) => r.purchaseContractId)
       .map((r) => [
         r.purchaseContractId as string,
-        salesProgress({ orderedKg: r._sum.orderedQuantityKg ?? 0, receivedKg: r._sum.receivedQuantityKg ?? 0, soldKg: r._sum.soldQuantityKg ?? 0, lostKg: lost.get(r.purchaseContractId as string) ?? 0 }),
+        salesProgress({ orderedKg: r._sum.orderedQuantityKg ?? 0, receivedKg: r._sum.receivedQuantityKg ?? 0, soldKg: r._sum.soldQuantityKg ?? 0, lostKg: lost.get(r.purchaseContractId as string) ?? 0, roastedKg: roasted.get(r.purchaseContractId as string) ?? 0 }),
       ]),
   );
 }

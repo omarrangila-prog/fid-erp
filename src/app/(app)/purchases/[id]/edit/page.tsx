@@ -46,7 +46,7 @@ export default async function EditPurchasePage({ params }: { params: Promise<{ i
       })
     : [];
   const lockedLines = new Set(
-    moved.map((b) => b.purchaseContractLineId ?? b.shipment.purchaseContractLineId).filter(Boolean) as string[],
+    moved.map((b) => b.purchaseContractLineId ?? b.shipment?.purchaseContractLineId).filter(Boolean) as string[],
   );
 
   /*
@@ -61,7 +61,7 @@ export default async function EditPurchasePage({ params }: { params: Promise<{ i
       orderBy: { createdAt: 'asc' },
       select: { purchaseContractLineId: true, shipmentId: true },
     });
-    for (const r of rows) if (r.purchaseContractLineId && !shipmentOfLine.has(r.purchaseContractLineId)) shipmentOfLine.set(r.purchaseContractLineId, r.shipmentId);
+    for (const r of rows) if (r.purchaseContractLineId && r.shipmentId && !shipmentOfLine.has(r.purchaseContractLineId)) shipmentOfLine.set(r.purchaseContractLineId, r.shipmentId);
   }
   const slotOfLine = new Map<string, number>();
   const slotOfKey = new Map<string, number>();

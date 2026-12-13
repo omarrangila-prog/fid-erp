@@ -10,6 +10,7 @@ import { orderUsd } from '@/lib/management-usd';
 import { getShipmentProfitability } from '@/lib/services/profitability';
 import { salesProgress } from '@/lib/shipment-progress';
 import { getLostKgByOrder } from '@/lib/services/kg-loss';
+import { getRoastedKgByOrder } from '@/lib/services/roasting';
 import { getWarehouseLabels } from '@/lib/services/stock';
 import { PageHeader } from '@/components/shared/page-header';
 import { EmptyAction } from '@/components/shared/empty-action';
@@ -40,7 +41,7 @@ export default async function ShipmentsPage() {
 
   const showCost = can(user, PERMISSIONS.PURCHASE_COST_VIEW);
   const showProfit = can(user, PERMISSIONS.PROFITS_VIEW);
-  const [shipments, warehouses, costing, profitRows, lostByOrder] = await Promise.all([
+  const [shipments, warehouses, costing, profitRows, lostByOrder, roastedByOrder] = await Promise.all([
     prisma.shipment.findMany({
       where: { companyId, purchaseContract: { status: 'POSTED' } },
       orderBy: [{ createdAt: 'asc' }, { shipmentNumber: 'asc' }],
@@ -73,6 +74,7 @@ export default async function ShipmentsPage() {
     // The same profitability every report reads: sales less the landed cost of the KG sold.
     showProfit ? getShipmentProfitability({ companyId }) : Promise.resolve([]),
     getLostKgByOrder(companyId),
+    getRoastedKgByOrder(companyId),
   ]);
 
   // The order's shipment records, in the order they were opened.
@@ -176,7 +178,7 @@ export default async function ShipmentsPage() {
       const ordered = sum(allBatches.map((b) => dec(b.orderedQuantityKg)));
       const sold = sum(allBatches.map((b) => dec(b.soldQuantityKg)));
       const received = sum(allBatches.map((b) => dec(b.receivedQuantityKg)));
-      const progress = salesProgress({ orderedKg: ordered, receivedKg: received, soldKg: sold, lostKg: lostByOrder.get(contract.id) ?? 0 });
+      const progress = salesProgress({ orderedKg: ordered, receivedKg: received, soldKg: sold, lostKg: lostByOrder.get(contract.id) ?? 0, roastedKg: roastedByOrder.get(contract.id) ?? 0 });
       const pnl = profitRows.filter((p) => p.contractId === contract.id);
       const salesLocal = sum(pnl.map((p) => p.salesRevenueLocal));
       const profitLocal = sum(pnl.map((p) => p.netProfitLocal));

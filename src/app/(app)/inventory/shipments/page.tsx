@@ -32,8 +32,10 @@ export default async function ShipmentStockPage() {
   // What each shipment's remaining coffee cost in the company's currency: the
   // purchase at its rate and each cost at its own, batch by batch.
   const localByShipment = new Map<string, ReturnType<typeof dec>>();
-  for (const c of costings)
+  for (const c of costings) {
+    if (!c.shipmentId) continue; // roasted coffee is not on a shipment
     localByShipment.set(c.shipmentId, (localByShipment.get(c.shipmentId) ?? dec(0)).plus(c.stockValueLocal));
+  }
 
   const totals = rows.reduce(
     (acc, r) => ({

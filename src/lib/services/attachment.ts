@@ -50,6 +50,8 @@ const ATTACHABLE: Record<string, (tx: Tx, companyId: string, id: string) => Prom
   SalesInvoice: (tx, companyId, id) => tx.salesInvoice.findFirst({ where: { id, companyId }, select: { id: true } }),
   PurchaseContract: (tx, companyId, id) => tx.purchaseContract.findFirst({ where: { id, companyId }, select: { id: true } }),
   CreditNote: (tx, companyId, id) => tx.creditNote.findFirst({ where: { id, companyId }, select: { id: true } }),
+  // The roasting bill and its receipts: on the roasting batch they belong to.
+  RoastingBatch: (tx, companyId, id) => tx.roastingBatch.findFirst({ where: { id, companyId }, select: { id: true } }),
 };
 
 /** Everything except the bytes, which are never wanted in a listing. */

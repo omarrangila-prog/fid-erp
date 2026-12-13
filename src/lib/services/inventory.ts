@@ -81,7 +81,7 @@ export type BatchTotals = {
  */
 export async function lockBatch(tx: Tx, companyId: string, batchId: string) {
   const rows = await tx.$queryRaw<
-    Array<{ id: string; batchNumber: string; itemId: string; shipmentId: string; containerId: string | null }>
+    Array<{ id: string; batchNumber: string; itemId: string; shipmentId: string | null; containerId: string | null }>
   >`
     SELECT "id", "batchNumber", "itemId", "shipmentId", "containerId"
     FROM batches

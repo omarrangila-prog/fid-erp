@@ -28,6 +28,8 @@ export type OverviewFinance = {
   profitLocal: Decimal;
   marginPct: Decimal | null;
   split: ShipmentExpenseSplit[];
+  /** The share on green KG sent to the roaster: it went on into the roasted coffee's cost (roasting.ts). */
+  roastedExpenseLocal?: Decimal;
 };
 
 function Card({ title, children, testId }: { title: string; children: React.ReactNode; testId: string }) {
@@ -62,7 +64,7 @@ export function ShipmentOverview({
   finance,
 }: {
   progress: SalesProgress;
-  stock: { orderedKg: Decimal; receivedKg: Decimal; soldKg: Decimal; onHandKg: Decimal; lostKg: Decimal };
+  stock: { orderedKg: Decimal; receivedKg: Decimal; soldKg: Decimal; onHandKg: Decimal; lostKg: Decimal; roastedKg?: Decimal };
   finance: OverviewFinance | null;
 }) {
   const f = finance;
@@ -72,11 +74,12 @@ export function ShipmentOverview({
   const loss = f ? f.profitLocal.isNegative() : false;
   const splitTotal = f
     ? f.split.reduce(
-        (t, s) => ({ total: t.total.plus(s.totalLocal), sold: t.sold.plus(s.soldLocal), lost: t.lost.plus(s.lostLocal), rem: t.rem.plus(s.remainingLocal) }),
-        { total: dec(0), sold: dec(0), lost: dec(0), rem: dec(0) },
+        (t, s) => ({ total: t.total.plus(s.totalLocal), sold: t.sold.plus(s.soldLocal), lost: t.lost.plus(s.lostLocal), roasted: t.roasted.plus(s.roastedLocal), rem: t.rem.plus(s.remainingLocal) }),
+        { total: dec(0), sold: dec(0), lost: dec(0), roasted: dec(0), rem: dec(0) },
       )
     : null;
   const hasLoss = Boolean(f && !f.lostExpenseLocal.isZero());
+  const hasRoasted = Boolean(f?.roastedExpenseLocal && !f.roastedExpenseLocal.isZero());
   // Sold + lost: the share of the shipment's expenses used up — 100% once nothing is left.
   const usedPct = f && f.expensesLocal.greaterThan(0) ? f.soldExpenseLocal.plus(f.lostExpenseLocal).dividedBy(f.expensesLocal).times(100) : null;
   const rateMix = f && splitTotal ? splitTotal.sold.minus(f.soldExpenseLocal) : dec(0);
@@ -92,13 +95,16 @@ export function ShipmentOverview({
             <Figure label={stock.receivedKg.lessThan(stock.orderedKg) ? `Received (of ${formatQuantityKg(stock.orderedKg)})` : 'Received'}>{formatQuantityKg(stock.receivedKg)}</Figure>
             <Figure label="Sold">{formatQuantityKg(stock.soldKg)}</Figure>
             <Figure label="Lost" tone={stock.lostKg.isZero() ? 'muted' : undefined} testId="overview-lost-kg">{formatQuantityKg(stock.lostKg)}</Figure>
+            {stock.roastedKg && !stock.roastedKg.isZero() ? (
+              <Figure label="Sent to roaster" testId="overview-roasted-kg">{formatQuantityKg(stock.roastedKg)}</Figure>
+            ) : null}
             <Figure label="Remaining" testId="overview-remaining-kg">{formatQuantityKg(stock.onHandKg)}</Figure>
             {/* Cleared by sales and KG loss: complete, 100% (client, 11 Dec); the true sales share stays beside it. */}
-            <Figure label={progress.cleared && progress.lostKg > 0 ? 'Sales' : 'Actual sales'} tone={progress.cleared ? 'positive' : undefined} testId="overview-sales-pct">
-              {progress.cleared && progress.lostKg > 0 ? (
+            <Figure label={progress.cleared && (progress.lostKg > 0 || progress.roastedKg > 0) ? 'Sales' : 'Actual sales'} tone={progress.cleared ? 'positive' : undefined} testId="overview-sales-pct">
+              {progress.cleared && (progress.lostKg > 0 || progress.roastedKg > 0) ? (
                 <>
                   100%
-                  <span className="block text-[11px] font-normal text-ink-muted">{progress.pctLabel} sold + KG loss</span>
+                  <span className="block text-[11px] font-normal text-ink-muted">{progress.pctLabel} sold{progress.lostKg > 0 ? ' + KG loss' : ''}{progress.roastedKg > 0 ? ' + roasted' : ''}</span>
                 </>
               ) : (
                 progress.pctLabel
@@ -143,6 +149,9 @@ export function ShipmentOverview({
                   {money(f.soldExpenseLocal.plus(f.lostExpenseLocal))}
                 </Figure>
               ) : null}
+              {hasRoasted && f.roastedExpenseLocal ? (
+                <Figure label="Expense on roasted KG (in roasted coffee cost)" testId="overview-roasted-expense">{money(f.roastedExpenseLocal)}</Figure>
+              ) : null}
               <Figure label="Expense still with stock" tone="muted" testId="overview-remaining-expense">{money(f.remainingExpenseLocal)}</Figure>
             </dl>
           </Card>
@@ -169,6 +178,7 @@ export function ShipmentOverview({
                     <TH numeric>Total expense</TH>
                     <TH numeric>On sold stock</TH>
                     {hasLoss ? <TH numeric>On lost KG</TH> : null}
+                    {hasRoasted ? <TH numeric>On roasted KG</TH> : null}
                     <TH numeric>Still with stock</TH>
                   </TR>
                 </THead>
@@ -179,6 +189,7 @@ export function ShipmentOverview({
                       <TD numeric>{formatMoney(s.totalLocal, f.local)}</TD>
                       <TD numeric>{formatMoney(s.soldLocal, f.local)}</TD>
                       {hasLoss ? <TD numeric>{formatMoney(s.lostLocal, f.local)}</TD> : null}
+                      {hasRoasted ? <TD numeric>{formatMoney(s.roastedLocal, f.local)}</TD> : null}
                       <TD numeric className="text-ink-muted">{formatMoney(s.remainingLocal, f.local)}</TD>
                     </TR>
                   ))}
@@ -190,6 +201,7 @@ export function ShipmentOverview({
                       <TD numeric>{formatMoney(splitTotal.total, f.local)}</TD>
                       <TD numeric>{formatMoney(splitTotal.sold, f.local)}</TD>
                       {hasLoss ? <TD numeric>{formatMoney(splitTotal.lost, f.local)}</TD> : null}
+                      {hasRoasted ? <TD numeric>{formatMoney(splitTotal.roasted, f.local)}</TD> : null}
                       <TD numeric>{formatMoney(splitTotal.rem, f.local)}</TD>
                     </tr>
                   </TFoot>

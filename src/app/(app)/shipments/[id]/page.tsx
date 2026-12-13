@@ -20,6 +20,7 @@ import { getShipmentSettlement } from '@/lib/services/shipment';
 import { getShipmentProfitability, getShipmentExpenseSplit } from '@/lib/services/profitability';
 import { salesProgress } from '@/lib/shipment-progress';
 import { listKgLosses } from '@/lib/services/kg-loss';
+import { getRoastedKgForShipments } from '@/lib/services/roasting';
 import { RecordKgLossButton, KgLossRowActions, type KgLossChoice } from '@/app/(app)/shipments/[id]/kg-loss';
 import { ShipmentOverview, type OverviewFinance } from '@/app/(app)/shipments/[id]/shipment-overview';
 import { DualAmount } from '@/components/shared/dual-amount';
@@ -442,6 +443,7 @@ export default async function ShipmentDetailPage({ params }: { params: Promise<{
     soldKg: dec(qty._sum.soldQuantityKg ?? 0),
     onHandKg: dec(onHand._sum.onHandKg ?? 0),
     lostKg: postedLosses.reduce((t, l) => t.plus(l.quantityKg), dec(0)),
+    roastedKg: await getRoastedKgForShipments(companyId, ids),
   };
   const progress = salesProgress(stockFigures);
   const overviewFinance: OverviewFinance | null =
@@ -453,6 +455,7 @@ export default async function ShipmentDetailPage({ params }: { params: Promise<{
           expensesLocal: total((r) => r.capitalisedCostLocal),
           soldExpenseLocal: total((r) => r.soldExpenseLocal),
           lostExpenseLocal: total((r) => r.lostExpenseLocal),
+          roastedExpenseLocal: total((r) => r.roastedExpenseLocal),
           remainingExpenseLocal: total((r) => r.remainingExpenseLocal),
           revenueLocal: total((r) => r.salesRevenueLocal),
           soldPurchaseLocal: total((r) => r.soldPurchaseCostLocal),

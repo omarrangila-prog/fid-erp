@@ -55,7 +55,7 @@ describe.each(CASES)('$name: the order rate drives cost, never sales', (c) => {
     await postPurchaseContract({ id: contract.id, companyId, userId: ctx.admin.id });
     contractId = contract.id;
     const batches = await prisma.batch.findMany({ where: { purchaseContractId: contractId }, orderBy: { batchNumber: 'asc' } });
-    shipmentId = batches[0].shipmentId;
+    shipmentId = batches[0].shipmentId!;
 
     const category = await prisma.expenseCategory.findFirstOrThrow({ where: { companyId, kind: 'SHIPMENT', capitaliseByDefault: true } });
     const cash = await getCashAccount(companyId, c.currency);

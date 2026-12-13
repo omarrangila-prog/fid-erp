@@ -862,7 +862,7 @@ describe('17 — a shipment expense can land on one container and batch', () => 
     // The cost is filed under the shipment that actually carries BATCH-A,
     // whichever shipment the form happened to be opened from.
     const carrier = await prisma.batch.findUniqueOrThrow({ where: { id: batchAId }, select: { shipmentId: true } });
-    const sheet = await getShipmentCostSheet(companyId, carrier.shipmentId);
+    const sheet = await getShipmentCostSheet(companyId, carrier.shipmentId!);
     const line = sheet.lines.find((row) => row.expenseId === targeted.id);
     expect(line?.batchNumber).toBe('BATCH-A');
     expect(line?.containerNumber).toBe('MSCU1111111');

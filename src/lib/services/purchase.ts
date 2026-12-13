@@ -1073,6 +1073,7 @@ export async function splitContractLine(params: {
     if (dec(batch.receivedQuantityKg).greaterThan(0) || batch.invoiceLines.length > 0 || dec(batch.allocatedQuantityKg).greaterThan(0)) {
       throw new BusinessRuleError('Coffee on this line has already been received or sold. Split what is left at the goods receipt instead.');
     }
+    if (!batch.shipmentId) throw new NotFoundError('Shipment');
     const shipment = await tx.shipment.findFirst({
       where: { id: batch.shipmentId, companyId: params.companyId },
       include: { containerList: { orderBy: { createdAt: 'asc' } } },

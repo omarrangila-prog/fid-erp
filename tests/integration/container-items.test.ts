@@ -179,7 +179,7 @@ describe.each(['FID-MA', 'FID-DXB', 'FID-PK'])('%s: containers and items', (code
     await postExpense({ id: expense.id, companyId: c().id, userId: ctx.admin.id });
     const shares = await prisma.expenseBatchShare.findMany({ where: { expenseId: expense.id }, include: { batch: { select: { shipmentId: true } } } });
     const byShipment = new Map<string, number>();
-    for (const s of shares) byShipment.set(s.batch.shipmentId, (byShipment.get(s.batch.shipmentId) ?? 0) + Number(s.amountUsd));
+    for (const s of shares) byShipment.set(s.batch.shipmentId!, (byShipment.get(s.batch.shipmentId!) ?? 0) + Number(s.amountUsd));
     const total = [...byShipment.values()].reduce((a, b) => a + b, 0);
     expect(total).toBeCloseTo(600, 2);
     // Each box carries its own share; the two-item box does not carry two.

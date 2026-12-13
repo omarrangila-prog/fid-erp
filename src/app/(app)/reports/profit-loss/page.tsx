@@ -8,8 +8,10 @@ import { Decimal, dec, toMoney } from '@/lib/money';
 import { PageHeader } from '@/components/shared/page-header';
 import { FilterApply, FilterBar, FilterCell, FilterSelect } from '@/components/shared/filter-bar';
 import { getCostOfSalesBreakdown } from '@/lib/services/cost-of-sales-breakdown';
+import { getGreenRoastedGrossProfit } from '@/lib/services/roasting';
 import { DateRangePicker } from '@/components/shared/date-range';
 import { Card, CardContent } from '@/components/ui/card';
+import { Table, TableWrap, TBody, TD, TH, THead, TR } from '@/components/ui/table';
 import { ReportShareButton } from '@/components/share/report-share-button';
 import { exportHref } from '@/components/shared/excel-link';
 import { ExportLinks } from '@/components/shared/export-links';
@@ -95,6 +97,8 @@ export default async function ProfitLossPage({
       : Promise.resolve(null),
     prisma.account.findFirst({ where: { companyId, systemKey: 'KG_LOSS_EXPENSE' }, select: { id: true } }),
   ]);
+  // Green coffee and roasted coffee apart (roasting.ts), shown once anything roasted has sold.
+  const productSplit = single ? await getGreenRoastedGrossProfit({ companyId, from: fromDate, to: toDate }) : null;
   const shipmentExpensesRecorded = recorded && soldToDate
     ? { recorded: dec(recorded._sum.amountLocal ?? 0), inStock: dec(recorded._sum.amountLocal ?? 0).minus(soldToDate.expensesTotal.local) }
     : null;
@@ -408,6 +412,46 @@ export default async function ProfitLossPage({
           ) : null}
         </CardContent>
       </Card>
+      {productSplit && !productSplit.roasted.revenueLocal.isZero() ? (
+        <Card data-testid="pnl-green-roasted">
+          <CardContent className="px-4 pb-4 pt-4">
+            <p className="text-sm font-semibold">Green coffee and roasted coffee</p>
+            <p className="mb-2 text-xs text-ink-subtle">
+              Each sale at its own batch&apos;s cost: roasted coffee at its roasting batch&apos;s cost, which already holds the normal weight loss and the roasting charges — they are not expensed again. Together they are the
+              Sales and Cost of Goods Sold above.
+            </p>
+            <TableWrap>
+              <Table>
+                <THead>
+                  <TR>
+                    <TH />
+                    <TH className="text-right">KG sold</TH>
+                    <TH className="text-right">Sales</TH>
+                    <TH className="text-right">Cost of Goods Sold</TH>
+                    <TH className="text-right">Gross Profit</TH>
+                  </TR>
+                </THead>
+                <TBody>
+                  {(
+                    [
+                      ['Green coffee', productSplit.green],
+                      ['Roasted coffee', productSplit.roasted],
+                    ] as const
+                  ).map(([label, t]) => (
+                    <TR key={label}>
+                      <TD className="font-medium">{label}</TD>
+                      <TD className="text-right tnum">{formatQuantityKg(t.kg)}</TD>
+                      <TD className="text-right tnum">{formatMoney(t.revenueLocal, local)}</TD>
+                      <TD className="text-right tnum">{formatMoney(t.cogsLocal, local)}</TD>
+                      <TD className="text-right tnum font-medium">{formatMoney(t.grossProfitLocal, local)}</TD>
+                    </TR>
+                  ))}
+                </TBody>
+              </Table>
+            </TableWrap>
+          </CardContent>
+        </Card>
+      ) : null}
       </>
       )}
     </div>

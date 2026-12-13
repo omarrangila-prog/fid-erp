@@ -18,9 +18,19 @@ export async function poRateForLines(
 ): Promise<Decimal | null> {
   const batches = await db.batch.findMany({
     where: { companyId, id: { in: [...new Set(lines.map((l) => l.batchId))] } },
-    select: { id: true, purchaseContract: { select: { rateLocalPerUsd: true, actualRateLocalPerUsd: true } } },
+    select: {
+      id: true,
+      purchaseContract: { select: { rateLocalPerUsd: true, actualRateLocalPerUsd: true } },
+      // Roasted coffee has no order of its own: it was bought under its green batch's.
+      roastingOutput: { select: { greenBatch: { select: { purchaseContract: { select: { rateLocalPerUsd: true, actualRateLocalPerUsd: true } } } } } },
+    },
   });
-  const rateOf = new Map(batches.map((b) => [b.id, b.purchaseContract ? effectiveLocalRate(b.purchaseContract) : dec(0)]));
+  const rateOf = new Map(
+    batches.map((b) => {
+      const order = b.purchaseContract ?? b.roastingOutput?.greenBatch.purchaseContract;
+      return [b.id, order ? effectiveLocalRate(order) : dec(0)];
+    }),
+  );
   return weightedPoRate(lines.map((l) => ({ quantityKg: dec(l.quantityKg), poRate: rateOf.get(l.batchId) ?? dec(0) })));
 }
 

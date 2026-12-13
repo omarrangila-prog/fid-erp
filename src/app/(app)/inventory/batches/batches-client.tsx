@@ -17,6 +17,7 @@ export type BatchRow = {
   containerNumber: string | null;
   shipmentLabel: string;
   shipmentId: string;
+  roastingBatchId: string | null;
   contractNumber: string;
   contractReference: string;
   warehouses: string;
@@ -161,7 +162,9 @@ export function BatchesClient({
           actions={[
             viewAction(`/inventory/batches/${r.id}`),
             { label: 'Movements', href: `/inventory/movements?q=${encodeURIComponent(r.batchNumber)}`, icon: History },
-            { label: 'Shipment', href: `/shipments/${r.shipmentId}`, icon: Ship },
+            r.shipmentId
+              ? { label: 'Shipment', href: `/shipments/${r.shipmentId}`, icon: Ship }
+              : { label: 'Roasting', href: `/roasting/${r.roastingBatchId ?? ''}`, icon: Ship },
             { label: 'Transfer', href: '/inventory/transfers/new', icon: ArrowLeftRight, overflowOnly: true },
           ]}
         />

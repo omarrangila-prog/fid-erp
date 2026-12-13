@@ -77,7 +77,7 @@ beforeAll(async () => {
   contractId = contract.id;
   const batch = await prisma.batch.findFirstOrThrow({ where: { purchaseContractId: contractId } });
   batchId = batch.id;
-  shipmentId = batch.shipmentId;
+  shipmentId = batch.shipmentId!;
 
   const grn = await createGoodsReceipt(
     {

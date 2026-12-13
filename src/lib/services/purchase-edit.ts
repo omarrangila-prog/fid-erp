@@ -8,7 +8,7 @@ import { getCompanyContext } from '@/lib/services/company';
 import { writeAudit } from '@/lib/services/audit';
 import { effectiveLocalRate } from '@/lib/purchase-fx';
 import { lockBatch } from '@/lib/services/inventory';
-import { documentSoldKg, restateSoldCost } from '@/lib/services/landed-cost';
+import { documentSoldKg, refreshRoastedCosts, restateSoldCost } from '@/lib/services/landed-cost';
 import { supplierGrossPayable } from '@/lib/services/tax';
 import { correctedOrderRate, getPurchaseRateLock, lockPaidPortions } from '@/lib/services/purchase-rate-lock';
 import {
@@ -155,7 +155,7 @@ export async function editApprovedPurchase(input: EditApprovedOrderInput) {
         capitalisedCostUsd: true,
       },
       orderBy: { batchNumber: 'asc' },
-    });
+    }).then((rows) => rows.map((r) => ({ ...r, shipmentId: r.shipmentId! })));
     const lineOfShipment = new Map(before.shipments.map((s) => [s.id, s.purchaseContractLineId]));
     const lineOf = (b: BatchRow) =>
       b.purchaseContractLineId ?? lineOfShipment.get(b.shipmentId) ?? (before.lines.length === 1 ? before.lines[0].id : null);
@@ -431,7 +431,7 @@ export async function editApprovedPurchase(input: EditApprovedOrderInput) {
         where: { purchaseContractId: before.id, status: 'ACTIVE', purchaseContractLineId: lineId },
         select: { id: true, shipmentId: true, receivedQuantityKg: true },
       });
-      if (own.length === 1 && dec(own[0].receivedQuantityKg).isZero()) {
+      if (own.length === 1 && own[0].shipmentId && dec(own[0].receivedQuantityKg).isZero()) {
         await tx.batch.update({ where: { id: own[0].id }, data: { orderedBags: computed.bags, bagWeightKg: computed.bagWeightKg } });
         // A container's bags are its coffees' bags added up.
         const boxBags = await tx.batch.aggregate({ where: { shipmentId: own[0].shipmentId, status: 'ACTIVE' }, _sum: { orderedBags: true } });
@@ -615,7 +615,7 @@ async function restateBatchCosts(
       capitalisedCostUsd: true,
     },
     orderBy: { id: 'asc' },
-  });
+  }).then((rows) => rows.map((r) => ({ ...r, shipmentId: r.shipmentId! })));
 
   let shelfUsd = dec(0);
   let soldUsd = dec(0);
@@ -687,6 +687,9 @@ async function restateBatchCosts(
     row.shelfUsd = row.shelfUsd.plus(shelfShare);
     row.soldUsd = row.soldUsd.plus(soldShare);
   }
+
+  // Roasted coffee made from these batches carries their new price too.
+  await refreshRoastedCosts(tx, batches.map((b) => b.id));
 
   const localMoved = [...byShipment.values()].some((r) => !r.shelfLocal.isZero() || !r.soldLocal.isZero());
   return { shelfUsd: toMoney(shelfUsd), soldUsd: toMoney(soldUsd), localMoved, byShipment };

@@ -195,7 +195,7 @@ describe('customer credit note', () => {
       where: { id: batchId },
       select: { shipmentId: true, soldQuantityKg: true },
     });
-    const profit = (await getShipmentProfitabilityById(ctx.dubai.id, batch.shipmentId))!;
+    const profit = (await getShipmentProfitabilityById(ctx.dubai.id, batch.shipmentId!))!;
     // 60,000 billed, 1,200 quality allowance, 3,000 of returned coffee.
     expect(Number(profit.salesRevenueUsd)).toBeCloseTo(55_800, 2);
     expect(Number(profit.soldQuantityKg)).toBeCloseTo(Number(batch.soldQuantityKg), 3);

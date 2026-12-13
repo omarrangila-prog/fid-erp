@@ -636,7 +636,7 @@ export async function getFinancialPosition(params: { companyId: string; asOf?: D
                WHERE pc."companyId" = ${params.companyId} AND pc."status" = 'POSTED'), 0)::text AS "payableLocal",
       -- Stock at its historical cost: the coffee at the purchase's rate and the
       -- costs added to it at the rates they were entered at.
-      COALESCE((SELECT SUM((b."availableQuantityKg" + b."allocatedQuantityKg")
+      (COALESCE((SELECT SUM((b."availableQuantityKg" + b."allocatedQuantityKg")
                            * (b."purchaseCostUsd" * COALESCE(pc."actualRateLocalPerUsd", pc."rateLocalPerUsd") + b."capitalisedCostUsd" * COALESCE(cr."rate", COALESCE(pc."actualRateLocalPerUsd", pc."rateLocalPerUsd")))
                            / NULLIF(b."orderedQuantityKg", 0))
                 FROM batches b
@@ -646,7 +646,11 @@ export async function getFinancialPosition(params: { companyId: string; asOf?: D
                   FROM expenses e2 JOIN shipments s2 ON s2."id" = e2."shipmentId"
                   WHERE s2."purchaseContractId" = pc."id" AND e2."status" = 'POSTED' AND e2."capitaliseToLandedCost" = true
                 ) cr ON true
-               WHERE b."companyId" = ${params.companyId} AND b."status" = 'ACTIVE'), 0)::text AS "inventoryLocal",
+               WHERE b."companyId" = ${params.companyId} AND b."status" = 'ACTIVE'), 0)
+      -- Roasted coffee (roasting.ts): no order, carried at its roasting cost.
+      + COALESCE((SELECT SUM((b."availableQuantityKg" + b."allocatedQuantityKg") * b."producedCostLocal" / NULLIF(b."orderedQuantityKg", 0))
+                FROM batches b
+               WHERE b."companyId" = ${params.companyId} AND b."status" = 'ACTIVE' AND b."purchaseContractId" IS NULL), 0))::text AS "inventoryLocal",
       -- Outstanding is summed per document first. Correlating the allocation
       -- subquery to an aggregated row is not valid SQL, so the allocations are
       -- pre-aggregated and joined instead.

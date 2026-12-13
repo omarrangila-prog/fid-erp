@@ -71,7 +71,7 @@ export default async function GoodsReceiptsPage() {
         itemName: l.item.itemName,
         batchNumber: l.batch?.batchNumber ?? '—',
         lotNumber: l.batch?.lot?.lotNumber ?? '—',
-        shipment: l.batch ? shipmentOrdinalLabel(ordinals.get(l.batch.shipmentId)) : '—',
+        shipment: l.batch ? (l.batch.shipmentId ? shipmentOrdinalLabel(ordinals.get(l.batch.shipmentId)) : 'Roasted') : '—',
         containerNumber: l.batch?.container?.containerNumber ?? '—',
         quantityLabel: formatQuantityKg(l.quantityKg),
         bags: l.bags,

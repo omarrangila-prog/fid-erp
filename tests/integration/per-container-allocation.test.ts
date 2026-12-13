@@ -136,7 +136,7 @@ describe('a cost shared equally per container', () => {
   for (const containers of [1, 3, 10, 12]) {
     it(`divides between ${containers} container${containers === 1 ? '' : 's'}, losing nothing`, async () => {
       const o = await order(containers);
-      await cost(o.shipmentId, '30000');
+      await cost(o.shipmentId!, '30000');
 
       const rows = await carried(o.contractId);
       expect(rows).toHaveLength(containers);
@@ -153,7 +153,7 @@ describe('a cost shared equally per container', () => {
   it("gives a coffee the sum of its own containers' shares, not an equal share of the cost", async () => {
     // 3 containers, 2 coffees: coffee A owns containers 1 and 3, coffee B owns 2.
     const o = await order(3, 2);
-    await cost(o.shipmentId, '30000');
+    await cost(o.shipmentId!, '30000');
 
     const rows = await carried(o.contractId);
     const byItem = new Map<string, ReturnType<typeof dec>[]>();
@@ -174,8 +174,8 @@ describe('a cost shared equally per container', () => {
     const target = o.batches[0];
 
     // The shared cost, then MAD 5,000 that belongs to the first box only.
-    await cost(o.shipmentId, '30000');
-    await cost(o.shipmentId, '5000', target.containerId ?? undefined);
+    await cost(o.shipmentId!, '30000');
+    await cost(o.shipmentId!, '5000', target.containerId ?? undefined);
 
     const rows = await carried(o.contractId);
     const first = rows.find((r) => r.id === target.id);
@@ -222,7 +222,7 @@ describe('a cost shared equally per container', () => {
 
   it('takes the cost off again exactly when it is reversed', async () => {
     const o = await order(3);
-    const id = await cost(o.shipmentId, '30000');
+    const id = await cost(o.shipmentId!, '30000');
     expect(sum((await carried(o.contractId)).map((r) => r.usd)).toFixed(2)).toBe('3000.00');
 
     await reverseExpense({ id, companyId, userId: ctx.admin.id, reason: 'Booked to the wrong order' });

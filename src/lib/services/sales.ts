@@ -87,7 +87,8 @@ type ResolvedLine = {
   lotId: string;
   containerId: string | null;
   warehouseId: string;
-  shipmentId: string;
+  /** Null for roasted coffee, which has no shipment. */
+  shipmentId: string | null;
   bags: number;
   quantity: Decimal;
   unit: EntryUnit;

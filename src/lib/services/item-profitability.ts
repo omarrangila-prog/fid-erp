@@ -612,6 +612,7 @@ export async function getItemProfitability(filters: ItemProfitFilters): Promise<
         container: { select: { containerNumber: true } },
         purchaseContract: { select: { contractReference: true } },
         shipment: { select: { jobNumber: true } },
+        roastingOutput: { select: { roastingNumber: true } },
         item: { select: { itemName: true, itemCode: true, originCountry: true } },
       },
     }),
@@ -829,9 +830,9 @@ export async function getItemProfitability(filters: ItemProfitFilters): Promise<
       batchId: row.batchId,
       batchNumber: batch.batchNumber,
       containerNumber: batch.container?.containerNumber ?? null,
-      shipmentId: batch.shipmentId,
-      shipmentLabel: shipmentOrdinalLabel(ordinals.get(batch.shipmentId)),
-      reference: batch.purchaseContract.contractReference,
+      shipmentId: batch.shipmentId ?? '',
+      shipmentLabel: batch.shipmentId ? shipmentOrdinalLabel(ordinals.get(batch.shipmentId)) : 'Roasted',
+      reference: batch.purchaseContract?.contractReference ?? batch.roastingOutput?.roastingNumber ?? '—',
       warehouseId: row.warehouseId ?? '',
       warehouseName: warehouseName.get(row.warehouseId ?? '') ?? '—',
       quantityKg: toQuantity(quantityKg),
@@ -917,7 +918,7 @@ export async function getItemProfitability(filters: ItemProfitFilters): Promise<
     addInto(item.acc, cell.acc);
     addInto(totalAcc, cell.acc);
     addInto(getOr(item.warehouses, cell.warehouseId, emptyAcc), cell.acc);
-    const shipment = getOr(item.shipments, batch.shipmentId, () => ({ acc: emptyAcc(), containers: new Map() }));
+    const shipment = getOr(item.shipments, batch.shipmentId ?? '', () => ({ acc: emptyAcc(), containers: new Map() }));
     addInto(shipment.acc, cell.acc);
     const container = getOr(shipment.containers, batch.containerId ?? '', () => ({ acc: emptyAcc(), batches: new Map() }));
     addInto(container.acc, cell.acc);
@@ -936,16 +937,16 @@ export async function getItemProfitability(filters: ItemProfitFilters): Promise<
     const measures = measure(item.acc);
     const shipments: ShipmentNode[] = [...item.shipments.entries()]
       .map(([shipmentId, shipment]) => {
-        const sample = batches.find((b) => b.shipmentId === shipmentId)!;
+        const sample = batches.find((b) => (b.shipmentId ?? '') === shipmentId)!;
         return {
           shipmentId,
-          shipmentLabel: shipmentOrdinalLabel(ordinals.get(shipmentId)),
-          reference: sample.purchaseContract.contractReference,
-          jobNumber: sample.shipment.jobNumber,
+          shipmentLabel: shipmentId ? shipmentOrdinalLabel(ordinals.get(shipmentId)) : 'Roasted',
+          reference: sample.purchaseContract?.contractReference ?? sample.roastingOutput?.roastingNumber ?? '—',
+          jobNumber: sample.shipment?.jobNumber ?? '—',
           ...measure(shipment.acc),
           containers: [...shipment.containers.entries()]
             .map(([containerKey, container]) => {
-              const containerBatch = batches.find((b) => (b.containerId ?? '') === containerKey && b.shipmentId === shipmentId);
+              const containerBatch = batches.find((b) => (b.containerId ?? '') === containerKey && (b.shipmentId ?? '') === shipmentId);
               return {
                 containerKey,
                 containerNumber: containerBatch?.container?.containerNumber ?? null,

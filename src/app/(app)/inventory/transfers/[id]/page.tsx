@@ -110,7 +110,7 @@ export default async function TransferPage({ params }: { params: Promise<{ id: s
                       ) : (
                         '—'
                       )}
-                      <span className="block text-xs text-ink-subtle">{shipmentOrdinalLabel(ordinals.get(line.batch.shipmentId))}</span>
+                      <span className="block text-xs text-ink-subtle">{line.batch.shipmentId ? shipmentOrdinalLabel(ordinals.get(line.batch.shipmentId)) : 'Roasted'}</span>
                     </TD>
                     <TD>{line.item.itemName}</TD>
                     <TD>

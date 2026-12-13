@@ -5,6 +5,7 @@ import { getTaxSettings, listTaxCodes } from '@/lib/services/tax';
 import { getLedgerSettlementAccounts } from '@/lib/services/ledger-settlement';
 import type { CategoryOption, ShipmentTrace } from '@/app/(app)/finance/expenses/expense-form';
 import { effectiveLocalRate } from '@/lib/purchase-fx';
+import { ROASTING_CHARGE_CATEGORY_CODE } from '@/lib/services/roasting';
 
 export async function loadExpenseFormOptions(companyId: string) {
   await transaction((tx) => ensureExpenseCategories(tx, companyId));
@@ -12,7 +13,8 @@ export async function loadExpenseFormOptions(companyId: string) {
   const [categories, shipments, agents, vendors, accounts, containers, batches, taxSettings, taxCodeRows, rates, ledgerAccounts] =
     await Promise.all([
       prisma.expenseCategory.findMany({
-        where: { companyId, status: 'ACTIVE' },
+        // Roasting charges are entered on their roasting batch (roasting.ts), not here.
+        where: { companyId, status: 'ACTIVE', code: { not: ROASTING_CHARGE_CATEGORY_CODE } },
         orderBy: [{ kind: 'asc' }, { name: 'asc' }],
         select: { id: true, name: true, code: true, capitaliseByDefault: true, kind: true },
       }),
@@ -110,6 +112,7 @@ export async function loadExpenseFormOptions(companyId: string) {
   }
   const batchesByOrder = new Map<string, typeof batches>();
   for (const batch of batches) {
+    if (!batch.purchaseContractId) continue;
     batchesByOrder.set(batch.purchaseContractId, [...(batchesByOrder.get(batch.purchaseContractId) ?? []), batch]);
   }
 

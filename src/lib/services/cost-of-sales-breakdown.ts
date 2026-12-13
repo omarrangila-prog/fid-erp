@@ -87,8 +87,10 @@ export async function getCostOfSalesBreakdown(params: {
 
   const orders = new Map<string, { contractId: string | null; reference: string; soldKg: Decimal; revenueLocal: Decimal; revenueUsd: Decimal; cogsLocal: Decimal; cogsUsd: Decimal; expenseLocal: Decimal; expenseUsd: Decimal }>();
   const orderOf = (line: (typeof lines)[number]) => {
-    const key = line.contractId ?? 'none';
-    const o = orders.get(key) ?? { contractId: line.contractId, reference: line.contractReference || 'No purchase order', soldKg: dec(0), revenueLocal: dec(0), revenueUsd: dec(0), cogsLocal: dec(0), cogsUsd: dec(0), expenseLocal: dec(0), expenseUsd: dec(0) };
+    // Roasted coffee has no purchase order of its own (roasting.ts): it is one line, not "No purchase order".
+    const roasted = line.itemForm === 'ROASTED' && !line.contractId;
+    const key = roasted ? 'roasted' : (line.contractId ?? 'none');
+    const o = orders.get(key) ?? { contractId: line.contractId, reference: roasted ? 'Roasted coffee' : line.contractReference || 'No purchase order', soldKg: dec(0), revenueLocal: dec(0), revenueUsd: dec(0), cogsLocal: dec(0), cogsUsd: dec(0), expenseLocal: dec(0), expenseUsd: dec(0) };
     orders.set(key, o);
     return o;
   };

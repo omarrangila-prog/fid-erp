@@ -45,7 +45,7 @@ beforeAll(async () => {
   contractId = c.id;
   await postPurchaseContract({ id: contractId, companyId, userId });
   const batch = await prisma.batch.findFirstOrThrow({ where: { purchaseContractId: contractId } });
-  shipmentId = batch.shipmentId;
+  shipmentId = batch.shipmentId!;
 
   // The forms' rate: no box, the purchase orders' own.
   const formRates = await getFormRateDefaults(companyId);

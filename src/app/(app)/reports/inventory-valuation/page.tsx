@@ -51,6 +51,14 @@ export default async function InventoryValuationPage({ searchParams }: { searchP
   const local = user.activeCompany.localCurrency;
   const showLocal = showCost && local !== 'USD';
   const totalLocal = rows.reduce((sum, row) => sum.plus(row.valueLocal), dec(0));
+  // Green and roasted coffee apart (roasting.ts): quantity, value and cost per KG of each.
+  const byForm = { GREEN: { kg: dec(0), local: dec(0), usd: dec(0) }, ROASTED: { kg: dec(0), local: dec(0), usd: dec(0) } };
+  for (const row of rows) {
+    const t = byForm[row.itemForm];
+    t.kg = t.kg.plus(row.onHandKg);
+    t.local = t.local.plus(row.valueLocal);
+    t.usd = t.usd.plus(row.valueUsd);
+  }
   const tab = (key: string, label: string) => (
     <Link
       key={key}
@@ -81,6 +89,31 @@ export default async function InventoryValuationPage({ searchParams }: { searchP
         {tab('warehouse', 'By warehouse')}
         {tab('detail', 'Detail')}
       </div>
+
+      {byForm.ROASTED.kg.greaterThan(0) ? (
+        <Card data-testid="valuation-green-roasted">
+          <CardContent className="pt-4">
+            <MetricGrid>
+              {(['GREEN', 'ROASTED'] as const).map((form) => {
+                const t = byForm[form];
+                const label = form === 'GREEN' ? 'Green coffee' : 'Roasted coffee';
+                return (
+                  <Metric
+                    key={form}
+                    label={label}
+                    value={formatQuantityKg(t.kg)}
+                    hint={
+                      showCost
+                        ? `${formatMoney(showLocal ? t.local : t.usd, showLocal ? local : 'USD')} · ${formatMoney((showLocal ? t.local : t.usd).dividedBy(t.kg.isZero() ? 1 : t.kg), showLocal ? local : 'USD')} / KG`
+                        : undefined
+                    }
+                  />
+                );
+              })}
+            </MetricGrid>
+          </CardContent>
+        </Card>
+      ) : null}
 
       {view === 'summary' ? (
         <Card>

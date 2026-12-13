@@ -1,0 +1,962 @@
+import type { Tx } from '@/lib/db';
+import { prisma, transaction } from '@/lib/db';
+import { type Decimal, dec, sum, toMoney, toQuantity, toUnitCost } from '@/lib/money';
+import { ACCOUNT_KEYS, DOC_TYPES } from '@/lib/constants';
+import { BusinessRuleError, NotFoundError } from '@/lib/errors';
+import { nextReference } from '@/lib/services/numbering';
+import { postJournalEntry, reverseJournalEntry, type JournalLineInput } from '@/lib/services/accounting';
+import { getCompanyContext } from '@/lib/services/company';
+import { computeWarehouseBalance, lockBatch, recordMovement } from '@/lib/services/inventory';
+import { getBatchCostings, getBatchCostingIndex } from '@/lib/services/landed-cost';
+import { ensureChartOfAccounts } from '@/lib/services/chart-of-accounts';
+import { createExpenseIn, postExpenseIn, reverseExpenseIn } from '@/lib/services/expense';
+import { writeAudit } from '@/lib/services/audit';
+
+/**
+ * Coffee roasting and batch costing (client spec "Coffee Roasting & Batch
+ * Costing", 13 Dec).
+ *
+ * Green coffee from one batch goes to the roaster. The whole input leaves
+ * green stock at that batch's landed cost per KG and sits in Roasting Work in
+ * Progress. When the roasted coffee comes back:
+ *
+ *   loss %            = weight loss / batch quantity × 100
+ *   roasted KG        = batch quantity − weight loss
+ *   total cost        = batch quantity × green landed cost per KG
+ *                       + roasting bill + other direct charges
+ *   roasted cost / KG = total cost / roasted KG
+ *
+ * The roasted coffee becomes a batch of its own — a separate roasted item,
+ * linked to the green batch and order it came from — carrying that whole
+ * cost, and Work in Progress is cleared. The normal weight loss is inside the
+ * roasted cost and never expensed again; a loss beyond normal, when the user
+ * records one, is taken out at the green cost and expensed on its own
+ * (Abnormal Roasting Loss). Cost of sales follows only when the roasted
+ * coffee is sold, at the batch's own cost.
+ *
+ * The roasting bill and each charge is an expense of its own (a document the
+ * vendor's balance, the payment and the attachment hang on): paid from cash or
+ * bank, or owed to the roaster as a payable. Each debits Work in Progress, so
+ * it is counted once, in the roasted coffee.
+ */
+
+const REFERENCE_TYPE = 'ROASTING';
+/** The expense category roasting charges are filed under. Its account is Roasting Work in Progress. */
+export const ROASTING_CHARGE_CATEGORY_CODE = 'ROASTCHG';
+
+export type RoastingChargeInput = {
+  /** What the charge is: "Roasting bill", "Packing", "Transport to roaster"… */
+  description: string;
+  amount: string | number | Decimal;
+  currency: string;
+  /** Units of the currency per 1 USD. */
+  rateToUsd: string | number | Decimal;
+  /** The company's currency per 1 USD, for a bill in a third currency. */
+  rateLocalPerUsd?: string | number | Decimal | null;
+  /** Paid now from this cash/bank account… */
+  cashBankAccountId?: string | null;
+  /** …or owed to this vendor (a payable). Neither: accrued, not yet paid. */
+  vendorId?: string | null;
+  reference?: string | null;
+};
+
+async function ensureRoastingAccounts(tx: Tx, companyId: string) {
+  const keys = [ACCOUNT_KEYS.ROASTING_WIP, ACCOUNT_KEYS.ABNORMAL_ROASTING_LOSS];
+  const found = await tx.account.findMany({ where: { companyId, systemKey: { in: keys } }, select: { id: true, systemKey: true } });
+  if (found.length < keys.length) await ensureChartOfAccounts(tx, companyId);
+  const accounts = await tx.account.findMany({ where: { companyId, systemKey: { in: keys } }, select: { id: true, systemKey: true } });
+  const wip = accounts.find((a) => a.systemKey === ACCOUNT_KEYS.ROASTING_WIP);
+  if (!wip || !accounts.some((a) => a.systemKey === ACCOUNT_KEYS.ABNORMAL_ROASTING_LOSS)) {
+    throw new BusinessRuleError(
+      'The roasting accounts could not be opened: account code 1260 (Roasting Work in Progress) or 6914 (Abnormal Roasting Loss) is already used by another account.',
+    );
+  }
+  return { wipAccountId: wip.id };
+}
+
+/** The category roasting charges are filed under, opened on first use. */
+async function ensureRoastingCategory(tx: Tx, companyId: string, wipAccountId: string) {
+  const existing = await tx.expenseCategory.findFirst({
+    where: { companyId, code: ROASTING_CHARGE_CATEGORY_CODE },
+    select: { id: true, glAccountId: true, status: true },
+  });
+  if (existing) {
+    if (existing.glAccountId !== wipAccountId || existing.status !== 'ACTIVE') {
+      await tx.expenseCategory.update({ where: { id: existing.id }, data: { glAccountId: wipAccountId, status: 'ACTIVE', kind: 'GENERAL', capitaliseByDefault: false } });
+    }
+    return existing.id;
+  }
+  const created = await tx.expenseCategory.create({
+    data: {
+      companyId,
+      code: ROASTING_CHARGE_CATEGORY_CODE,
+      name: 'Roasting charges',
+      description: 'Roasting bills and direct production charges. Part of the roasted coffee cost, through Roasting Work in Progress.',
+      glAccountId: wipAccountId,
+      kind: 'GENERAL',
+      capitaliseByDefault: false,
+    },
+    select: { id: true },
+  });
+  return created.id;
+}
+
+/** The roasted item for a green item: reused when it exists, opened from the green item's own details when not. */
+async function roastedItemFor(tx: Tx, companyId: string, greenItemId: string) {
+  const existing = await tx.coffeeItem.findFirst({
+    where: { companyId, greenItemId, form: 'ROASTED', status: 'ACTIVE' },
+    orderBy: { createdAt: 'asc' },
+    select: { id: true },
+  });
+  if (existing) return existing.id;
+  const green = await tx.coffeeItem.findUniqueOrThrow({ where: { id: greenItemId } });
+  let itemCode = `${green.itemCode}-R`;
+  for (let n = 2; await tx.coffeeItem.findFirst({ where: { companyId, itemCode }, select: { id: true } }); n += 1) {
+    itemCode = `${green.itemCode}-R${n}`;
+  }
+  const created = await tx.coffeeItem.create({
+    data: {
+      companyId,
+      itemCode,
+      itemName: `${green.itemName} — Roasted`,
+      coffeeType: green.coffeeType,
+      originCountry: green.originCountry,
+      region: green.region,
+      farmEstate: green.farmEstate,
+      grade: green.grade,
+      screenSize: green.screenSize,
+      variety: green.variety,
+      process: green.process,
+      cropYear: green.cropYear,
+      packagingType: green.packagingType,
+      bagWeightKg: green.bagWeightKg,
+      defaultUnit: green.defaultUnit,
+      form: 'ROASTED',
+      greenItemId: green.id,
+      description: `Roasted from ${green.itemName} (${green.itemCode}).`,
+    },
+    select: { id: true },
+  });
+  return created.id;
+}
+
+const money = (v: Decimal, currency: string) => `${currency} ${v.toFixed(2)}`;
+
+// ---------------------------------------------------------------------------
+// Send to the roaster
+// ---------------------------------------------------------------------------
+
+export async function sendToRoaster(params: {
+  companyId: string;
+  userId: string;
+  greenBatchId: string;
+  warehouseId: string;
+  inputKg: string | number | Decimal;
+  sentDate: Date;
+  vendorId?: string | null;
+  notes?: string | null;
+}) {
+  const inputKg = toQuantity(params.inputKg);
+  if (!inputKg.greaterThan(0)) throw new BusinessRuleError('The batch quantity sent to the roaster must be more than zero.');
+
+  return transaction(async (tx) => {
+    const batch = await tx.batch.findFirst({
+      where: { id: params.greenBatchId, companyId: params.companyId },
+      select: { id: true, batchNumber: true, itemId: true, purchaseContractId: true, shipmentId: true, containerId: true, status: true, item: { select: { form: true, itemName: true } } },
+    });
+    if (!batch) throw new NotFoundError('Batch');
+    if (batch.item.form !== 'GREEN' || !batch.purchaseContractId) {
+      throw new BusinessRuleError(`Batch ${batch.batchNumber} is roasted coffee. Only green coffee is sent to the roaster.`);
+    }
+    if (batch.status !== 'ACTIVE') throw new BusinessRuleError(`Batch ${batch.batchNumber} is closed.`);
+    const warehouse = await tx.warehouse.findFirst({ where: { id: params.warehouseId, companyId: params.companyId }, select: { id: true, name: true } });
+    if (!warehouse) throw new NotFoundError('Warehouse');
+    if (params.vendorId) {
+      const vendor = await tx.vendor.findFirst({ where: { id: params.vendorId, companyId: params.companyId }, select: { id: true } });
+      if (!vendor) throw new NotFoundError('Roaster (vendor)');
+    }
+
+    await lockBatch(tx, params.companyId, batch.id);
+    // Never more than is there, whatever the company's negative-stock setting.
+    const balance = await computeWarehouseBalance(tx, batch.id, warehouse.id);
+    if (inputKg.greaterThan(balance.availableKg)) {
+      throw new BusinessRuleError(
+        `Batch ${batch.batchNumber} has only ${balance.availableKg.toFixed(2)} KG available in ${warehouse.name}; ${inputKg.toFixed(2)} KG cannot be sent to the roaster.`,
+      );
+    }
+
+    await ensureRoastingAccounts(tx, params.companyId);
+    const [costing] = await getBatchCostings({ companyId: params.companyId, batchIds: [batch.id] });
+    if (!costing) throw new NotFoundError('Batch costing');
+    const perKgLocal = dec(costing.landedPerKgLocal);
+    const perKgUsd = dec(costing.landedPerKgUsd);
+    const greenCostLocal = toMoney(inputKg.times(perKgLocal));
+    const greenCostUsd = toMoney(inputKg.times(perKgUsd));
+
+    const roastingNumber = await nextReference(tx, { companyId: params.companyId, docType: DOC_TYPES.ROASTING });
+    const row = await tx.roastingBatch.create({
+      data: {
+        companyId: params.companyId,
+        roastingNumber,
+        status: 'IN_ROASTING',
+        sentDate: params.sentDate,
+        greenBatchId: batch.id,
+        greenItemId: batch.itemId,
+        warehouseId: warehouse.id,
+        purchaseContractId: batch.purchaseContractId,
+        vendorId: params.vendorId || null,
+        inputKg,
+        greenCostPerKgLocal: perKgLocal,
+        greenCostPerKgUsd: perKgUsd,
+        greenCostLocal,
+        greenCostUsd,
+        notes: params.notes?.trim() || null,
+        createdById: params.userId,
+      },
+    });
+
+    await recordMovement(tx, {
+      companyId: params.companyId,
+      batchId: batch.id,
+      itemId: batch.itemId,
+      warehouseId: warehouse.id,
+      containerId: batch.containerId,
+      shipmentId: batch.shipmentId,
+      transactionType: 'ADJUSTMENT_OUT',
+      quantityKg: inputKg.negated(),
+      unitCost: perKgUsd,
+      referenceType: REFERENCE_TYPE,
+      referenceId: row.id,
+      transactionDate: params.sentDate,
+      notes: `${roastingNumber} — sent to the roaster`,
+      createdById: params.userId,
+    });
+
+    if (greenCostLocal.greaterThan(0)) {
+      const company = await getCompanyContext(tx, params.companyId);
+      const rate = greenCostUsd.greaterThan(0) ? greenCostLocal.dividedBy(greenCostUsd) : dec(1);
+      const common = {
+        currency: company.localCurrency,
+        amount: greenCostLocal,
+        rateToUsd: company.localCurrency === 'USD' ? 1 : rate,
+        bookedLocal: greenCostLocal,
+        bookedUsd: greenCostUsd,
+        shipmentId: batch.shipmentId,
+        purchaseContractId: batch.purchaseContractId,
+        batchId: batch.id,
+        itemId: batch.itemId,
+      };
+      await postJournalEntry(tx, {
+        companyId: params.companyId,
+        entryDate: params.sentDate,
+        description: `Roasting ${roastingNumber} — ${inputKg.toFixed(2)} KG of batch ${batch.batchNumber} sent to the roaster`,
+        sourceType: 'ROASTING',
+        sourceId: row.id,
+        createdById: params.userId,
+        localCurrency: company.localCurrency,
+        rateLocalPerUsd: company.localCurrency === 'USD' ? 1 : rate,
+        lines: [
+          { ...common, accountKey: ACCOUNT_KEYS.ROASTING_WIP, direction: 'DEBIT', description: `${inputKg.toFixed(2)} KG green coffee at the roaster — ${roastingNumber}` },
+          { ...common, accountKey: ACCOUNT_KEYS.INVENTORY, direction: 'CREDIT', description: `Batch ${batch.batchNumber} out of stock to the roaster` },
+        ],
+      });
+    }
+
+    await writeAudit(tx, {
+      companyId: params.companyId,
+      userId: params.userId,
+      action: 'ROASTING_SENT',
+      entityType: 'RoastingBatch',
+      entityId: row.id,
+      after: { roastingNumber, batch: batch.batchNumber, inputKg: inputKg.toString(), greenCostPerKgLocal: perKgLocal.toString(), greenCostLocal: greenCostLocal.toString() },
+    });
+    return row;
+  }, 60_000);
+}
+
+// ---------------------------------------------------------------------------
+// Complete: the roasted coffee comes back
+// ---------------------------------------------------------------------------
+
+/** The figures of a completion, worked out before anything is written (also what the form previews). */
+export function roastingFigures(params: {
+  inputKg: Decimal;
+  lossKg: Decimal;
+  abnormalLossKg: Decimal;
+  greenCostPerKgLocal: Decimal;
+  greenCostPerKgUsd: Decimal;
+  /** The whole input at the green cost, as it left stock. */
+  greenCostLocal: Decimal;
+  greenCostUsd: Decimal;
+  chargesLocal: Decimal;
+  chargesUsd: Decimal;
+}) {
+  const { inputKg, lossKg, abnormalLossKg } = params;
+  if (lossKg.isNegative()) throw new BusinessRuleError('The weight loss cannot be negative.');
+  if (abnormalLossKg.isNegative()) throw new BusinessRuleError('The abnormal loss cannot be negative.');
+  const totalLoss = lossKg.plus(abnormalLossKg);
+  if (totalLoss.greaterThanOrEqualTo(inputKg)) {
+    throw new BusinessRuleError(`The weight loss (${totalLoss.toFixed(2)} KG) must be less than the batch quantity (${inputKg.toFixed(2)} KG).`);
+  }
+  const outputKg = toQuantity(inputKg.minus(totalLoss));
+  const lossPct = inputKg.greaterThan(0) ? totalLoss.dividedBy(inputKg).times(100) : dec(0);
+  // The KG lost beyond normal leave at the green cost, as an expense of their own.
+  const abnormalLossLocal = toMoney(abnormalLossKg.times(params.greenCostPerKgLocal));
+  const abnormalLossUsd = toMoney(abnormalLossKg.times(params.greenCostPerKgUsd));
+  // What stays in the roasted coffee: the green cost less the abnormal loss, to the cent of what left stock.
+  const keptGreenLocal = toMoney(params.greenCostLocal.minus(abnormalLossLocal));
+  const keptGreenUsd = toMoney(params.greenCostUsd.minus(abnormalLossUsd));
+  const roastedCostLocal = toMoney(keptGreenLocal.plus(params.chargesLocal));
+  const roastedCostUsd = toMoney(keptGreenUsd.plus(params.chargesUsd));
+  return {
+    outputKg,
+    lossPct,
+    abnormalLossLocal,
+    abnormalLossUsd,
+    roastedCostLocal,
+    roastedCostUsd,
+    roastedCostPerKgLocal: toUnitCost(roastedCostLocal.dividedBy(outputKg)),
+    roastedCostPerKgUsd: toUnitCost(roastedCostUsd.dividedBy(outputKg)),
+  };
+}
+
+export async function completeRoasting(params: {
+  id: string;
+  companyId: string;
+  userId: string;
+  completedDate: Date;
+  /** Actual weight loss, normal: part of the roasted coffee's cost. */
+  lossKg: string | number | Decimal;
+  /** Loss beyond normal, reviewed: expensed on its own. Usually nil. */
+  abnormalLossKg?: string | number | Decimal | null;
+  /** Where the roasted coffee is received. Defaults to the warehouse the green coffee left. */
+  warehouseId?: string | null;
+  /** The roasting bill first, then any other direct production charges. */
+  charges: RoastingChargeInput[];
+  notes?: string | null;
+}) {
+  const lossKg = toQuantity(params.lossKg);
+  const abnormalLossKg = toQuantity(params.abnormalLossKg ?? 0);
+  for (const c of params.charges) {
+    if (!c.description?.trim()) throw new BusinessRuleError('Say what each charge is.');
+    if (!dec(c.amount).greaterThan(0)) throw new BusinessRuleError(`${c.description}: the amount must be more than zero.`);
+    if (c.cashBankAccountId && c.vendorId) {
+      throw new BusinessRuleError(`${c.description}: choose paid (cash or bank) or unpaid (owed to the roaster), not both.`);
+    }
+  }
+
+  return transaction(async (tx) => {
+    const locked = await tx.$queryRaw<Array<{ id: string }>>`
+      SELECT "id" FROM roasting_batches WHERE "id" = ${params.id} AND "companyId" = ${params.companyId} FOR UPDATE`;
+    if (locked.length === 0) throw new NotFoundError('Roasting batch');
+    const row = await tx.roastingBatch.findUniqueOrThrow({
+      where: { id: params.id },
+      include: { greenBatch: { select: { id: true, batchNumber: true, bagWeightKg: true, lot: { select: { lotNumber: true } } } } },
+    });
+    if (row.status !== 'IN_ROASTING') {
+      throw new BusinessRuleError(`Roasting ${row.roastingNumber} is ${row.status === 'COMPLETED' ? 'already completed' : 'cancelled'}.`);
+    }
+    const inputKg = dec(row.inputKg);
+    // Checked before any charge is booked, so a wrong loss books nothing.
+    roastingFigures({
+      inputKg,
+      lossKg,
+      abnormalLossKg,
+      greenCostPerKgLocal: dec(row.greenCostPerKgLocal),
+      greenCostPerKgUsd: dec(row.greenCostPerKgUsd),
+      greenCostLocal: dec(row.greenCostLocal),
+      greenCostUsd: dec(row.greenCostUsd),
+      chargesLocal: dec(0),
+      chargesUsd: dec(0),
+    });
+    const warehouseId = params.warehouseId || row.warehouseId;
+    const warehouse = await tx.warehouse.findFirst({ where: { id: warehouseId, companyId: params.companyId }, select: { id: true } });
+    if (!warehouse) throw new NotFoundError('Warehouse');
+
+    const { wipAccountId } = await ensureRoastingAccounts(tx, params.companyId);
+    const categoryId = await ensureRoastingCategory(tx, params.companyId, wipAccountId);
+    const company = await getCompanyContext(tx, params.companyId);
+
+    // The bill and the charges: each an expense into Work in Progress.
+    let chargesLocal = dec(0);
+    let chargesUsd = dec(0);
+    for (const charge of params.charges) {
+      const currency = charge.currency.toUpperCase();
+      const rateToUsd = dec(charge.rateToUsd);
+      const expense = await createExpenseIn(
+        tx,
+        {
+          companyId: params.companyId,
+          expenseDate: params.completedDate,
+          expenseCategoryId: categoryId,
+          kind: 'GENERAL',
+          capitaliseToLandedCost: false,
+          vendorId: charge.vendorId || null,
+          cashBankAccountId: charge.cashBankAccountId || null,
+          paymentMethod: 'BANK_TRANSFER',
+          currency,
+          amount: dec(charge.amount).toString(),
+          rateToUsd: rateToUsd.toString(),
+          rateLocalPerUsd: (currency === company.localCurrency.toUpperCase() ? rateToUsd : dec(charge.rateLocalPerUsd ?? rateToUsd)).toString(),
+          reference: charge.reference?.trim() || null,
+          description: `${charge.description.trim()} — roasting ${row.roastingNumber}`,
+          roastingBatchId: row.id,
+        },
+        params.userId,
+      );
+      await postExpenseIn(tx, { id: expense.id, companyId: params.companyId, userId: params.userId });
+      // What Work in Progress actually took, as the ledger booked it.
+      const [wip] = await tx.$queryRaw<Array<{ local: string; usd: string }>>`
+        SELECT COALESCE(SUM(jl."debitLocal" - jl."creditLocal"), 0)::text AS local, COALESCE(SUM(jl."debitUsd" - jl."creditUsd"), 0)::text AS usd
+          FROM journal_lines jl JOIN journal_entries je ON je."id" = jl."journalEntryId"
+         WHERE je."companyId" = ${params.companyId} AND je."sourceType" = 'EXPENSE' AND je."sourceId" = ${expense.id}
+           AND je."status" = 'POSTED' AND jl."accountId" = ${wipAccountId}`;
+      chargesLocal = chargesLocal.plus(dec(wip?.local ?? 0));
+      chargesUsd = chargesUsd.plus(dec(wip?.usd ?? 0));
+    }
+    chargesLocal = toMoney(chargesLocal);
+    chargesUsd = toMoney(chargesUsd);
+
+    const figures = roastingFigures({
+      inputKg,
+      lossKg,
+      abnormalLossKg,
+      greenCostPerKgLocal: dec(row.greenCostPerKgLocal),
+      greenCostPerKgUsd: dec(row.greenCostPerKgUsd),
+      greenCostLocal: dec(row.greenCostLocal),
+      greenCostUsd: dec(row.greenCostUsd),
+      chargesLocal,
+      chargesUsd,
+    });
+
+    // The roasted coffee: its own item, lot and batch, linked to the green.
+    const roastedItemId = await roastedItemFor(tx, params.companyId, row.greenItemId);
+    const earlier = await tx.batch.count({ where: { companyId: params.companyId, batchNumber: { startsWith: row.roastingNumber } } });
+    const batchNumber = earlier === 0 ? row.roastingNumber : `${row.roastingNumber}-${earlier + 1}`;
+    const lot = await tx.lot.create({
+      data: {
+        companyId: params.companyId,
+        lotNumber: batchNumber,
+        itemId: roastedItemId,
+        notes: `Roasted from batch ${row.greenBatch.batchNumber}, lot ${row.greenBatch.lot.lotNumber} — ${row.roastingNumber}.`,
+      },
+    });
+    const roastedBatch = await tx.batch.create({
+      data: {
+        companyId: params.companyId,
+        batchNumber,
+        itemId: roastedItemId,
+        lotId: lot.id,
+        warehouseId: warehouse.id,
+        orderedQuantityKg: figures.outputKg,
+        bagWeightKg: row.greenBatch.bagWeightKg,
+        unitCost: figures.roastedCostPerKgUsd,
+        currency: 'USD',
+        unitCostUsd: figures.roastedCostPerKgUsd,
+        purchaseCostUsd: figures.roastedCostUsd,
+        capitalisedCostUsd: 0,
+        landedUnitCostUsd: figures.roastedCostPerKgUsd,
+        producedCostLocal: figures.roastedCostLocal,
+      },
+    });
+    await recordMovement(tx, {
+      companyId: params.companyId,
+      batchId: roastedBatch.id,
+      itemId: roastedItemId,
+      warehouseId: warehouse.id,
+      transactionType: 'ADJUSTMENT_IN',
+      quantityKg: figures.outputKg,
+      unitCost: figures.roastedCostPerKgUsd,
+      referenceType: REFERENCE_TYPE,
+      referenceId: row.id,
+      transactionDate: params.completedDate,
+      notes: `${row.roastingNumber} — roasted coffee received (${figures.outputKg.toFixed(2)} KG from ${inputKg.toFixed(2)} KG green)`,
+      createdById: params.userId,
+    });
+
+    // Work in Progress cleared: green cost + charges into the roasted stock,
+    // less any abnormal loss, which is expensed.
+    const wipLocal = toMoney(dec(row.greenCostLocal).plus(chargesLocal));
+    const wipUsd = toMoney(dec(row.greenCostUsd).plus(chargesUsd));
+    if (wipLocal.greaterThan(0)) {
+      const rate = wipUsd.greaterThan(0) ? wipLocal.dividedBy(wipUsd) : dec(1);
+      const line = (accountKey: (typeof ACCOUNT_KEYS)[keyof typeof ACCOUNT_KEYS], direction: 'DEBIT' | 'CREDIT', local: Decimal, usd: Decimal, description: string, extra: Partial<JournalLineInput> = {}): JournalLineInput => ({
+        accountKey,
+        direction,
+        currency: company.localCurrency,
+        amount: local,
+        rateToUsd: company.localCurrency === 'USD' ? 1 : usd.greaterThan(0) ? local.dividedBy(usd) : rate,
+        bookedLocal: local,
+        bookedUsd: usd,
+        description,
+        ...extra,
+      });
+      const lines: JournalLineInput[] = [
+        line(ACCOUNT_KEYS.INVENTORY, 'DEBIT', figures.roastedCostLocal, figures.roastedCostUsd, `${figures.outputKg.toFixed(2)} KG roasted coffee, batch ${batchNumber}`, { batchId: roastedBatch.id, itemId: roastedItemId }),
+        line(ACCOUNT_KEYS.ROASTING_WIP, 'CREDIT', wipLocal, wipUsd, `Roasting ${row.roastingNumber} completed`, { batchId: row.greenBatchId }),
+      ];
+      if (figures.abnormalLossLocal.greaterThan(0)) {
+        lines.splice(1, 0, line(ACCOUNT_KEYS.ABNORMAL_ROASTING_LOSS, 'DEBIT', figures.abnormalLossLocal, figures.abnormalLossUsd, `${abnormalLossKg.toFixed(2)} KG abnormal roasting loss — ${row.roastingNumber}`, { batchId: row.greenBatchId, purchaseContractId: row.purchaseContractId }));
+      }
+      // Rounding: the debits equal the credit to the cent.
+      const debitLocal = toMoney(sum(lines.filter((l) => l.direction === 'DEBIT').map((l) => dec(l.amount))));
+      if (!debitLocal.equals(wipLocal)) {
+        throw new BusinessRuleError(`Roasting ${row.roastingNumber}: the roasted value ${money(debitLocal, company.localCurrency)} does not equal Work in Progress ${money(wipLocal, company.localCurrency)}.`);
+      }
+      await postJournalEntry(tx, {
+        companyId: params.companyId,
+        entryDate: params.completedDate,
+        description: `Roasting ${row.roastingNumber} completed — ${figures.outputKg.toFixed(2)} KG roasted from ${inputKg.toFixed(2)} KG green (loss ${figures.lossPct.toFixed(2)}%)`,
+        sourceType: 'ROASTING',
+        sourceId: `${row.id}:completion`,
+        createdById: params.userId,
+        localCurrency: company.localCurrency,
+        rateLocalPerUsd: company.localCurrency === 'USD' ? 1 : rate,
+        lines,
+      });
+    }
+
+    const saved = await tx.roastingBatch.update({
+      where: { id: row.id },
+      data: {
+        status: 'COMPLETED',
+        completedDate: params.completedDate,
+        lossKg,
+        abnormalLossKg,
+        outputKg: figures.outputKg,
+        chargesLocal,
+        chargesUsd,
+        abnormalLossLocal: figures.abnormalLossLocal,
+        abnormalLossUsd: figures.abnormalLossUsd,
+        roastedCostLocal: figures.roastedCostLocal,
+        roastedCostUsd: figures.roastedCostUsd,
+        roastedCostPerKgLocal: figures.roastedCostPerKgLocal,
+        roastedCostPerKgUsd: figures.roastedCostPerKgUsd,
+        roastedItemId,
+        roastedBatchId: roastedBatch.id,
+        vendorId: row.vendorId ?? params.charges.find((c) => c.vendorId)?.vendorId ?? null,
+        notes: params.notes?.trim() || row.notes,
+      },
+    });
+    await writeAudit(tx, {
+      companyId: params.companyId,
+      userId: params.userId,
+      action: 'ROASTING_COMPLETED',
+      entityType: 'RoastingBatch',
+      entityId: row.id,
+      after: {
+        roastingNumber: row.roastingNumber,
+        inputKg: inputKg.toString(),
+        lossKg: lossKg.toString(),
+        abnormalLossKg: abnormalLossKg.toString(),
+        outputKg: figures.outputKg.toString(),
+        chargesLocal: chargesLocal.toString(),
+        roastedCostLocal: figures.roastedCostLocal.toString(),
+        roastedCostPerKgLocal: figures.roastedCostPerKgLocal.toString(),
+        roastedBatch: batchNumber,
+      },
+    });
+    return saved;
+  }, 120_000);
+}
+
+// ---------------------------------------------------------------------------
+// Cancel (still at the roaster) and undo a completion
+// ---------------------------------------------------------------------------
+
+/** Called off before completion: the green coffee comes back to stock and the entry is mirrored. */
+export async function cancelRoasting(params: { id: string; companyId: string; userId: string; reason: string }) {
+  const reason = params.reason.trim();
+  if (!reason) throw new BusinessRuleError('Say why the roasting is being cancelled.');
+  return transaction(async (tx) => {
+    const locked = await tx.$queryRaw<Array<{ id: string }>>`
+      SELECT "id" FROM roasting_batches WHERE "id" = ${params.id} AND "companyId" = ${params.companyId} FOR UPDATE`;
+    if (locked.length === 0) throw new NotFoundError('Roasting batch');
+    const row = await tx.roastingBatch.findUniqueOrThrow({ where: { id: params.id } });
+    if (row.status !== 'IN_ROASTING') {
+      throw new BusinessRuleError(
+        row.status === 'COMPLETED'
+          ? `Roasting ${row.roastingNumber} is completed. Undo the completion first.`
+          : `Roasting ${row.roastingNumber} is already cancelled.`,
+      );
+    }
+    const batch = await lockBatch(tx, params.companyId, row.greenBatchId);
+    await recordMovement(tx, {
+      companyId: params.companyId,
+      batchId: row.greenBatchId,
+      itemId: batch.itemId,
+      warehouseId: row.warehouseId,
+      containerId: batch.containerId,
+      shipmentId: batch.shipmentId,
+      // Back on hand, without counting as coffee received a second time.
+      transactionType: 'REVERSAL',
+      quantityKg: dec(row.inputKg),
+      referenceType: REFERENCE_TYPE,
+      referenceId: row.id,
+      transactionDate: new Date(),
+      notes: `${row.roastingNumber} cancelled — ${reason}`,
+      createdById: params.userId,
+    });
+    const entry = await tx.journalEntry.findFirst({
+      where: { companyId: params.companyId, sourceType: 'ROASTING', sourceId: row.id, status: 'POSTED', isReversal: false, reversedBy: { is: null } },
+      select: { id: true },
+    });
+    if (entry) {
+      await reverseJournalEntry(tx, { companyId: params.companyId, sourceType: 'ROASTING', sourceId: row.id, entryId: entry.id, createdById: params.userId, entryDate: new Date(), reason });
+    }
+    const saved = await tx.roastingBatch.update({ where: { id: row.id }, data: { status: 'CANCELLED', cancelledAt: new Date(), cancelReason: reason } });
+    await writeAudit(tx, {
+      companyId: params.companyId,
+      userId: params.userId,
+      action: 'ROASTING_CANCELLED',
+      entityType: 'RoastingBatch',
+      entityId: row.id,
+      before: { status: 'IN_ROASTING' },
+      after: { status: 'CANCELLED', reason },
+    });
+    return saved;
+  }, 60_000);
+}
+
+/**
+ * A completion entered wrongly: the roasted coffee comes out of stock, the
+ * charges and the completion entry are mirrored, and the batch is back at the
+ * roaster to be completed again. Only while the roasted coffee is untouched —
+ * nothing sold, moved, reserved or lost — and no charge has been paid through
+ * a payment voucher.
+ */
+export async function undoRoastingCompletion(params: { id: string; companyId: string; userId: string; reason: string }) {
+  const reason = params.reason.trim();
+  if (!reason) throw new BusinessRuleError('Say why the completion is being undone.');
+  return transaction(async (tx) => {
+    const locked = await tx.$queryRaw<Array<{ id: string }>>`
+      SELECT "id" FROM roasting_batches WHERE "id" = ${params.id} AND "companyId" = ${params.companyId} FOR UPDATE`;
+    if (locked.length === 0) throw new NotFoundError('Roasting batch');
+    const row = await tx.roastingBatch.findUniqueOrThrow({ where: { id: params.id }, include: { charges: { where: { status: 'POSTED' }, select: { id: true, expenseNumber: true } } } });
+    if (row.status !== 'COMPLETED' || !row.roastedBatchId) throw new BusinessRuleError(`Roasting ${row.roastingNumber} is not completed.`);
+
+    const roasted = await lockBatch(tx, params.companyId, row.roastedBatchId);
+    const movements = await tx.inventoryTransaction.findMany({ where: { batchId: row.roastedBatchId }, select: { referenceType: true, referenceId: true } });
+    const others = movements.filter((m) => !(m.referenceType === REFERENCE_TYPE && m.referenceId === row.id));
+    if (others.length > 0) {
+      throw new BusinessRuleError(`The roasted coffee of ${row.roastingNumber} (batch ${roasted.batchNumber}) has already been sold, moved or reserved, so the completion cannot be undone.`);
+    }
+    const paid = await tx.paymentAllocation.findFirst({
+      where: { expenseId: { in: row.charges.map((c) => c.id) }, payment: { status: { in: ['DRAFT', 'POSTED'] } } },
+      select: { expense: { select: { expenseNumber: true } } },
+    });
+    if (paid) {
+      throw new BusinessRuleError(`Charge ${paid.expense?.expenseNumber ?? ''} of ${row.roastingNumber} has been paid by a payment voucher. Reverse the payment first.`);
+    }
+
+    // Roasted coffee out of stock, from the warehouse it was received into.
+    const back = await tx.batch.findUniqueOrThrow({ where: { id: row.roastedBatchId }, select: { warehouseId: true, itemId: true } });
+    const warehouseId = back.warehouseId ?? row.warehouseId;
+    const balance = await computeWarehouseBalance(tx, row.roastedBatchId, warehouseId);
+    if (balance.onHandKg.greaterThan(0)) {
+      await recordMovement(tx, {
+        companyId: params.companyId,
+        batchId: row.roastedBatchId,
+        itemId: back.itemId,
+        warehouseId,
+        transactionType: 'REVERSAL',
+        quantityKg: balance.onHandKg.negated(),
+        referenceType: REFERENCE_TYPE,
+        referenceId: row.id,
+        transactionDate: new Date(),
+        notes: `${row.roastingNumber} completion undone — ${reason}`,
+        createdById: params.userId,
+      });
+    }
+    await tx.batch.update({
+      where: { id: row.roastedBatchId },
+      data: { status: 'INACTIVE', purchaseCostUsd: 0, landedUnitCostUsd: 0, unitCost: 0, unitCostUsd: 0, producedCostLocal: 0 },
+    });
+
+    const completion = await tx.journalEntry.findFirst({
+      where: { companyId: params.companyId, sourceType: 'ROASTING', sourceId: `${row.id}:completion`, status: 'POSTED', isReversal: false, reversedBy: { is: null } },
+      select: { id: true },
+    });
+    if (completion) {
+      await reverseJournalEntry(tx, { companyId: params.companyId, sourceType: 'ROASTING', sourceId: `${row.id}:completion`, entryId: completion.id, createdById: params.userId, entryDate: new Date(), reason });
+    }
+    for (const charge of row.charges) {
+      await reverseExpenseIn(tx, { id: charge.id, companyId: params.companyId, userId: params.userId, reason: `${row.roastingNumber} completion undone — ${reason}` });
+    }
+
+    const saved = await tx.roastingBatch.update({
+      where: { id: row.id },
+      data: {
+        status: 'IN_ROASTING',
+        completedDate: null,
+        lossKg: null,
+        abnormalLossKg: 0,
+        outputKg: null,
+        chargesLocal: 0,
+        chargesUsd: 0,
+        abnormalLossLocal: 0,
+        abnormalLossUsd: 0,
+        roastedCostLocal: null,
+        roastedCostUsd: null,
+        roastedCostPerKgLocal: null,
+        roastedCostPerKgUsd: null,
+        roastedBatchId: null,
+      },
+    });
+    await writeAudit(tx, {
+      companyId: params.companyId,
+      userId: params.userId,
+      action: 'ROASTING_COMPLETION_UNDONE',
+      entityType: 'RoastingBatch',
+      entityId: row.id,
+      before: { status: 'COMPLETED', outputKg: row.outputKg?.toString(), roastedCostLocal: row.roastedCostLocal?.toString(), roastedBatch: roasted.batchNumber },
+      after: { status: 'IN_ROASTING', reason },
+    });
+    return saved;
+  }, 120_000);
+}
+
+// ---------------------------------------------------------------------------
+// Reading
+// ---------------------------------------------------------------------------
+
+export type RoastingRow = {
+  id: string;
+  roastingNumber: string;
+  status: 'IN_ROASTING' | 'COMPLETED' | 'CANCELLED';
+  sentDate: Date;
+  completedDate: Date | null;
+  greenBatchId: string;
+  greenBatchNumber: string;
+  greenItemName: string;
+  orderReference: string;
+  purchaseContractId: string | null;
+  warehouseName: string;
+  vendorName: string | null;
+  inputKg: Decimal;
+  lossKg: Decimal | null;
+  abnormalLossKg: Decimal;
+  outputKg: Decimal | null;
+  lossPct: Decimal | null;
+  greenCostPerKgLocal: Decimal;
+  greenCostPerKgUsd: Decimal;
+  greenCostLocal: Decimal;
+  greenCostUsd: Decimal;
+  chargesLocal: Decimal;
+  chargesUsd: Decimal;
+  abnormalLossLocal: Decimal;
+  roastedCostLocal: Decimal | null;
+  roastedCostUsd: Decimal | null;
+  roastedCostPerKgLocal: Decimal | null;
+  roastedCostPerKgUsd: Decimal | null;
+  roastedItemName: string | null;
+  roastedBatchId: string | null;
+  roastedBatchNumber: string | null;
+  /** The roasted coffee: sold so far, and left in stock now. */
+  roastedSoldKg: Decimal;
+  roastedOnHandKg: Decimal;
+  notes: string | null;
+  cancelReason: string | null;
+  createdBy: string;
+};
+
+export async function listRoastings(params: { companyId: string; status?: 'IN_ROASTING' | 'COMPLETED' | 'CANCELLED'; greenBatchId?: string; purchaseContractId?: string; id?: string }): Promise<RoastingRow[]> {
+  const rows = await prisma.roastingBatch.findMany({
+    where: {
+      companyId: params.companyId,
+      ...(params.id ? { id: params.id } : {}),
+      ...(params.status ? { status: params.status } : {}),
+      ...(params.greenBatchId ? { greenBatchId: params.greenBatchId } : {}),
+      ...(params.purchaseContractId ? { purchaseContractId: params.purchaseContractId } : {}),
+    },
+    orderBy: [{ sentDate: 'desc' }, { roastingNumber: 'desc' }],
+    include: {
+      greenBatch: { select: { batchNumber: true, purchaseContract: { select: { contractReference: true } } } },
+      greenItem: { select: { itemName: true } },
+      roastedItem: { select: { itemName: true } },
+      roastedBatch: { select: { batchNumber: true, soldQuantityKg: true, availableQuantityKg: true, balances: { select: { onHandKg: true } } } },
+      warehouse: { select: { name: true } },
+      vendor: { select: { vendorName: true } },
+      createdBy: { select: { name: true } },
+    },
+  });
+  return rows.map((r) => {
+    const input = dec(r.inputKg);
+    const lossKg = r.lossKg == null ? null : dec(r.lossKg);
+    return {
+      id: r.id,
+      roastingNumber: r.roastingNumber,
+      status: r.status,
+      sentDate: r.sentDate,
+      completedDate: r.completedDate,
+      greenBatchId: r.greenBatchId,
+      greenBatchNumber: r.greenBatch.batchNumber,
+      greenItemName: r.greenItem.itemName,
+      orderReference: r.greenBatch.purchaseContract?.contractReference ?? '—',
+      purchaseContractId: r.purchaseContractId,
+      warehouseName: r.warehouse.name,
+      vendorName: r.vendor?.vendorName ?? null,
+      inputKg: input,
+      lossKg,
+      abnormalLossKg: dec(r.abnormalLossKg),
+      outputKg: r.outputKg == null ? null : dec(r.outputKg),
+      lossPct: lossKg == null || input.isZero() ? null : lossKg.plus(r.abnormalLossKg).dividedBy(input).times(100),
+      greenCostPerKgLocal: dec(r.greenCostPerKgLocal),
+      greenCostPerKgUsd: dec(r.greenCostPerKgUsd),
+      greenCostLocal: dec(r.greenCostLocal),
+      greenCostUsd: dec(r.greenCostUsd),
+      chargesLocal: dec(r.chargesLocal),
+      chargesUsd: dec(r.chargesUsd),
+      abnormalLossLocal: dec(r.abnormalLossLocal),
+      roastedCostLocal: r.roastedCostLocal == null ? null : dec(r.roastedCostLocal),
+      roastedCostUsd: r.roastedCostUsd == null ? null : dec(r.roastedCostUsd),
+      roastedCostPerKgLocal: r.roastedCostPerKgLocal == null ? null : dec(r.roastedCostPerKgLocal),
+      roastedCostPerKgUsd: r.roastedCostPerKgUsd == null ? null : dec(r.roastedCostPerKgUsd),
+      roastedItemName: r.roastedItem?.itemName ?? null,
+      roastedBatchId: r.roastedBatchId,
+      roastedBatchNumber: r.roastedBatch?.batchNumber ?? null,
+      roastedSoldKg: dec(r.roastedBatch?.soldQuantityKg ?? 0),
+      roastedOnHandKg: sum((r.roastedBatch?.balances ?? []).map((b) => dec(b.onHandKg))),
+      notes: r.notes,
+      cancelReason: r.cancelReason,
+      createdBy: r.createdBy.name,
+    };
+  });
+}
+
+export async function getRoasting(companyId: string, id: string) {
+  const [row] = await listRoastings({ companyId, id });
+  if (!row) return null;
+  const charges = await prisma.expense.findMany({
+    where: { companyId, roastingBatchId: id },
+    orderBy: { createdAt: 'asc' },
+    select: {
+      id: true,
+      expenseNumber: true,
+      expenseDate: true,
+      description: true,
+      reference: true,
+      currency: true,
+      amount: true,
+      rateToUsd: true,
+      amountLocal: true,
+      amountUsd: true,
+      status: true,
+      cashBankAccount: { select: { name: true } },
+      vendor: { select: { id: true, vendorName: true } },
+    },
+  });
+  const journal = await prisma.journalEntry.findMany({
+    where: { companyId, sourceType: 'ROASTING', sourceId: { in: [id, `${id}:completion`] } },
+    orderBy: { createdAt: 'asc' },
+    select: { id: true, entryNumber: true, entryDate: true, description: true, isReversal: true },
+  });
+  const history = await prisma.auditLog.findMany({
+    where: { companyId, entityType: 'RoastingBatch', entityId: id },
+    orderBy: { createdAt: 'asc' },
+    select: { id: true, action: true, createdAt: true, after: true, user: { select: { name: true } } },
+  });
+  return { ...row, charges, journal, history };
+}
+
+/**
+ * Green stock that can go to the roaster: green batches with KG available,
+ * per warehouse, at their landed cost per KG now.
+ */
+export async function getRoastableStock(companyId: string) {
+  const balances = await prisma.inventoryBalance.findMany({
+    where: { companyId, availableKg: { gt: 0 }, batch: { status: 'ACTIVE', purchaseContractId: { not: null }, item: { form: 'GREEN' } } },
+    include: {
+      batch: { select: { id: true, batchNumber: true, item: { select: { itemName: true } }, lot: { select: { lotNumber: true } }, purchaseContract: { select: { contractReference: true } } } },
+      warehouse: { select: { id: true, name: true } },
+    },
+    orderBy: [{ batch: { batchNumber: 'asc' } }],
+  });
+  const costing = balances.length ? await getBatchCostingIndex({ companyId, batchIds: [...new Set(balances.map((b) => b.batchId))] }) : new Map();
+  return balances.map((b) => ({
+    batchId: b.batchId,
+    warehouseId: b.warehouseId,
+    batchNumber: b.batch.batchNumber,
+    itemName: b.batch.item.itemName,
+    lotNumber: b.batch.lot.lotNumber,
+    reference: b.batch.purchaseContract?.contractReference ?? '—',
+    warehouseName: b.warehouse.name,
+    availableKg: dec(b.availableKg),
+    perKgLocal: dec(costing.get(b.batchId)?.landedPerKgLocal ?? 0),
+    perKgUsd: dec(costing.get(b.batchId)?.landedPerKgUsd ?? 0),
+  }));
+}
+
+/**
+ * The roasting figures the costing keeps in step with the ledger
+ * (inventory-split.ts): green coffee at the roaster, and the KG lost beyond
+ * normal, each at the green batch's landed cost now.
+ */
+export async function getRoastingCosting(companyId: string) {
+  const rows = await prisma.roastingBatch.findMany({
+    where: { companyId, status: { in: ['IN_ROASTING', 'COMPLETED'] } },
+    select: { status: true, greenBatchId: true, inputKg: true, abnormalLossKg: true },
+  });
+  if (rows.length === 0) return { wipLocal: dec(0), abnormalLocal: dec(0) };
+  const costing = await getBatchCostingIndex({ companyId, batchIds: [...new Set(rows.map((r) => r.greenBatchId))] });
+  let wipLocal = dec(0);
+  let abnormalLocal = dec(0);
+  for (const r of rows) {
+    const perKg = dec(costing.get(r.greenBatchId)?.landedPerKgLocal ?? 0);
+    if (r.status === 'IN_ROASTING') wipLocal = wipLocal.plus(dec(r.inputKg).times(perKg));
+    else abnormalLocal = abnormalLocal.plus(dec(r.abnormalLossKg).times(perKg));
+  }
+  return { wipLocal: toMoney(wipLocal), abnormalLocal: toMoney(abnormalLocal) };
+}
+
+
+export type ProductGrossProfit = { kg: Decimal; revenueLocal: Decimal; cogsLocal: Decimal; grossProfitLocal: Decimal };
+
+/**
+ * Sales, cost of sales and gross profit of green coffee and of roasted
+ * coffee, apart (client spec: "show green coffee sales/COGS separately from
+ * roasted coffee sales/COGS"). Line by line from the documents, each priced at
+ * its own batch's cost: the roasted coffee at its roasting batch's cost, which
+ * already holds the normal loss and the roasting charges.
+ */
+export async function getGreenRoastedGrossProfit(params: { companyId: string; from?: Date; to?: Date }) {
+  const { getCogsReport } = await import('@/lib/services/profitability');
+  const lines = await getCogsReport(params);
+  const empty = (): ProductGrossProfit => ({ kg: dec(0), revenueLocal: dec(0), cogsLocal: dec(0), grossProfitLocal: dec(0) });
+  const out = { GREEN: empty(), ROASTED: empty() };
+  for (const l of lines) {
+    const t = out[l.itemForm];
+    t.kg = t.kg.plus(l.quantityKg);
+    t.revenueLocal = t.revenueLocal.plus(l.revenueLocal);
+    t.cogsLocal = t.cogsLocal.plus(l.cogsLocal);
+  }
+  for (const t of Object.values(out)) {
+    t.revenueLocal = toMoney(t.revenueLocal);
+    t.cogsLocal = toMoney(t.cogsLocal);
+    t.grossProfitLocal = toMoney(t.revenueLocal.minus(t.cogsLocal));
+  }
+  return { green: out.GREEN, roasted: out.ROASTED };
+}
+
+/**
+ * Green KG sent to the roaster, per purchase order (or per shipment): out of
+ * the order's stock as roasted coffee, so its sales progress counts them as
+ * cleared, never as sold. A cancelled roasting gave the coffee back.
+ */
+export async function getRoastedKgByOrder(companyId: string): Promise<Map<string, Decimal>> {
+  const rows = await prisma.roastingBatch.groupBy({
+    by: ['purchaseContractId'],
+    where: { companyId, status: { in: ['IN_ROASTING', 'COMPLETED'] } },
+    _sum: { inputKg: true },
+  });
+  return new Map(rows.filter((r) => r.purchaseContractId).map((r) => [r.purchaseContractId as string, dec(r._sum.inputKg ?? 0)]));
+}
+
+export async function getRoastedKgForShipments(companyId: string, shipmentIds: string[]): Promise<Decimal> {
+  if (shipmentIds.length === 0) return dec(0);
+  const r = await prisma.roastingBatch.aggregate({
+    where: { companyId, status: { in: ['IN_ROASTING', 'COMPLETED'] }, greenBatch: { shipmentId: { in: shipmentIds } } },
+    _sum: { inputKg: true },
+  });
+  return dec(r._sum.inputKg ?? 0);
+}

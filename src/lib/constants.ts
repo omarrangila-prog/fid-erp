@@ -982,6 +982,14 @@ export const ACCOUNT_KEYS = {
    */
   KG_LOSS_EXPENSE: 'KG_LOSS_EXPENSE',
   /**
+   * Green coffee at the roaster (roasting.ts): out of stock at its landed
+   * cost, plus the roasting bill and charges, until the roasted coffee comes
+   * back. Cleared into the roasted coffee's stock value on completion.
+   */
+  ROASTING_WIP: 'ROASTING_WIP',
+  /** Roasting loss beyond normal, reviewed and expensed on its own — never inside the roasted coffee's cost. */
+  ABNORMAL_ROASTING_LOSS: 'ABNORMAL_ROASTING_LOSS',
+  /**
    * The other direction: a customer pays more than the invoice and tells us
    * to keep the difference. That is income, not a debt owed back to them,
    * and not coffee sales either — it is kept apart so revenue stays the
@@ -1127,6 +1135,7 @@ export const DOC_TYPES = {
   DEBIT_NOTE: 'DN',
   STOCK_COUNT: 'SC',
   KG_LOSS: 'KGL',
+  ROASTING: 'RST',
   /// Money handed over by a collection agent, or commission paid to one.
   AGENT_SETTLEMENT: 'AGS',
 } as const;

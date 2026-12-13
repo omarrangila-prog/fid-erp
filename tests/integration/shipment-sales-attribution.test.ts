@@ -42,8 +42,8 @@ beforeAll(async () => {
   );
   await postPurchaseContract({ id: contract.id, companyId, userId: ctx.admin.id });
   const batches = await prisma.batch.findMany({ where: { purchaseContractId: contract.id }, orderBy: { batchNumber: 'asc' } });
-  a = { shipmentId: batches[0].shipmentId, batchId: batches[0].id };
-  b = { shipmentId: batches[1].shipmentId, batchId: batches[1].id };
+  a = { shipmentId: batches[0].shipmentId!, batchId: batches[0].id };
+  b = { shipmentId: batches[1].shipmentId!, batchId: batches[1].id };
   const grn = await createGoodsReceipt(
     {
       companyId, purchaseContractId: contract.id, warehouseId: masters.warehouses[0].id, receiptDate: utcDate('2026-06-10'), receivedById: ctx.admin.id,

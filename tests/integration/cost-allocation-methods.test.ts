@@ -86,21 +86,21 @@ async function orderCapitalised(contractId: string) {
 describe('the three ways to share', () => {
   it('equally per coffee: 1,500 and 1,500', async () => {
     const o = await order();
-    await cost(o.shipmentId, 'PER_ITEM');
+    await cost(o.shipmentId!, 'PER_ITEM');
     expect(await capitalised(o.a)).toBeCloseTo(1_500, 2);
     expect(await capitalised(o.b)).toBeCloseTo(1_500, 2);
   }, 300_000);
 
   it('by weight: 2,000 and 1,000', async () => {
     const o = await order();
-    await cost(o.shipmentId, 'BY_WEIGHT');
+    await cost(o.shipmentId!, 'BY_WEIGHT');
     expect(await capitalised(o.a)).toBeCloseTo(2_000, 2);
     expect(await capitalised(o.b)).toBeCloseTo(1_000, 2);
   }, 300_000);
 
   it('by value: 1,846.15 and 1,153.85, adding to the bill exactly', async () => {
     const o = await order();
-    const id = await cost(o.shipmentId, 'BY_VALUE');
+    const id = await cost(o.shipmentId!, 'BY_VALUE');
     expect(await capitalised(o.a)).toBeCloseTo(1_846.15, 2);
     expect(await capitalised(o.b)).toBeCloseTo(1_153.85, 2);
     const shares = await prisma.expenseBatchShare.findMany({ where: { expenseId: id } });
@@ -111,7 +111,7 @@ describe('the three ways to share', () => {
 describe('taken back exactly as it went on', () => {
   it('after the order price was corrected', async () => {
     const o = await order();
-    const id = await cost(o.shipmentId, 'BY_VALUE');
+    const id = await cost(o.shipmentId!, 'BY_VALUE');
     const contract = await prisma.purchaseContract.findUniqueOrThrow({ where: { id: o.contractId }, include: { lines: { orderBy: { lineNumber: 'asc' } } } });
     // Coffee A's price doubles: by today's values it would carry far more.
     await editApprovedPurchase({
@@ -129,7 +129,7 @@ describe('taken back exactly as it went on', () => {
 
   it('after a container was added to the order', async () => {
     const o = await order();
-    const id = await cost(o.shipmentId, 'PER_ITEM');
+    const id = await cost(o.shipmentId!, 'PER_ITEM');
     const itemC = await prisma.coffeeItem.create({
       data: { companyId, itemCode: `ALLOC-C-${n}`, itemName: `Coffee C ${n}`, coffeeType: 'ROBUSTA', originCountry: 'Uganda', defaultUnit: 'KG', bagWeightKg: '60' },
     });
@@ -141,7 +141,7 @@ describe('taken back exactly as it went on', () => {
 
   it('after a receipt divided a batch', async () => {
     const o = await order();
-    const id = await cost(o.shipmentId, 'BY_WEIGHT');
+    const id = await cost(o.shipmentId!, 'BY_WEIGHT');
     const grn = await createGoodsReceipt(
       {
         companyId, purchaseContractId: o.contractId, warehouseId: masters.warehouses[0].id, receiptDate: utcDate('2026-06-20'),
@@ -165,7 +165,7 @@ describe('taken back exactly as it went on', () => {
 describe('changing the way a posted cost is shared', () => {
   it('moves it to the new split, and only it', async () => {
     const o = await order();
-    const id = await cost(o.shipmentId, 'PER_ITEM');
+    const id = await cost(o.shipmentId!, 'PER_ITEM');
     const posted = await prisma.expense.findUniqueOrThrow({ where: { id } });
     await updateExpense(
       id,

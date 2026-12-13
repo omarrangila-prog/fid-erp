@@ -4,7 +4,7 @@ import { prisma } from '@/lib/db';
 import { getExpenseSettlements, type ExpensePaymentStatus } from '@/lib/services/expense-settlement';
 import { batchLandedLocal, getCapitalisedRates, getOrderFxTransactions, summariseFx } from '@/lib/services/shipment-fx';
 import { getShipmentProfitability } from '@/lib/services/profitability';
-import { Decimal, dec, toMoney, toUnitCost, allocateProportionally, sum, toQuantity, convertFromUsd, KG_PER_MT } from '@/lib/money';
+import { Decimal, dec, toMoney, toRate, toUnitCost, allocateProportionally, sum, toQuantity, convertFromUsd, KG_PER_MT } from '@/lib/money';
 import { effectiveLocalRate } from '@/lib/purchase-fx';
 import { orderUsd } from '@/lib/management-usd';
 import { BusinessRuleError } from '@/lib/errors';
@@ -223,7 +223,7 @@ export async function applyLandedCost(
     const slotOf = new Map(
       (lineIds.length ? await tx.purchaseContractLine.findMany({ where: { id: { in: lineIds } }, select: { id: true, containerSlot: true } }) : []).map((l) => [l.id, l.containerSlot]),
     );
-    const unitOf = (b: { id: string; containerId: string | null; purchaseContractId: string; purchaseContractLineId: string | null }) => {
+    const unitOf = (b: { id: string; containerId: string | null; purchaseContractId: string | null; purchaseContractLineId: string | null }) => {
       const slot = b.purchaseContractLineId ? slotOf.get(b.purchaseContractLineId) : null;
       return b.containerId ?? (slot != null ? `slot:${b.purchaseContractId}:${slot}` : `batch:${b.id}`);
     };
@@ -338,6 +338,8 @@ export async function applyLandedCost(
       });
     }
   }
+
+  await refreshRoastedCosts(tx, allocations.map((a) => a.batchId));
 
   return {
     allocations,
@@ -964,9 +966,10 @@ export type BatchCosting = {
   batchNumber: string;
   itemId: string;
   itemName: string;
-  shipmentId: string;
+  /** Null for roasted coffee, which came from the roaster rather than a shipment. */
+  shipmentId: string | null;
   jobNumber: string;
-  /** The ICUL/FID reference the coffee was bought under. */
+  /** The ICUL/FID reference the coffee was bought under; for roasted coffee, its roasting number. */
   reference: string;
   containerId: string | null;
   containerNumber: string | null;
@@ -993,6 +996,8 @@ export type BatchCosting = {
   remainingPurchaseLocal: Decimal;
   localCurrency: string;
   rateLocalPerUsd: Decimal;
+  /** The roasting batch that made this coffee, when it is roasted. */
+  roastingBatchId: string | null;
 };
 
 /**
@@ -1042,6 +1047,7 @@ export async function getBatchCostings(params: {
       purchaseCostUsd: true,
       capitalisedCostUsd: true,
       landedUnitCostUsd: true,
+      producedCostLocal: true,
       item: { select: { itemName: true } },
       container: { select: { containerNumber: true } },
       warehouse: { select: { name: true } },
@@ -1054,14 +1060,61 @@ export async function getBatchCostings(params: {
     orderBy: { batchNumber: 'asc' },
   });
   // The costs capitalised onto each order, at the rates they were entered at.
-  const capitalisedRates = await getCapitalisedRates(params.companyId, [...new Set(batches.map((b) => b.purchaseContractId))]);
+  const contractIds = [...new Set(batches.map((b) => b.purchaseContractId).filter((id): id is string => !!id))];
+  const capitalisedRates = await getCapitalisedRates(params.companyId, contractIds);
+  const roasted = await roastedCostings(params.companyId, batches.filter((b) => !b.purchaseContractId).map((b) => b.id));
 
-  return batches.map((batch) => {
+  return batches.map((batch): BatchCosting => {
+    const orderedKg = toQuantity(batch.orderedQuantityKg);
+    const availableKg = toQuantity(batch.availableQuantityKg);
+    const made = roasted.get(batch.id);
+    if (!batch.purchaseContract || !batch.purchaseContractId) {
+      /*
+       * Roasted coffee: no order, no shipment. Its cost is the roasting
+       * batch's — the green KG roasted at the green batch's landed cost now,
+       * plus the roasting bill and charges, less any abnormal loss expensed
+       * on its own — over the KG that came out of the roaster.
+       */
+      const landedUsd = made?.landedUsd ?? toMoney(dec(batch.purchaseCostUsd).plus(batch.capitalisedCostUsd));
+      const landedLocal = made?.landedLocal ?? toMoney(dec(batch.producedCostLocal ?? 0));
+      const landedPerKgUsd = orderedKg.greaterThan(0) ? toUnitCost(landedUsd.dividedBy(orderedKg)) : dec(batch.landedUnitCostUsd);
+      const landedPerKgLocal = orderedKg.greaterThan(0) ? toUnitCost(landedLocal.dividedBy(orderedKg)) : dec(0);
+      const rateLocalPerUsd = landedUsd.greaterThan(0) ? toRate(landedLocal.dividedBy(landedUsd)) : dec(1);
+      return {
+        batchId: batch.id,
+        batchNumber: batch.batchNumber,
+        itemId: batch.itemId,
+        itemName: batch.item.itemName,
+        shipmentId: null,
+        jobNumber: made?.jobNumber ?? '—',
+        reference: made?.roastingNumber ?? '—',
+        containerId: batch.containerId,
+        containerNumber: batch.container?.containerNumber ?? null,
+        warehouseId: batch.warehouseId,
+        warehouseName: batch.warehouse?.name ?? null,
+        orderedKg,
+        receivedKg: toQuantity(batch.receivedQuantityKg),
+        availableKg,
+        purchaseUsd: landedUsd,
+        purchasePerKgUsd: landedPerKgUsd,
+        allocatedExpenseUsd: dec(0),
+        allocatedExpenseLocal: dec(0),
+        landedUsd,
+        landedLocal,
+        landedPerKgUsd,
+        landedPerKgLocal,
+        stockValueUsd: toMoney(availableKg.times(landedPerKgUsd)),
+        stockValueLocal: toMoney(availableKg.times(landedPerKgLocal)),
+        remainingPurchaseUsd: toMoney(availableKg.times(landedPerKgUsd)),
+        remainingPurchaseLocal: toMoney(availableKg.times(landedPerKgLocal)),
+        localCurrency,
+        rateLocalPerUsd,
+        roastingBatchId: made?.roastingBatchId ?? null,
+      };
+    }
     // The order's USD/MAD rate, as saved on it now. The coffee only:
     // capitalised costs keep their own rates below.
     const rateLocalPerUsd = effectiveLocalRate(batch.purchaseContract);
-    const orderedKg = toQuantity(batch.orderedQuantityKg);
-    const availableKg = toQuantity(batch.availableQuantityKg);
     const purchaseUsd = toMoney(batch.purchaseCostUsd);
     const allocatedExpenseUsd = toMoney(batch.capitalisedCostUsd);
     const landedUsd = toMoney(purchaseUsd.plus(allocatedExpenseUsd));
@@ -1088,7 +1141,7 @@ export async function getBatchCostings(params: {
       itemId: batch.itemId,
       itemName: batch.item.itemName,
       shipmentId: batch.shipmentId,
-      jobNumber: batch.shipment.jobNumber,
+      jobNumber: batch.shipment?.jobNumber ?? '—',
       reference: batch.purchaseContract.contractReference,
       containerId: batch.containerId,
       containerNumber: batch.container?.containerNumber ?? null,
@@ -1121,8 +1174,59 @@ export async function getBatchCostings(params: {
       ),
       localCurrency,
       rateLocalPerUsd,
+      roastingBatchId: null,
     };
   });
+}
+
+/**
+ * Roasted batches' cost now, from their roasting batches: the green KG that
+ * stayed in the roasted coffee at the green batch's landed cost today, plus
+ * the roasting bill and charges. A shipment cost posted on the green order
+ * after the roasting reaches the roasted coffee too — the same rule the KG
+ * loss follows — so the coffee is counted once, wherever it went.
+ */
+async function roastedCostings(companyId: string, roastedBatchIds: string[]) {
+  const out = new Map<string, { landedLocal: Decimal; landedUsd: Decimal; roastingNumber: string; roastingBatchId: string; jobNumber: string }>();
+  if (roastedBatchIds.length === 0) return out;
+  const roastings = await prisma.roastingBatch.findMany({
+    where: { companyId, status: 'COMPLETED', roastedBatchId: { in: roastedBatchIds } },
+    select: { id: true, roastingNumber: true, roastedBatchId: true, greenBatchId: true, inputKg: true, abnormalLossKg: true, chargesLocal: true, chargesUsd: true },
+  });
+  if (roastings.length === 0) return out;
+  const green = await getBatchCostingIndex({ companyId, batchIds: [...new Set(roastings.map((r) => r.greenBatchId))] });
+  for (const r of roastings) {
+    const g = green.get(r.greenBatchId);
+    if (!g || !r.roastedBatchId) continue;
+    const keptKg = dec(r.inputKg).minus(r.abnormalLossKg);
+    out.set(r.roastedBatchId, {
+      landedLocal: toMoney(keptKg.times(g.landedPerKgLocal).plus(r.chargesLocal)),
+      landedUsd: toMoney(keptKg.times(g.landedPerKgUsd).plus(r.chargesUsd)),
+      roastingNumber: r.roastingNumber,
+      roastingBatchId: r.id,
+      jobNumber: g.jobNumber,
+    });
+  }
+  return out;
+}
+
+/**
+ * Keeps a roasted batch's dollar cost — what a sale of it books to cost of
+ * sales — in step with its green batch after a cost lands on the green order.
+ */
+export async function refreshRoastedCosts(tx: Tx, greenBatchIds: string[]) {
+  if (greenBatchIds.length === 0) return;
+  const roastings = await tx.roastingBatch.findMany({
+    where: { status: 'COMPLETED', greenBatchId: { in: greenBatchIds }, roastedBatchId: { not: null }, outputKg: { gt: 0 } },
+    select: { roastedBatchId: true, inputKg: true, abnormalLossKg: true, outputKg: true, chargesUsd: true, greenBatch: { select: { landedUnitCostUsd: true } } },
+  });
+  for (const r of roastings) {
+    const landedUsd = toMoney(dec(r.inputKg).minus(r.abnormalLossKg).times(r.greenBatch.landedUnitCostUsd).plus(r.chargesUsd));
+    await tx.batch.update({
+      where: { id: r.roastedBatchId! },
+      data: { purchaseCostUsd: landedUsd, landedUnitCostUsd: toUnitCost(landedUsd.dividedBy(dec(r.outputKg))) },
+    });
+  }
 }
 
 /** The same costing, keyed by batch, for a screen that already has the rows. */

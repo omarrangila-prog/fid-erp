@@ -39,6 +39,8 @@ export function journalSourceHref(
       return '/inventory';
     case 'KG_LOSS':
       return `/kg-loss/${sourceId}`;
+    case 'ROASTING':
+      return `/roasting/${sourceId.split(':')[0]}`;
     default:
       return extra?.entryNumber ? `/reports/journal?q=${encodeURIComponent(extra.entryNumber)}` : '/reports/journal';
   }

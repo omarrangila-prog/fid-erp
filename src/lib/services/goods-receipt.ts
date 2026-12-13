@@ -111,11 +111,12 @@ async function applyReceiptTraceability(
     const batchNumber = line.batchNumber?.trim() || null;
     const containerNumber = line.containerNumber?.trim() || null;
 
-    const batch = await tx.batch.findFirst({
+    const found = await tx.batch.findFirst({
       where: { id: line.batchId, companyId: input.companyId, purchaseContractId: input.purchaseContractId },
       include: { lot: { select: { lotNumber: true } } },
     });
-    if (!batch) throw new NotFoundError(`Batch on line ${i + 1}`);
+    if (!found || !found.shipmentId || !found.purchaseContractId) throw new NotFoundError(`Batch on line ${i + 1}`);
+    const batch = { ...found, shipmentId: found.shipmentId, purchaseContractId: found.purchaseContractId };
 
     // Nothing to name: the contract already said what this coffee is, and
     // asking again would be asking the user to retype the purchase order.
@@ -442,7 +443,7 @@ async function resolveLines(tx: Tx, input: GoodsReceiptInput): Promise<ResolvedG
         container: { select: { containerNumber: true } },
       },
     });
-    if (!batch) throw new NotFoundError(`Batch on line ${i + 1}`);
+    if (!batch || !batch.shipmentId) throw new NotFoundError(`Batch on line ${i + 1}`);
     if (batch.status !== 'ACTIVE') {
       throw new BusinessRuleError(`Batch ${batch.batchNumber} is not active and cannot be received.`);
     }

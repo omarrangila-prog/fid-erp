@@ -64,6 +64,15 @@ export default async function BatchDetailPage({ params }: { params: Promise<{ id
           vendor: { select: { id: true, vendorName: true } },
         },
       },
+      roastingOutput: {
+        select: {
+          id: true,
+          roastingNumber: true,
+          sentDate: true,
+          completedDate: true,
+          greenBatch: { select: { id: true, batchNumber: true, purchaseContract: { select: { id: true, contractReference: true } } } },
+        },
+      },
       invoiceLines: {
         where: { salesInvoice: { status: 'POSTED' } },
         include: {
@@ -79,12 +88,14 @@ export default async function BatchDetailPage({ params }: { params: Promise<{ id
 
   if (!batch) notFound();
 
-  const siblings = batch.shipment.purchaseContract.shipments;
-  const shipmentOrdinal = siblings.findIndex((s) => s.id === batch.shipment.id) + 1;
+  // Roasted coffee has no shipment or order: it came from a roasting batch.
+  const roasting = batch.roastingOutput;
+  const siblings = batch.shipment?.purchaseContract.shipments ?? [];
+  const shipmentOrdinal = siblings.findIndex((s) => s.id === batch.shipment?.id) + 1;
   const shipmentLabel =
     siblings.length > 1
-      ? `${batch.purchaseContract.contractReference} — Shipment ${shipmentOrdinal} of ${siblings.length}`
-      : batch.purchaseContract.contractReference;
+      ? `${batch.purchaseContract?.contractReference ?? ''} — Shipment ${shipmentOrdinal} of ${siblings.length}`
+      : (batch.purchaseContract?.contractReference ?? '—');
 
   const [locations, movements] = await Promise.all([
     getBatchLocations(companyId, batch.id),
@@ -114,9 +125,15 @@ export default async function BatchDetailPage({ params }: { params: Promise<{ id
             </Badge>
             <Badge tone="neutral">{COFFEE_TYPE_LABELS[batch.item.coffeeType]}</Badge>
             {batch.container ? <Badge tone="info">{batch.container.containerNumber}</Badge> : null}
-            <Link href={`/shipments/${batch.shipment.id}`}>
-              <Badge tone="info">{batch.purchaseContract.contractReference}</Badge>
-            </Link>
+            {batch.shipment && batch.purchaseContract ? (
+              <Link href={`/shipments/${batch.shipment.id}`}>
+                <Badge tone="info">{batch.purchaseContract.contractReference}</Badge>
+              </Link>
+            ) : roasting ? (
+              <Link href={`/roasting/${roasting.id}`}>
+                <Badge tone="info">Roasted · {roasting.roastingNumber}</Badge>
+              </Link>
+            ) : null}
           </>
         }
       />
@@ -219,6 +236,31 @@ export default async function BatchDetailPage({ params }: { params: Promise<{ id
           </CardHeader>
           <CardContent>
             <dl>
+              {roasting ? (
+                <>
+                  <DetailRow label="Roasting batch">
+                    <Link href={`/roasting/${roasting.id}`} className="text-gold-700 hover:underline">
+                      {roasting.roastingNumber}
+                    </Link>
+                  </DetailRow>
+                  <DetailRow label="Green batch">
+                    <Link href={`/inventory/batches/${roasting.greenBatch.id}`} className="text-gold-700 hover:underline">
+                      {roasting.greenBatch.batchNumber}
+                    </Link>
+                  </DetailRow>
+                  {roasting.greenBatch.purchaseContract ? (
+                    <DetailRow label="Green coffee bought on">
+                      <Link href={`/purchases/${roasting.greenBatch.purchaseContract.id}`} className="text-gold-700 hover:underline">
+                        {roasting.greenBatch.purchaseContract.contractReference}
+                      </Link>
+                    </DetailRow>
+                  ) : null}
+                  <DetailRow label="Sent to roaster">{formatDate(roasting.sentDate)}</DetailRow>
+                  <DetailRow label="Roasted">{formatDate(roasting.completedDate)}</DetailRow>
+                </>
+              ) : null}
+              {batch.purchaseContract && batch.shipment ? (
+                <>
               <DetailRow label="Contract">
                 <Link href={`/purchases/${batch.purchaseContract.id}`} className="text-gold-700 hover:underline">
                   {batch.purchaseContract.contractReference}
@@ -240,6 +282,8 @@ export default async function BatchDetailPage({ params }: { params: Promise<{ id
               </DetailRow>
               <DetailRow label="Vessel">{batch.shipment.vesselName ?? '—'}</DetailRow>
               <DetailRow label="ETA">{formatDate(batch.shipment.etaDate)}</DetailRow>
+                </>
+              ) : null}
               {showCost ? (
                 <>
                   <DetailRow label="Goods cost">{formatMoney(batch.purchaseCostUsd, 'USD')}</DetailRow>

@@ -5,7 +5,7 @@ import type { SalesProgress } from '@/lib/shipment-progress';
 /** "Sold Out", or "100% Completed" once a KG loss cleared what sales left; otherwise the share sold. */
 export function salesProgressLabel(p: SalesProgress): string {
   if (p.state === 'none') return 'No Sales Yet';
-  if (p.state === 'soldOut') return p.lostKg > 0 ? '100% Completed' : 'Sold Out';
+  if (p.state === 'soldOut') return p.lostKg > 0 || p.roastedKg > 0 ? '100% Completed' : 'Sold Out';
   return `${p.pctLabel} Sold`;
 }
 
@@ -33,7 +33,9 @@ export function SalesProgressBar({
   className?: string;
 }) {
   const p = progress;
-  const lossShown = p.lostKg > 0;
+  const lossShown = p.lostKg > 0 || p.roastedKg > 0;
+  // What left the stock without a sale: KG lost, green coffee sent to the roaster.
+  const outText = [p.lostKg > 0 ? `${formatQuantityKg(p.lostKg)} lost` : '', p.roastedKg > 0 ? `${formatQuantityKg(p.roastedKg)} roasted` : ''].filter(Boolean).join(' · ');
   const label = salesProgressLabel(p);
   return (
     <div className={cn('min-w-[8rem]', className)} data-testid="sales-progress" data-state={p.state}>
@@ -66,7 +68,7 @@ export function SalesProgressBar({
       </div>
       {lossShown ? (
         <span className="mt-0.5 block text-[11px] text-ink-subtle" data-testid="clearance">
-          {p.cleared ? `${p.pctLabel} sold · ${formatQuantityKg(p.lostKg)} lost` : `${formatQuantityKg(p.lostKg)} lost · ${p.clearanceLabel} cleared`}
+          {p.cleared ? `${p.pctLabel} sold · ${outText}` : `${outText} · ${p.clearanceLabel} cleared`}
         </span>
       ) : null}
       {p.partlyReceived && p.totalKg > 0 ? (

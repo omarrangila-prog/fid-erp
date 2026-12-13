@@ -61,6 +61,8 @@ export type ExpenseInput = {
   kind?: 'SHIPMENT' | 'GENERAL';
   /** Named tax code only. Omitted or empty means no tax — never the company default. */
   taxCodeId?: string | null;
+  /** A roasting bill or charge (roasting.ts): part of that batch's cost, never a cost on its own. */
+  roastingBatchId?: string | null;
   reference?: string | null;
   description?: string | null;
 };
@@ -141,6 +143,13 @@ async function validateReferences(tx: Tx, input: ExpenseInput) {
   });
   if (!category) throw new NotFoundError('Expense category');
   if (category.status !== 'ACTIVE') throw new BusinessRuleError(`${category.name} is an inactive expense category.`);
+  // Roasting charges go to Roasting Work in Progress, which only a roasting batch may move.
+  if (category.glAccountId && !input.roastingBatchId) {
+    const gl = await tx.account.findUnique({ where: { id: category.glAccountId }, select: { systemKey: true } });
+    if (gl?.systemKey === ACCOUNT_KEYS.ROASTING_WIP) {
+      throw new BusinessRuleError(`${category.name} are entered on a roasting batch (Inventory → Roasting), where they become part of the roasted coffee's cost.`);
+    }
+  }
 
   if (input.cashBankAccountId) {
     const account = await tx.cashBankAccount.findFirst({
@@ -370,6 +379,7 @@ export async function createExpenseIn(tx: Tx, input: ExpenseInput, userId: strin
         taxAmountUsd: tax.taxAmountUsd,
         reference: input.reference ?? null,
         description: input.description ?? null,
+        roastingBatchId: input.roastingBatchId ?? null,
         status: 'DRAFT',
         createdById: userId,
       },
@@ -403,6 +413,7 @@ export async function updateExpense(id: string, input: ExpenseInput, userId: str
     if (existing.status !== 'DRAFT' && existing.status !== 'POSTED') {
       throw new BusinessRuleError('This expense has been deleted, so it can no longer be edited.');
     }
+    await assertNotRoastingCharge(tx, input.companyId, id);
 
     /*
      * A posted cost can be corrected in place.
@@ -1007,8 +1018,29 @@ async function unwindPostedExpense(
   return expense;
 }
 
+/** A roasting bill or charge is part of a roasting batch's cost: it changes only through the batch. */
+async function assertNotRoastingCharge(tx: Tx, companyId: string, expenseId: string) {
+  const row = await tx.expense.findFirst({
+    where: { id: expenseId, companyId },
+    select: { roastingBatch: { select: { roastingNumber: true } } },
+  });
+  if (row?.roastingBatch) {
+    throw new BusinessRuleError(
+      `This is a charge of roasting batch ${row.roastingBatch.roastingNumber}. It is part of the roasted coffee's cost, so change it from the roasting batch (undo the completion), not here.`,
+    );
+  }
+}
+
 export async function reverseExpense(params: { id: string; companyId: string; userId: string; reason: string }) {
   return transaction(async (tx) => {
+    await assertNotRoastingCharge(tx, params.companyId, params.id);
+    return reverseExpenseIn(tx, params);
+  });
+}
+
+/** The body of `reverseExpense`, for a caller already inside a transaction (a roasting batch undone). */
+export async function reverseExpenseIn(tx: Tx, params: { id: string; companyId: string; userId: string; reason: string }) {
+  {
     const locked = await tx.$queryRaw<Array<{ id: string; status: string }>>`
       SELECT "id", "status"::text FROM expenses
       WHERE "id" = ${params.id} AND "companyId" = ${params.companyId}
@@ -1042,7 +1074,7 @@ export async function reverseExpense(params: { id: string; companyId: string; us
     });
 
     return reversed;
-  });
+  }
 }
 
 export async function deleteDraftExpense(params: { id: string; companyId: string; userId: string }) {
@@ -1054,6 +1086,7 @@ export async function deleteDraftExpense(params: { id: string; companyId: string
     if (expense.status !== 'DRAFT') {
       throw new BusinessRuleError('Only draft expenses can be deleted. Posted expenses must be reversed.');
     }
+    await assertNotRoastingCharge(tx, params.companyId, params.id);
     await writeAudit(tx, {
       companyId: params.companyId,
       userId: params.userId,

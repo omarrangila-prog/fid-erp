@@ -208,6 +208,8 @@ enum JournalSourceType {
   AGENT_SETTLEMENT
   /// Coffee weight lost on the way or in store (moisture, drying): stock out, an expense in.
   KG_LOSS
+  /// Green coffee sent to the roaster (to Work in Progress) and the roasted coffee back (to stock).
+  ROASTING
   MANUAL
 }
 
@@ -309,6 +311,7 @@ model Company {
   creditNotes         CreditNote[]
   stockCounts         StockCount[]
   kgLosses            KgLoss[]
+  roastingBatches     RoastingBatch[]
   bankReconciliations BankReconciliation[]
   backupRuns          BackupRun[]
   taxCodes            TaxCode[]
@@ -375,6 +378,7 @@ model User {
   creditNotesPosted       CreditNote[]                    @relation("CreditNotePostedBy")
   stockCountsCreated      StockCount[]                    @relation("StockCountCreatedBy")
   kgLossesCreated         KgLoss[]                        @relation("KgLossCreatedBy")
+  roastingsCreated        RoastingBatch[]                 @relation("RoastingCreatedBy")
   stockCountsCounted      StockCount[]                    @relation("StockCountCountedBy")
   stockCountsApproved     StockCount[]                    @relation("StockCountApprovedBy")
   reconciliations         BankReconciliation[]            @relation("ReconciliationCreatedBy")
@@ -537,6 +541,7 @@ model Vendor {
   purchaseContracts PurchaseContract[]
   payments          Payment[]
   shipments         Shipment[]
+  roastingBatches   RoastingBatch[]
   expenses          Expense[]
   cheques           Cheque[]
   goodsReceipts     GoodsReceipt[]
@@ -569,6 +574,10 @@ model CoffeeItem {
   /// Nominal weight of one bag in KG. 60 for most Arabica origins, 30 for Ethiopia.
   bagWeightKg   Decimal       @default(60) @db.Decimal(18, 3)
   defaultUnit   UnitOfMeasure @default(KG)
+  /// Green (as bought) or roasted (made by a roasting batch).
+  form          CoffeeForm    @default(GREEN)
+  /// For a roasted item: the green coffee it is roasted from.
+  greenItemId   String?
   description   String?
   notes         String?
   status        RecordStatus  @default(ACTIVE)
@@ -576,6 +585,10 @@ model CoffeeItem {
   updatedAt     DateTime      @updatedAt
 
   company         Company                @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  greenItem       CoffeeItem?            @relation("RoastedFromGreen", fields: [greenItemId], references: [id], onDelete: Restrict)
+  roastedItems    CoffeeItem[]           @relation("RoastedFromGreen")
+  roastingsGreen  RoastingBatch[]        @relation("RoastingGreenItem")
+  roastingsOutput RoastingBatch[]        @relation("RoastingRoastedItem")
   contractLines   PurchaseContractLine[]
   shipments       Shipment[]
   lots            Lot[]
@@ -621,6 +634,7 @@ model Warehouse {
   creditNoteLines CreditNoteLine[]
   stockCounts     StockCount[]
   kgLosses        KgLoss[]
+  roastingBatches RoastingBatch[]
 
   @@unique([companyId, code])
   @@index([companyId, status])
@@ -765,8 +779,8 @@ model Container {
   updatedAt          DateTime      @updatedAt
 
   company          Company                @relation(fields: [companyId], references: [id], onDelete: Cascade)
-  purchaseContract PurchaseContract?      @relation(fields: [purchaseContractId], references: [id])
-  shipment         Shipment?              @relation(fields: [shipmentId], references: [id])
+  purchaseContract PurchaseContract?      @relation(fields: [purchaseContractId], references: [id], onDelete: Restrict)
+  shipment         Shipment?              @relation(fields: [shipmentId], references: [id], onDelete: Restrict)
   batches          Batch[]
   invoiceLines     SalesInvoiceLine[]
   inventoryTxns    InventoryTransaction[]
@@ -1168,8 +1182,8 @@ model Batch {
   lotId                  String
   containerId            String?
   warehouseId            String?
-  shipmentId             String
-  purchaseContractId     String
+  shipmentId             String?
+  purchaseContractId     String?
   purchaseContractLineId String?
   /// Quantity contracted on the purchase order. Goods are "in transit" until a
   /// goods receipt brings them into a warehouse.
@@ -1201,6 +1215,10 @@ model Batch {
   /// all still in transit — so it cannot reach a customer's invoice while the
   /// flag is set, and an invoice naming a placeholder lot cannot happen.
   traceabilityPending    Boolean      @default(false)
+  /// A roasted (production) batch has no purchase order or shipment: its cost
+  /// is the roasting batch's — green coffee at its landed cost plus the
+  /// roasting bill and charges — held here exactly, in the company's currency.
+  producedCostLocal      Decimal?     @db.Decimal(18, 4)
   status                 RecordStatus @default(ACTIVE)
   createdAt              DateTime     @default(now())
   updatedAt              DateTime     @updatedAt
@@ -1210,8 +1228,8 @@ model Batch {
   lot              Lot                    @relation(fields: [lotId], references: [id])
   container        Container?             @relation(fields: [containerId], references: [id])
   warehouse        Warehouse?             @relation(fields: [warehouseId], references: [id])
-  shipment         Shipment               @relation(fields: [shipmentId], references: [id])
-  purchaseContract PurchaseContract       @relation(fields: [purchaseContractId], references: [id])
+  shipment         Shipment?              @relation(fields: [shipmentId], references: [id], onDelete: Restrict)
+  purchaseContract PurchaseContract?      @relation(fields: [purchaseContractId], references: [id], onDelete: Restrict)
   contractLine     PurchaseContractLine?  @relation(fields: [purchaseContractLineId], references: [id])
   inventoryTxns    InventoryTransaction[]
   invoiceLines     SalesInvoiceLine[]
@@ -1224,6 +1242,8 @@ model Batch {
   stockCountLines  StockCountLine[]
   expenses         Expense[]
   kgLosses         KgLoss[]
+  roastingsFrom    RoastingBatch[]        @relation("RoastingGreenBatch")
+  roastingOutput   RoastingBatch?         @relation("RoastingOutputBatch")
 
   @@unique([companyId, batchNumber])
   @@index([companyId, itemId])
@@ -1791,6 +1811,9 @@ model Expense {
   /// back takes exactly that off again, whatever has changed since.
   batchShares        ExpenseBatchShare[]
   overheadAllocation OverheadAllocation? @relation("OverheadAllocationExpenses", fields: [overheadAllocationId], references: [id])
+  /// A roasting bill or production charge: part of a roasting batch's cost, changed only through it.
+  roastingBatchId    String?
+  roastingBatch      RoastingBatch?      @relation(fields: [roastingBatchId], references: [id], onDelete: Restrict)
 
   @@unique([companyId, expenseNumber])
   @@index([companyId, status])
@@ -2605,4 +2628,84 @@ model KgLoss {
   @@index([purchaseContractId])
   @@index([batchId])
   @@map("kg_losses")
+}
+
+/// Green coffee as bought, or roasted by a roasting batch.
+enum CoffeeForm {
+  GREEN
+  ROASTED
+}
+
+enum RoastingStatus {
+  /// Sent to the roaster: the green coffee is out of stock and in Work in Progress.
+  IN_ROASTING
+  /// Roasted coffee received into stock at the batch's full cost.
+  COMPLETED
+  /// Called off before completion: the green coffee came back to stock.
+  CANCELLED
+}
+
+/// One roasting batch (client spec "Coffee Roasting & Batch Costing", 13 Dec).
+///
+/// Green coffee from one batch and warehouse goes to the roaster (out of
+/// stock, into Work in Progress at its landed cost). On completion the
+/// roasted coffee comes back as a batch of its own — input less the actual
+/// weight loss — carrying the green cost plus the roasting bill and any
+/// direct production charges, and Work in Progress is cleared.
+model RoastingBatch {
+  id                   String         @id @default(cuid())
+  companyId            String
+  roastingNumber       String
+  status               RoastingStatus @default(IN_ROASTING)
+  sentDate             DateTime       @db.Date
+  completedDate        DateTime?      @db.Date
+  greenBatchId         String
+  greenItemId          String
+  warehouseId          String
+  /// The purchase order the green coffee came from, for the link back.
+  purchaseContractId   String?
+  vendorId             String?
+  inputKg              Decimal        @db.Decimal(18, 3)
+  /// Normal roasting loss, part of the roasted coffee's cost.
+  lossKg               Decimal?       @db.Decimal(18, 3)
+  /// Loss beyond normal, reviewed and expensed on its own.
+  abnormalLossKg       Decimal        @default(0) @db.Decimal(18, 3)
+  outputKg             Decimal?       @db.Decimal(18, 3)
+  greenCostPerKgLocal  Decimal        @db.Decimal(18, 8)
+  greenCostPerKgUsd    Decimal        @db.Decimal(18, 8)
+  greenCostLocal       Decimal        @db.Decimal(18, 4)
+  greenCostUsd         Decimal        @db.Decimal(18, 4)
+  chargesLocal         Decimal        @default(0) @db.Decimal(18, 4)
+  chargesUsd           Decimal        @default(0) @db.Decimal(18, 4)
+  abnormalLossLocal    Decimal        @default(0) @db.Decimal(18, 4)
+  abnormalLossUsd      Decimal        @default(0) @db.Decimal(18, 4)
+  /// Green + charges less any abnormal loss: what the roasted coffee carries.
+  roastedCostLocal     Decimal?       @db.Decimal(18, 4)
+  roastedCostUsd       Decimal?       @db.Decimal(18, 4)
+  roastedCostPerKgLocal Decimal?      @db.Decimal(18, 8)
+  roastedCostPerKgUsd  Decimal?       @db.Decimal(18, 8)
+  roastedItemId        String?
+  roastedBatchId       String?        @unique
+  notes                String?
+  cancelledAt          DateTime?
+  cancelReason         String?
+  createdById          String
+  createdAt            DateTime       @default(now())
+  updatedAt            DateTime       @updatedAt
+
+  company      Company     @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  greenBatch   Batch       @relation("RoastingGreenBatch", fields: [greenBatchId], references: [id], onDelete: Restrict)
+  greenItem    CoffeeItem  @relation("RoastingGreenItem", fields: [greenItemId], references: [id], onDelete: Restrict)
+  roastedItem  CoffeeItem? @relation("RoastingRoastedItem", fields: [roastedItemId], references: [id], onDelete: Restrict)
+  roastedBatch Batch?      @relation("RoastingOutputBatch", fields: [roastedBatchId], references: [id], onDelete: Restrict)
+  warehouse    Warehouse   @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+  vendor       Vendor?     @relation(fields: [vendorId], references: [id], onDelete: Restrict)
+  createdBy    User        @relation("RoastingCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  charges      Expense[]
+
+  @@unique([companyId, roastingNumber])
+  @@index([companyId, status])
+  @@index([greenBatchId])
+  @@index([purchaseContractId])
+  @@map("roasting_batches")
 }

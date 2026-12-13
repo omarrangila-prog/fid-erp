@@ -78,7 +78,7 @@ beforeAll(async () => {
     orderBy: { batchNumber: 'asc' },
   });
   expect(batches).toHaveLength(2);
-  shipmentId = batches[0].shipmentId;
+  shipmentId = batches[0].shipmentId!;
   contractId = contract.id;
   containerA = (await prisma.container.findFirstOrThrow({ where: { companyId, containerNumber: 'CONT-A' } })).id;
 

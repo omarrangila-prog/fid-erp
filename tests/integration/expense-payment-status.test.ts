@@ -44,7 +44,7 @@ beforeAll(async () => {
   );
   await postPurchaseContract({ id: contract.id, companyId, userId: ctx.admin.id });
   contractId = contract.id;
-  shipmentId = (await prisma.batch.findFirstOrThrow({ where: { purchaseContractId: contract.id } })).shipmentId;
+  shipmentId = (await prisma.batch.findFirstOrThrow({ where: { purchaseContractId: contract.id } })).shipmentId!;
   categoryId = (await prisma.expenseCategory.findFirstOrThrow({ where: { companyId, kind: 'SHIPMENT', status: 'ACTIVE' } })).id;
   cashId = (await getCashAccount(companyId, 'MAD')).id;
 }, 300_000);

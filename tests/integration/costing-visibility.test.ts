@@ -67,7 +67,7 @@ beforeAll(async () => {
     where: { purchaseContractId: contract.id },
     orderBy: { batchNumber: 'asc' },
   });
-  shipmentId = batches[0].shipmentId;
+  shipmentId = batches[0].shipmentId!;
   contractId = contract.id;
 
 

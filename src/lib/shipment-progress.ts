@@ -32,7 +32,9 @@ export type SalesProgress = {
   state: SalesProgressState;
   /** KG written off as lost (moisture, drying, handling…): out of stock, never sold. */
   lostKg: number;
-  /** (Sold + Lost) ÷ total × 100 — how much of the shipment is gone, sold or lost. */
+  /** Green KG sent to the roaster (roasting.ts): out of this order's stock into roasted coffee, never a sale of it. */
+  roastedKg: number;
+  /** (Sold + Lost + Roasted) ÷ total × 100 — how much of the shipment is gone, sold or lost. */
   clearancePct: number;
   clearanceLabel: string;
   /** Nothing left on hand once sales and recorded KG losses are counted. */
@@ -44,21 +46,25 @@ export function salesProgress(params: {
   receivedKg: DecimalInput;
   soldKg: DecimalInput;
   lostKg?: DecimalInput;
+  roastedKg?: DecimalInput;
 }): SalesProgress {
   const ordered = dec(params.orderedKg);
   const received = dec(params.receivedKg);
   const sold = dec(params.soldKg).greaterThan(0) ? dec(params.soldKg) : dec(0);
   const lost = params.lostKg !== undefined && dec(params.lostKg).greaterThan(0) ? dec(params.lostKg) : dec(0);
+  const roasted = params.roastedKg !== undefined && dec(params.roastedKg).greaterThan(0) ? dec(params.roastedKg) : dec(0);
+  // Roasted green coffee left the order's stock as lost KG does: cleared, never sold.
+  const gone = lost.plus(roasted);
   const partlyReceived = received.lessThan(ordered);
   const total = partlyReceived ? ordered : received;
   // Remaining = Received − Sold − Lost. A loss clears stock but is never a sale.
-  const left = total.minus(sold).minus(lost);
+  const left = total.minus(sold).minus(gone);
   const remaining = left.greaterThan(0) ? left : dec(0);
   const pct = total.greaterThan(0) ? Math.min(100, Number(sold.dividedBy(total).times(100))) : 0;
-  const clearancePct = total.greaterThan(0) ? Math.min(100, Number(sold.plus(lost).dividedBy(total).times(100))) : 0;
-  const cleared = sold.plus(lost).greaterThan(0) && !partlyReceived && remaining.lessThan('0.005');
+  const clearancePct = total.greaterThan(0) ? Math.min(100, Number(sold.plus(gone).dividedBy(total).times(100))) : 0;
+  const cleared = sold.plus(gone).greaterThan(0) && !partlyReceived && remaining.lessThan('0.005');
   // With a loss recorded, the sales share stays the true one (99.80%), never 100.
-  const soldOut = sold.greaterThan(0) && !partlyReceived && remaining.lessThan('0.5') && lost.isZero();
+  const soldOut = sold.greaterThan(0) && !partlyReceived && remaining.lessThan('0.5') && gone.isZero();
   // Cleared by sales and recorded KG loss: the shipment is complete (client, 11 Dec), though the sales share stays the true one.
   const state: SalesProgressState = sold.isZero() ? 'none' : soldOut || cleared ? 'soldOut' : pct >= 90 ? 'nearly' : 'partial';
   // Two decimals, as sold (client, 5 Dec): 64.49%, never rounded to 64% or up to 100%.
@@ -73,8 +79,9 @@ export function salesProgress(params: {
     pctOfReceived: partlyReceived && received.greaterThan(0) ? Math.min(100, Number(sold.dividedBy(received).times(100))) : null,
     state,
     lostKg: Number(lost),
+    roastedKg: Number(roasted),
     clearancePct,
-    clearanceLabel: `${cleared ? '100.00' : sold.plus(lost).isZero() ? '0.00' : Math.min(99.99, Math.max(0.01, Math.round(clearancePct * 100) / 100)).toFixed(2)}%`,
+    clearanceLabel: `${cleared ? '100.00' : sold.plus(gone).isZero() ? '0.00' : Math.min(99.99, Math.max(0.01, Math.round(clearancePct * 100) / 100)).toFixed(2)}%`,
     cleared,
   };
 }

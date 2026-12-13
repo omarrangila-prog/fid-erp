@@ -118,7 +118,7 @@ export default async function ItemDetailPage({ params }: { params: Promise<{ id:
       batchNumber: balance.batch.batchNumber,
       containerNumber: balance.batch.container?.containerNumber ?? '—',
       reference: balance.batch.purchaseContract?.contractReference ?? '—',
-      shipment: shipmentOrdinalLabel(ordinals.get(balance.batch.shipmentId)),
+      shipment: balance.batch.shipmentId ? shipmentOrdinalLabel(ordinals.get(balance.batch.shipmentId)) : 'Roasted',
       lotNumber: balance.batch.lot?.lotNumber ?? '—',
       onHandLabel: formatQuantityKg(balance.onHandKg),
       availableLabel: formatQuantityKg(balance.availableKg),

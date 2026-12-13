@@ -27,7 +27,7 @@ export default async function EditSalePage({ params }: { params: Promise<{ id: s
       lines: {
         orderBy: { lineNumber: 'asc' },
         include: {
-          batch: { select: { id: true, batchNumber: true, bagWeightKg: true, shipmentId: true, purchaseContract: { select: { contractReference: true, rateLocalPerUsd: true, actualRateLocalPerUsd: true } } } },
+          batch: { select: { id: true, batchNumber: true, bagWeightKg: true, shipmentId: true, purchaseContract: { select: { contractReference: true, rateLocalPerUsd: true, actualRateLocalPerUsd: true } }, roastingOutput: { select: { roastingNumber: true, greenBatch: { select: { purchaseContract: { select: { contractReference: true, rateLocalPerUsd: true, actualRateLocalPerUsd: true } } } } } } } },
           warehouse: { select: { id: true, name: true } },
           item: { select: { itemName: true } },
         },
@@ -100,9 +100,13 @@ export default async function EditSalePage({ params }: { params: Promise<{ id: s
         itemName: line.item.itemName,
         itemId: line.itemId,
         warehouseName: line.warehouse?.name ?? 'Warehouse',
-        shipmentId: line.batch.shipmentId,
-        contractReference: line.batch.purchaseContract?.contractReference ?? undefined,
-        poRate: line.batch.purchaseContract ? effectiveLocalRate(line.batch.purchaseContract).toString() : undefined,
+        shipmentId: line.batch.shipmentId ?? '',
+        contractReference: line.batch.purchaseContract?.contractReference ?? line.batch.roastingOutput?.roastingNumber ?? undefined,
+        poRate: (() => {
+          // Roasted coffee was bought under its green batch's order.
+          const order = line.batch.purchaseContract ?? line.batch.roastingOutput?.greenBatch.purchaseContract;
+          return order ? effectiveLocalRate(order).toString() : undefined;
+        })(),
       });
     }
   }

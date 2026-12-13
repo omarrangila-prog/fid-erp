@@ -296,7 +296,7 @@ describe('rule 6 — inventory is warehouse-wise and batch-wise', () => {
     // The shipment that landed is the one carrying BATCH-A; the other line
     // is still at sea and rightly has no warehouse yet.
     const landed = await prisma.batch.findUniqueOrThrow({ where: { id: batchAId }, select: { shipmentId: true } });
-    expect(labels.byShipment.get(landed.shipmentId)).toBe(warehouseA.name);
+    expect(labels.byShipment.get(landed.shipmentId!)).toBe(warehouseA.name);
     expect(labels.byBatch.get(batchAId)).toBe(warehouseA.name);
 
     // The loading sheet has a row per shipment; the one that landed names

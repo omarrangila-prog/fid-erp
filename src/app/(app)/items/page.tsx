@@ -72,7 +72,7 @@ export default async function ItemsPage({
       reference: balance.batch.purchaseContract?.contractReference ?? '—',
       batchNumber: balance.batch.batchNumber,
       container: balance.batch.container?.containerNumber ?? '—',
-      shipment: shipmentOrdinalLabel(ordinals.get(balance.batch.shipmentId)),
+      shipment: balance.batch.shipmentId ? shipmentOrdinalLabel(ordinals.get(balance.batch.shipmentId)) : 'Roasted',
       lotNumber: balance.batch.lot?.lotNumber ?? '—',
       warehouseName: balance.warehouse.name,
       onHandLabel: formatQuantityKg(balance.onHandKg),

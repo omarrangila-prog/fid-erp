@@ -63,6 +63,13 @@ const STANDARD_ACCOUNTS: AccountSeed[] = [
     reportGroup: REPORT_GROUPS.CURRENT_ASSET,
     systemKey: ACCOUNT_KEYS.INVENTORY_IN_TRANSIT,
   },
+  {
+    code: '1260',
+    name: 'Roasting Work in Progress',
+    type: 'ASSET',
+    reportGroup: REPORT_GROUPS.CURRENT_ASSET,
+    systemKey: ACCOUNT_KEYS.ROASTING_WIP,
+  },
   // --- Liabilities ---------------------------------------------------------
   {
     code: '1300',
@@ -329,6 +336,13 @@ const STANDARD_ACCOUNTS: AccountSeed[] = [
     type: 'EXPENSE',
     reportGroup: REPORT_GROUPS.OPERATING,
     systemKey: ACCOUNT_KEYS.KG_LOSS_EXPENSE,
+  },
+  {
+    code: '6914',
+    name: 'Abnormal Roasting Loss',
+    type: 'EXPENSE',
+    reportGroup: REPORT_GROUPS.OPERATING,
+    systemKey: ACCOUNT_KEYS.ABNORMAL_ROASTING_LOSS,
   },
   // --- Operating expenses --------------------------------------------------
   {

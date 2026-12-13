@@ -59,7 +59,7 @@ beforeAll(async () => {
   await postPurchaseContract({ id: contract.id, companyId, userId: ctx.admin.id });
   contractId = contract.id;
   const batches = await prisma.batch.findMany({ where: { purchaseContractId: contractId }, orderBy: { batchNumber: 'asc' } });
-  shipmentId = batches[0].shipmentId;
+  shipmentId = batches[0].shipmentId!;
 
   // The direct charges, in dirhams, on the whole shipment.
   const category = await prisma.expenseCategory.findFirstOrThrow({ where: { companyId, kind: 'SHIPMENT', capitaliseByDefault: true } });

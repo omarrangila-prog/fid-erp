@@ -58,6 +58,8 @@ export type BatchStockRow = {
   stockValueUsd: Decimal;
   currency: string;
   status: string;
+  /** Roasted coffee: the roasting batch it came from. Its shipment and order fields are empty. */
+  roastingBatchId: string | null;
 };
 
 export async function getBatchStock(filters: StockFilters): Promise<BatchStockRow[]> {
@@ -80,23 +82,26 @@ export async function getBatchStock(filters: StockFilters): Promise<BatchStockRo
            ${SHELF_UNIT_COST}::text      AS "unitCostUsd",
            i."id" AS "itemId", i."itemCode", i."itemName",
            s."id" AS "shipmentId", s."shipmentNumber", s."status"::text AS "shipmentStatus", s."etaDate",
-           pc."id" AS "contractId", pc."contractNumber", pc."contractReference",
-           v."vendorName"
+           pc."id" AS "contractId", pc."contractNumber", COALESCE(pc."contractReference", rb."roastingNumber") AS "contractReference",
+           COALESCE(v."vendorName", rv."vendorName") AS "vendorName", rb."id" AS "roastingBatchId"
     FROM batches b
     JOIN coffee_items i ON i."id" = b."itemId"
     JOIN lots l ON l."id" = b."lotId"
-    JOIN shipments s ON s."id" = b."shipmentId"
-    JOIN purchase_contracts pc ON pc."id" = b."purchaseContractId"
-    JOIN vendors v ON v."id" = pc."vendorId"
+    -- Roasted coffee (roasting.ts) has no shipment or order: it comes from its roasting batch.
+    LEFT JOIN shipments s ON s."id" = b."shipmentId"
+    LEFT JOIN purchase_contracts pc ON pc."id" = b."purchaseContractId"
+    LEFT JOIN vendors v ON v."id" = pc."vendorId"
+    LEFT JOIN roasting_batches rb ON rb."roastedBatchId" = b."id"
+    LEFT JOIN vendors rv ON rv."id" = rb."vendorId"
     LEFT JOIN containers ct ON ct."id" = b."containerId"
     WHERE b."companyId" = ${filters.companyId}
-      AND pc."status" = 'POSTED'
+      AND (pc."status" = 'POSTED' OR (b."purchaseContractId" IS NULL AND rb."id" IS NOT NULL))
       AND (${filters.itemId ?? null}::text IS NULL OR b."itemId" = ${filters.itemId ?? null})
       AND (${filters.shipmentId ?? null}::text IS NULL OR b."shipmentId" = ${filters.shipmentId ?? null})
       AND (${filters.purchaseContractId ?? null}::text IS NULL OR b."purchaseContractId" = ${filters.purchaseContractId ?? null})
       AND (${filters.batchId ?? null}::text IS NULL OR b."id" = ${filters.batchId ?? null})
       AND (${filters.includeEmpty ?? false}::boolean = true OR b."availableQuantityKg" > 0 OR b."receivedQuantityKg" > 0)
-    ORDER BY s."shipmentNumber" DESC, b."batchNumber" ASC
+    ORDER BY s."shipmentNumber" DESC NULLS LAST, b."batchNumber" ASC
   `;
 
   return rows.map((row) => {
@@ -113,14 +118,15 @@ export async function getBatchStock(filters: StockFilters): Promise<BatchStockRo
       itemId: String(row.itemId),
       itemCode: String(row.itemCode),
       itemName: String(row.itemName),
-      shipmentId: String(row.shipmentId),
-      shipmentNumber: String(row.shipmentNumber),
-      shipmentStatus: String(row.shipmentStatus),
+      shipmentId: row.shipmentId ? String(row.shipmentId) : '',
+      shipmentNumber: row.shipmentNumber ? String(row.shipmentNumber) : '',
+      shipmentStatus: row.shipmentStatus ? String(row.shipmentStatus) : '',
       etaDate: (row.etaDate as Date | null) ?? null,
-      contractId: String(row.contractId),
-      contractNumber: String(row.contractNumber),
+      contractId: row.contractId ? String(row.contractId) : '',
+      contractNumber: row.contractNumber ? String(row.contractNumber) : '',
       contractReference: String(row.contractReference ?? ''),
-      vendorName: String(row.vendorName),
+      vendorName: row.vendorName ? String(row.vendorName) : '—',
+      roastingBatchId: row.roastingBatchId ? String(row.roastingBatchId) : null,
       receivedKg: toQuantity(String(row.receivedKg)),
       allocatedKg: toQuantity(String(row.allocatedKg)),
       bags: bagsForKg(availableKg.plus(String(row.allocatedKg)), String(row.bagWeightKg)),
@@ -399,7 +405,8 @@ export async function getSellableStock(companyId: string): Promise<SellableStock
            ci."id" AS "itemId", ci."itemName", ci."itemCode", ci."originCountry", ci."grade",
            c."containerNumber", w."name" AS "warehouseName", w."code" AS "warehouseCode",
            s."id" AS "shipmentId", s."shipmentNumber",
-           pc."contractReference",
+           CASE WHEN rb."id" IS NULL THEN pc."contractReference"
+                ELSE rb."roastingNumber" || ' · roasted from ' || pc."contractReference" END AS "contractReference",
            COALESCE(NULLIF(pc."actualRateLocalPerUsd", 0), pc."rateLocalPerUsd")::text AS "poRate",
            ib."availableKg"::text        AS "availableKg",
            b."bagWeightKg"::text         AS "bagWeightKg",
@@ -409,8 +416,11 @@ export async function getSellableStock(companyId: string): Promise<SellableStock
     JOIN lots l ON l."id" = b."lotId"
     JOIN coffee_items ci ON ci."id" = b."itemId"
     JOIN warehouses w ON w."id" = ib."warehouseId"
-    JOIN shipments s ON s."id" = b."shipmentId"
-    JOIN purchase_contracts pc ON pc."id" = b."purchaseContractId"
+    -- Roasted coffee has no shipment or order of its own: it carries its green batch's order.
+    LEFT JOIN roasting_batches rb ON rb."roastedBatchId" = b."id" AND rb."status" = 'COMPLETED'
+    LEFT JOIN batches gb ON gb."id" = rb."greenBatchId"
+    LEFT JOIN shipments s ON s."id" = b."shipmentId"
+    JOIN purchase_contracts pc ON pc."id" = COALESCE(b."purchaseContractId", gb."purchaseContractId")
     LEFT JOIN containers c ON c."id" = b."containerId"
     WHERE ib."companyId" = ${companyId}
       AND b."status" = 'ACTIVE'
@@ -431,8 +441,8 @@ export async function getSellableStock(companyId: string): Promise<SellableStock
     containerNumber: row.containerNumber,
     warehouseName: String(row.warehouseName),
     warehouseCode: String(row.warehouseCode),
-    shipmentId: String(row.shipmentId),
-    shipmentNumber: String(row.shipmentNumber),
+    shipmentId: row.shipmentId ?? '',
+    shipmentNumber: row.shipmentNumber ?? '',
     contractReference: String(row.contractReference ?? ''),
     poRate: dec(String(row.poRate ?? 0)),
     availableKg: toQuantity(String(row.availableKg)),
@@ -974,6 +984,8 @@ export type InventoryValuationLine = {
   warehouseCode: string;
   itemId: string;
   itemName: string;
+  /** Green as bought, or roasted (roasting.ts): the valuation shows each apart. */
+  itemForm: 'GREEN' | 'ROASTED';
   batchId: string;
   batchNumber: string;
   lotNumber: string;
@@ -1001,6 +1013,7 @@ export async function getInventoryValuation(companyId: string): Promise<Inventor
       warehouseCode: string;
       itemId: string;
       itemName: string;
+      itemForm: string;
       batchId: string;
       batchNumber: string;
       lotNumber: string;
@@ -1011,7 +1024,7 @@ export async function getInventoryValuation(companyId: string): Promise<Inventor
     }>
   >`
     SELECT w."id" AS "warehouseId", w."name" AS "warehouseName", w."code" AS "warehouseCode",
-           ci."id" AS "itemId", ci."itemName",
+           ci."id" AS "itemId", ci."itemName", ci."form"::text AS "itemForm",
            b."id" AS "batchId", b."batchNumber", l."lotNumber", c."containerNumber",
            ib."onHandKg"::text AS "onHandKg",
            ib."availableKg"::text AS "availableKg",
@@ -1044,6 +1057,7 @@ export async function getInventoryValuation(companyId: string): Promise<Inventor
       warehouseCode: row.warehouseCode,
       itemId: row.itemId,
       itemName: row.itemName,
+      itemForm: row.itemForm === 'ROASTED' ? 'ROASTED' : 'GREEN',
       batchId: row.batchId,
       batchNumber: row.batchNumber,
       lotNumber: row.lotNumber,
