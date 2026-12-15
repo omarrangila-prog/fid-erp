@@ -9,6 +9,7 @@ import { postJournalEntry, reverseJournalEntry } from '@/lib/services/accounting
 import { getCompanyContext } from '@/lib/services/company';
 import { computeWarehouseBalance, lockBatch, recordMovement } from '@/lib/services/inventory';
 import { getBatchCostings } from '@/lib/services/landed-cost';
+import { getClosedUntil } from '@/lib/services/period';
 import { ensureChartOfAccounts } from '@/lib/services/chart-of-accounts';
 import { writeAudit } from '@/lib/services/audit';
 
@@ -19,11 +20,10 @@ import { writeAudit } from '@/lib/services/audit';
  * so a shipment received at 41,040 KG and sold to 40,956.92 KG can have
  * 83.08 KG that no longer exist. Recorded here, those KG leave stock — no
  * sale, no revenue, no customer — and their landed cost (purchase plus the
- * shipment costs capitalised on them, the batch's own figure, never a
- * shipment average or a selling price) moves from Inventory to KG Loss
- * Expense in one entry.
+ * shipment costs capitalised on them, at the shipment's average cost per KG:
+ * shipment-loss.ts) moves from Inventory to KG Loss Expense in one entry.
  *
- * The expense is kept equal to the lost KG at the batch's current landed
+ * The expense is kept equal to the lost KG at the shipment's current average
  * cost by the stock / cost-of-sales restatement (inventory-split.ts), so a
  * shipment cost posted later reaches the lost KG too, and each dirham of the
  * coffee is counted once: in stock, in cost of sales, or here.
@@ -54,11 +54,11 @@ async function ensureKgLossAccount(tx: Tx, companyId: string) {
   }
 }
 
-/** The batch's landed cost per KG now, in the company's currency and in USD. */
+/** What a KG lost from the batch is worth now: the shipment's average landed cost (shipment-loss.ts), and the batch's dollars. */
 async function costPerKg(companyId: string, batchId: string) {
   const [costing] = await getBatchCostings({ companyId, batchIds: [batchId] });
   if (!costing) throw new NotFoundError('Batch');
-  return { local: dec(costing.landedPerKgLocal), usd: dec(costing.landedPerKgUsd), localCurrency: costing.localCurrency };
+  return { local: dec(costing.lossPerKgLocal), usd: dec(costing.landedPerKgUsd), localCurrency: costing.localCurrency };
 }
 
 /** Takes the KG out of stock and posts Dr KG Loss Expense / Cr Inventory. */
@@ -140,8 +140,15 @@ async function applyLoss(
   return { costPerKgLocal: cost.local, costPerKgUsd: cost.usd, amountLocal, amountUsd };
 }
 
-/** Puts the KG back and mirrors the entry: the loss as if it had not been posted. */
-async function undoLoss(tx: Tx, params: { companyId: string; userId: string; loss: { id: string; lossNumber: string; batchId: string; warehouseId: string; quantityKg: Decimal }; reason: string }) {
+/**
+ * Puts the KG back and mirrors the entry: the loss as if it had not been
+ * posted. Dated the day of the loss itself, so a report for that period drops
+ * it too — dated today, the period kept a loss the shipment no longer had
+ * until a later period took it off. Only a closed period sends it to today.
+ */
+async function undoLoss(tx: Tx, params: { companyId: string; userId: string; loss: { id: string; lossNumber: string; batchId: string; warehouseId: string; quantityKg: Decimal; lossDate: Date }; reason: string }) {
+  const closedUntil = await getClosedUntil(tx, params.companyId);
+  const undoDate = closedUntil && params.loss.lossDate.getTime() <= closedUntil.getTime() ? new Date() : params.loss.lossDate;
   const batch = await lockBatch(tx, params.companyId, params.loss.batchId);
   await recordMovement(tx, {
     companyId: params.companyId,
@@ -155,7 +162,7 @@ async function undoLoss(tx: Tx, params: { companyId: string; userId: string; los
     quantityKg: dec(params.loss.quantityKg),
     referenceType: REFERENCE_TYPE,
     referenceId: params.loss.id,
-    transactionDate: new Date(),
+    transactionDate: undoDate,
     notes: `${params.loss.lossNumber} undone — ${params.reason}`,
     createdById: params.userId,
   });
@@ -170,7 +177,7 @@ async function undoLoss(tx: Tx, params: { companyId: string; userId: string; los
       sourceId: params.loss.id,
       entryId: entry.id,
       createdById: params.userId,
-      entryDate: new Date(),
+      entryDate: undoDate,
       reason: params.reason,
     });
   }
@@ -364,8 +371,8 @@ export type KgLossRow = {
 };
 
 /**
- * The losses, with what each is worth now. The value follows the batch's
- * landed cost — a shipment cost posted after the loss reaches the lost KG
+ * The losses, with what each is worth now. The value follows the
+ * shipment's landed cost — a shipment cost posted after the loss reaches the lost KG
  * too — exactly as the ledger is kept, so the list and KG Loss Expense agree.
  */
 export async function listKgLosses(params: {
@@ -394,7 +401,7 @@ export async function listKgLosses(params: {
   return rows.map((r) => {
     const c = byBatch.get(r.batchId);
     const live = r.status === 'POSTED' && c;
-    const costPerKgLocal = live ? dec(c.landedPerKgLocal) : dec(r.costPerKgLocal);
+    const costPerKgLocal = live ? dec(c.lossPerKgLocal) : dec(r.costPerKgLocal);
     const costPerKgUsd = live ? dec(c.landedPerKgUsd) : dec(r.costPerKgUsd);
     return {
       id: r.id,
@@ -422,6 +429,21 @@ export async function listKgLosses(params: {
       createdAt: r.createdAt,
     };
   });
+}
+
+export type ShipmentLossTotal = { contractId: string; reference: string; quantityKg: Decimal; amountLocal: Decimal; amountUsd: Decimal };
+
+/** The same losses, one total per shipment (its purchase order): what the P&L by shipment and the statements show. */
+export function shipmentLossTotals(rows: KgLossRow[]): Map<string, ShipmentLossTotal> {
+  const out = new Map<string, ShipmentLossTotal>();
+  for (const r of rows) {
+    const t = out.get(r.purchaseContractId) ?? { contractId: r.purchaseContractId, reference: r.reference, quantityKg: dec(0), amountLocal: dec(0), amountUsd: dec(0) };
+    t.quantityKg = t.quantityKg.plus(r.quantityKg);
+    t.amountLocal = t.amountLocal.plus(r.amountLocal);
+    t.amountUsd = t.amountUsd.plus(r.amountUsd);
+    out.set(r.purchaseContractId, t);
+  }
+  return out;
 }
 
 /** KG lost per order (posted losses only), for the sales progress and the stock figures. */

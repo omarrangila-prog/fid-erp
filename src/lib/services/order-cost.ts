@@ -6,6 +6,9 @@ import { getOrderFxTransactions, summariseFx, type FxPair, type FxTransaction } 
 import { effectiveLocalRate } from '@/lib/purchase-fx';
 import { getPayables, getReceivables } from '@/lib/services/receivables';
 import { getCostOfSalesBreakdown } from '@/lib/services/cost-of-sales-breakdown';
+import { listKgLosses, shipmentLossTotals } from '@/lib/services/kg-loss';
+import { getRoastedBatchResults, type RoastedBatchResult } from '@/lib/services/roasting';
+import { getReportUsdRate, reportUsd } from '@/lib/services/management-fx';
 
 /**
  * The costing of one shipment — the order it was bought on, with every
@@ -21,6 +24,11 @@ import { getCostOfSalesBreakdown } from '@/lib/services/cost-of-sales-breakdown'
  *   goods      Σ batch.purchaseCostUsd over the order's active batches
  *   expenses   every posted shipment expense booked to one of its records
  *   sales      every posted invoice line sold from one of its batches
+ *   loss       every posted KG loss from one of its batches (kg-loss.ts)
+ *
+ * Dollars: what the supplier is paid is the order's own; sales, costs, loss,
+ * profit and stock are local ÷ the shared PO rate every report uses
+ * (management-fx.ts). Dubai keeps its own dollars.
  *
  * An expense belongs to exactly one record and a batch to exactly one
  * shipment, so nothing is counted twice however many children an order has.
@@ -142,10 +150,30 @@ export type OrderCostSheet = {
   coffeeSoldLocal: Decimal;
   grossProfitUsd: Decimal;
   grossProfitLocal: Decimal;
-  /** Gross profit less the costs that were not added to stock. */
+  /**
+   * Confirmed KG loss, at the shipment's average cost per KG: the same figure
+   * as the shipment page and the P&L. Part of `totalExpenses`, so it comes off
+   * the net profit once.
+   */
+  lostKg: Decimal;
+  lossLocal: Decimal;
+  lossUsd: Decimal;
+  /** The other shipment costs not added to stock, and the KG loss. */
+  totalExpensesLocal: Decimal;
+  totalExpensesUsd: Decimal;
+  /** The rate behind every dollar of profit here; null where the company's own dollars are used. */
+  sharedRate: Decimal | null;
+  /** Gross profit less the total expenses. */
   netProfitUsd: Decimal;
   netProfitLocal: Decimal;
   marginPct: Decimal;
+  /** This order's coffee sold roasted, batch by batch: apart from the green figures above. */
+  roasted: RoastedBatchResult[];
+  roastedProfitLocal: Decimal;
+  roastedProfitUsd: Decimal;
+  /** Green net profit + roasted profit: the whole shipment. */
+  totalProfitLocal: Decimal;
+  totalProfitUsd: Decimal;
   /** What the unsold coffee is carried at. */
   remainingValueUsd: Decimal;
   remainingValueLocal: Decimal;
@@ -249,8 +277,8 @@ export async function getOrderCostSheets(companyId: string): Promise<OrderCostSh
      * sale's rate, which would make the landed cost in dirhams differ from
      * cost of sales plus the stock that is left.
      */
-    prisma.$queryRaw<Array<{ batchId: string; shipmentId: string; revenueUsd: string; cogsUsd: string; revenueLocal: string }>>`
-      SELECT b."id" AS "batchId", b."shipmentId",
+    prisma.$queryRaw<Array<{ batchId: string; shipmentId: string; soldKg: string; revenueUsd: string; cogsUsd: string; revenueLocal: string }>>`
+      SELECT b."id" AS "batchId", b."shipmentId", COALESCE(SUM(sil."quantityKg"), 0)::text AS "soldKg",
              COALESCE(SUM(sil."lineTotalUsd"), 0)::text AS "revenueUsd",
              COALESCE(SUM(sil."costTotalUsd"), 0)::text AS "cogsUsd",
              -- An invoice in the company's own currency counts at its own amount, as its journal did.
@@ -285,10 +313,13 @@ export async function getOrderCostSheets(companyId: string): Promise<OrderCostSh
   ]);
   // Paid, partly paid or unpaid: the same answer as the expense list.
   // Customer and supplier balances: the same answer as the ageing reports.
-  const [settlements, receivables, payables] = await Promise.all([
+  const [settlements, receivables, payables, losses, usdRate, roastedResults] = await Promise.all([
     getExpenseSettlements(companyId, expenses),
     getReceivables({ companyId }),
     getPayables({ companyId }),
+    listKgLosses({ companyId }).then(shipmentLossTotals),
+    getReportUsdRate(companyId),
+    getRoastedBatchResults({ companyId }),
   ]);
   const receivableByInvoice = new Map(receivables.map((r) => [r.invoiceId, r]));
 
@@ -402,28 +433,43 @@ export async function getOrderCostSheets(companyId: string): Promise<OrderCostSh
     const mine = new Set(records.map((r) => r.id));
     const sold = sales.filter((s) => mine.has(s.shipmentId));
     const lineOf = new Map(lines.map((l) => [l.batchId, l]));
-    const revenueUsd = toMoney(sum(sold.map((s) => dec(s.revenueUsd))));
-    const cogsUsd = toMoney(sum(sold.map((s) => dec(s.cogsUsd))));
     const revenueLocal = toMoney(sum(sold.map((s) => dec(s.revenueLocal))));
-    // Each batch's cost of sales at that batch's own blend of historical rates.
+    const revenueUsd = reportUsd(revenueLocal, toMoney(sum(sold.map((s) => dec(s.revenueUsd)))), usdRate);
+    // Each batch's cost of sales at that batch's own landed cost per KG.
     const cogsLocal = toMoney(
       sum(
         sold.map((s) => {
           const line = lineOf.get(s.batchId);
+          if (usdRate && line?.landedPerKgLocal.greaterThan(0)) return dec(s.soldKg).times(line.landedPerKgLocal);
           const blend = line && line.landedUsd.greaterThan(0) ? line.landedLocal.dividedBy(line.landedUsd) : rateLocalPerUsd;
           return dec(s.cogsUsd).times(blend);
         }),
       ),
     );
-    const grossProfitUsd = toMoney(revenueUsd.minus(cogsUsd));
+    const cogsUsd = reportUsd(cogsLocal, toMoney(sum(sold.map((s) => dec(s.cogsUsd)))), usdRate);
+    const loss = losses.get(contract.id);
+    const lossLocal = toMoney(loss?.amountLocal ?? 0);
+    const lossUsd = reportUsd(lossLocal, toMoney(loss?.amountUsd ?? 0), usdRate);
+    const totalExpensesLocal = toMoney(periodExpenseLocal.plus(lossLocal));
+    const totalExpensesUsd = reportUsd(totalExpensesLocal, toMoney(periodExpenseUsd.plus(lossUsd)), usdRate);
+    const soldExpenseLocal = soldExpenses.get(contract.id)?.local ?? dec(0);
+    const soldExpenseUsd = reportUsd(soldExpenseLocal, soldExpenses.get(contract.id)?.usd ?? dec(0), usdRate);
+    const grossProfitLocal = toMoney(revenueLocal.minus(cogsLocal));
+    const grossProfitUsd = reportUsd(grossProfitLocal, toMoney(revenueUsd.minus(cogsUsd)), usdRate);
+    const netProfitLocal = toMoney(grossProfitLocal.minus(totalExpensesLocal));
+    const netProfitUsd = reportUsd(netProfitLocal, toMoney(grossProfitUsd.minus(totalExpensesUsd)), usdRate);
+    const roasted = roastedResults.filter((r) => r.contractId === contract.id);
+    const roastedProfitLocal = toMoney(sum(roasted.map((r) => r.profitLocal)));
+    const roastedProfitUsd = reportUsd(roastedProfitLocal, toMoney(sum(roasted.map((r) => r.profitUsd))), usdRate);
+    const totalProfitLocal = toMoney(netProfitLocal.plus(roastedProfitLocal));
     /*
      * What is left is what the stock records hold, not received less sold.
      * The two agree until coffee is written off or lost, and then subtracting
      * gives a shipment stock nobody can find in a warehouse.
      */
     const remainingKg = toQuantity(sum(lines.map((l) => l.onHandKg)));
-    const remainingValueUsd = toMoney(sum(lines.map((l) => l.landedPerKgUsd.times(l.onHandKg))));
     const remainingValueLocal = toMoney(sum(lines.map((l) => l.landedPerKgLocal.times(l.onHandKg))));
+    const remainingValueUsd = reportUsd(remainingValueLocal, toMoney(sum(lines.map((l) => l.landedPerKgUsd.times(l.onHandKg)))), usdRate);
     const orderFx = fx.get(contract.id) ?? { costs: [], sales: [] };
 
     const allBatchesContainers = new Set(lines.map((l) => l.containerNumber).filter(Boolean));
@@ -438,7 +484,7 @@ export async function getOrderCostSheets(companyId: string): Promise<OrderCostSh
       };
       line.quantityKg = toQuantity(line.quantityKg.plus(row.kg));
       line.revenueLocal = toMoney(line.revenueLocal.plus(row.revenueLocal));
-      line.revenueUsd = toMoney(line.revenueUsd.plus(row.revenueUsd));
+      line.revenueUsd = usdRate ? reportUsd(line.revenueLocal, dec(0), usdRate) : toMoney(line.revenueUsd.plus(row.revenueUsd));
       salesByInvoice.set(row.invoiceId, line);
     }
     const saleLines = [...salesByInvoice.values()];
@@ -485,14 +531,25 @@ export async function getOrderCostSheets(companyId: string): Promise<OrderCostSh
       revenueLocal,
       cogsUsd,
       cogsLocal,
-      soldExpenseUsd: soldExpenses.get(contract.id)?.usd ?? dec(0),
-      soldExpenseLocal: soldExpenses.get(contract.id)?.local ?? dec(0),
-      coffeeSoldUsd: toMoney(cogsUsd.minus(soldExpenses.get(contract.id)?.usd ?? 0)),
-      coffeeSoldLocal: toMoney(cogsLocal.minus(soldExpenses.get(contract.id)?.local ?? 0)),
+      soldExpenseUsd,
+      soldExpenseLocal,
+      coffeeSoldUsd: toMoney(cogsUsd.minus(soldExpenseUsd)),
+      coffeeSoldLocal: toMoney(cogsLocal.minus(soldExpenseLocal)),
       grossProfitUsd,
-      grossProfitLocal: toMoney(revenueLocal.minus(cogsLocal)),
-      netProfitUsd: toMoney(grossProfitUsd.minus(periodExpenseUsd)),
-      netProfitLocal: toMoney(revenueLocal.minus(cogsLocal).minus(periodExpenseLocal)),
+      grossProfitLocal,
+      lostKg: toQuantity(loss?.quantityKg ?? 0),
+      lossLocal,
+      lossUsd,
+      totalExpensesLocal,
+      totalExpensesUsd,
+      sharedRate: usdRate,
+      netProfitUsd,
+      netProfitLocal,
+      roasted,
+      roastedProfitLocal,
+      roastedProfitUsd,
+      totalProfitLocal,
+      totalProfitUsd: reportUsd(totalProfitLocal, toMoney(netProfitUsd.plus(roastedProfitUsd)), usdRate),
       // On the company's-currency figures, the ones the statement leads with.
       marginPct: revenueLocal.greaterThan(0) ? revenueLocal.minus(cogsLocal).dividedBy(revenueLocal).times(100).toDecimalPlaces(1) : new Decimal(0),
       remainingValueUsd,

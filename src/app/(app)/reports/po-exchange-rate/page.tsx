@@ -10,11 +10,11 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/com
 import { Table, TableWrap, TBody, TD, TFoot, TH, THead, TR } from '@/components/ui/table';
 import { Callout } from '@/components/ui/feedback';
 
-export const metadata: Metadata = { title: 'Average PO Exchange Rate' };
+export const metadata: Metadata = { title: 'Shared PO Exchange Rate' };
 export const dynamic = 'force-dynamic';
 
 /**
- * The rate behind every "≈ USD" on the dashboard, and the orders it comes
+ * The rate behind every "≈ USD" on every report, and the orders it comes
  * from — so the owner can check the conversion himself.
  */
 export default async function PoExchangeRatePage() {
@@ -27,16 +27,16 @@ export default async function PoExchangeRatePage() {
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Average PO Exchange Rate"
-        description={`The one ${local}/USD rate the dashboard converts at, and the purchase orders it comes from.`}
-        breadcrumbs={[{ label: 'Dashboard', href: '/dashboard' }, { label: 'Average PO Exchange Rate' }]}
+        title="Shared PO Exchange Rate"
+        description={`The one ${local}/USD rate every report converts at, and the purchase orders it comes from.`}
+        breadcrumbs={[{ label: 'Dashboard', href: '/dashboard' }, { label: 'Shared PO Exchange Rate' }]}
       />
 
       <div className="grid gap-3 sm:grid-cols-3">
         <Card className="p-4" data-testid="po-fx-rate">
-          <p className="text-xs font-medium text-ink-muted">Average PO exchange rate</p>
+          <p className="text-xs font-medium text-ink-muted">Shared PO exchange rate</p>
           <p className="tnum mt-1.5 text-2xl font-semibold text-ink">{fx.rate ? `${rate(fx.rate)} ${local}/USD` : '—'}</p>
-          <p className="text-[11px] text-ink-subtle">Weighted by each order&rsquo;s dollar value</p>
+          <p className="text-[11px] text-ink-subtle">The average of the {fx.orders.length} orders&rsquo; rates, each order once</p>
         </Card>
         <Card className="p-4">
           <p className="text-xs font-medium text-ink-muted">Net profit</p>
@@ -51,9 +51,11 @@ export default async function PoExchangeRatePage() {
           </p>
         </Card>
         <Card className="p-4">
-          <p className="text-xs font-medium text-ink-muted">For comparison: simple average of the rates</p>
-          <p className="tnum mt-1.5 text-2xl font-semibold text-ink-muted">{fx.simpleAverage ? rate(fx.simpleAverage) : '—'}</p>
-          <p className="text-[11px] text-ink-subtle">Not used — a small order would count as much as a large one</p>
+          <p className="text-xs font-medium text-ink-muted">How it is worked out</p>
+          <p className="tnum mt-1.5 text-sm text-ink" data-testid="po-fx-working">
+            {fx.orders.length ? `(${fx.orders.map((o) => rate(o.rate)).join(' + ')}) ÷ ${fx.orders.length}` : '—'}
+          </p>
+          <p className="text-[11px] text-ink-subtle">Kept unrounded in every calculation; shown to four decimals</p>
         </Card>
       </div>
 
@@ -67,8 +69,8 @@ export default async function PoExchangeRatePage() {
         <CardHeader>
           <CardTitle>The purchase orders</CardTitle>
           <CardDescription>
-            Every approved order, once, at the rate saved on it now. Edit an order&rsquo;s rate and this average — and every
-            dashboard dollar figure — follows. Average = total {local} ÷ total USD.
+            Every approved order, once, at the rate saved on it now. Approve a new order, or edit an unlocked order&rsquo;s rate,
+            and this average — and every report&rsquo;s dollar figures — follows. Average = the rates added up ÷ the number of orders.
           </CardDescription>
         </CardHeader>
         <CardContent className="px-0 pb-0">
@@ -116,8 +118,8 @@ export default async function PoExchangeRatePage() {
         </CardContent>
       </Card>
       <p className="text-xs text-ink-subtle">
-        Each shipment&rsquo;s own costing uses its own order&rsquo;s rate; this average is only for stating company totals in
-        dollars. Bank balances in dollars and what suppliers are owed in dollars are real dollar amounts and are not converted.
+        Each order keeps its own rate, locked or not: it costs that order&rsquo;s coffee, and an invoice is stated at the KG-weighted
+        rate of the orders it sells from. This average only states reports in dollars. Bank balances in dollars and what suppliers are owed in dollars are real dollar amounts and are not converted.
       </p>
     </div>
   );

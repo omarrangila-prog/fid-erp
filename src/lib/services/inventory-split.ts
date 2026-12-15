@@ -8,6 +8,7 @@ import { getShipmentProfitability } from '@/lib/services/profitability';
 import { getBatchCostingIndex } from '@/lib/services/landed-cost';
 import { getInventoryValuation } from '@/lib/services/stock';
 import { getLostKgByBatch } from '@/lib/services/kg-loss';
+import { getOrderLossCosts } from '@/lib/services/shipment-loss';
 import { getRoastingCosting } from '@/lib/services/roasting';
 
 /** Roasted coffee has no order: its cost of sales is kept under this key. */
@@ -110,7 +111,7 @@ export async function computeInventorySplit(companyId: string): Promise<Inventor
   });
   const roastedCosting = roastedSold.length ? await getBatchCostingIndex({ companyId, batchIds: roastedSold.map((b) => b.id) }) : new Map();
   const costingRoastedCogs = sum(roastedSold.map((b) => dec(b.soldQuantityKg).times(roastedCosting.get(b.id)?.landedPerKgLocal ?? 0)));
-  // The lost KG at each batch's landed cost now, by order.
+  // The lost KG at the order's average landed cost now (shipment-loss.ts), by order.
   const lossCosting = lostByBatch.size ? await getBatchCostingIndex({ companyId, batchIds: [...lostByBatch.keys()] }) : new Map();
   const costingLossByOrder = new Map<string, Decimal>();
   const orderOfBatch = new Map<string, string>(
@@ -121,7 +122,7 @@ export async function computeInventorySplit(companyId: string): Promise<Inventor
   for (const [batchId, kg] of lostByBatch) {
     const contractId = orderOfBatch.get(batchId);
     if (!contractId) continue;
-    const value = kg.times(lossCosting.get(batchId)?.landedPerKgLocal ?? 0);
+    const value = kg.times(lossCosting.get(batchId)?.lossPerKgLocal ?? 0);
     costingLossByOrder.set(contractId, (costingLossByOrder.get(contractId) ?? dec(0)).plus(value));
   }
   const costingLoss = sum([...costingLossByOrder.values()]);
@@ -130,10 +131,11 @@ export async function computeInventorySplit(companyId: string): Promise<Inventor
   // What the costing still has on the way, order by order: the KG not yet
   // received at their landed cost. (Not "landed cost less shelf less sold":
   // coffee written off at a stock count is neither, and is not on the way.)
+  const lossSpread = await getOrderLossCosts(companyId, [...costingLossByOrder.keys()]);
   const costingTransitByOrder = new Map<string, Decimal>();
   for (const r of pnl) {
     const unreceived = Decimal.max(dec(r.purchaseQuantityKg).minus(r.receivedQuantityKg), 0);
-    const onTheWay = unreceived.times(r.landedCostPerKgLocal);
+    const onTheWay = unreceived.times(dec(r.landedCostPerKgLocal).minus(lossSpread.get(r.contractId)?.spreadPerKgLocal ?? 0));
     costingTransitByOrder.set(r.contractId, (costingTransitByOrder.get(r.contractId) ?? dec(0)).plus(onTheWay));
   }
   const costingTransit = sum([...costingTransitByOrder.values()]);

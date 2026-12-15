@@ -3,6 +3,7 @@ import type { CostAllocationMethod } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { getExpenseSettlements, type ExpensePaymentStatus } from '@/lib/services/expense-settlement';
 import { batchLandedLocal, getCapitalisedRates, getOrderFxTransactions, summariseFx } from '@/lib/services/shipment-fx';
+import { getOrderLossCosts, keptPerKgLocal } from '@/lib/services/shipment-loss';
 import { getShipmentProfitability } from '@/lib/services/profitability';
 import { Decimal, dec, toMoney, toRate, toUnitCost, allocateProportionally, sum, toQuantity, convertFromUsd, KG_PER_MT } from '@/lib/money';
 import { effectiveLocalRate } from '@/lib/purchase-fx';
@@ -988,6 +989,10 @@ export type BatchCosting = {
   landedLocal: Decimal;
   landedPerKgUsd: Decimal;
   landedPerKgLocal: Decimal;
+  /** What a KG lost from this batch is worth: the order's average landed cost (shipment-loss.ts). */
+  lossPerKgLocal: Decimal;
+  /** What that average took off `landedPerKgLocal`, per KG not lost. */
+  lossSpreadPerKgLocal: Decimal;
   /** Available KG at this batch's own landed cost — not a company average. */
   stockValueUsd: Decimal;
   stockValueLocal: Decimal;
@@ -1062,6 +1067,7 @@ export async function getBatchCostings(params: {
   // The costs capitalised onto each order, at the rates they were entered at.
   const contractIds = [...new Set(batches.map((b) => b.purchaseContractId).filter((id): id is string => !!id))];
   const capitalisedRates = await getCapitalisedRates(params.companyId, contractIds);
+  const lossCosts = await getOrderLossCosts(params.companyId, contractIds);
   const roasted = await roastedCostings(params.companyId, batches.filter((b) => !b.purchaseContractId).map((b) => b.id));
 
   return batches.map((batch): BatchCosting => {
@@ -1103,6 +1109,8 @@ export async function getBatchCostings(params: {
         landedLocal,
         landedPerKgUsd,
         landedPerKgLocal,
+        lossPerKgLocal: landedPerKgLocal,
+        lossSpreadPerKgLocal: dec(0),
         stockValueUsd: toMoney(availableKg.times(landedPerKgUsd)),
         stockValueLocal: toMoney(availableKg.times(landedPerKgLocal)),
         remainingPurchaseUsd: toMoney(availableKg.times(landedPerKgUsd)),
@@ -1133,7 +1141,8 @@ export async function getBatchCostings(params: {
       purchaseRate: rateLocalPerUsd,
       capitalisedRate: capitalisedRates.get(batch.purchaseContractId),
     });
-    const landedPerKgLocal = orderedKg.greaterThan(0) ? toUnitCost(local.landedLocal.dividedBy(orderedKg)) : toUnitCost(landedPerKgUsd.times(rateLocalPerUsd));
+    const loss = lossCosts.get(batch.purchaseContractId);
+    const landedPerKgLocal = orderedKg.greaterThan(0) ? keptPerKgLocal(local.landedLocal, orderedKg, loss) : toUnitCost(landedPerKgUsd.times(rateLocalPerUsd));
 
     return {
       batchId: batch.id,
@@ -1158,6 +1167,8 @@ export async function getBatchCostings(params: {
       landedLocal: local.landedLocal,
       landedPerKgUsd,
       landedPerKgLocal,
+      lossPerKgLocal: loss?.averagePerKgLocal ?? landedPerKgLocal,
+      lossSpreadPerKgLocal: loss?.spreadPerKgLocal ?? dec(0),
       stockValueUsd: toMoney(availableKg.times(landedPerKgUsd)),
       stockValueLocal: toMoney(availableKg.times(landedPerKgLocal)),
       /*

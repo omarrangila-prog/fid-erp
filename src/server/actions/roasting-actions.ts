@@ -10,6 +10,7 @@ import { calendarDay } from '@/lib/validation/common';
 import { ForbiddenError, ValidationError } from '@/lib/errors';
 import { cancelRoasting, completeRoasting, sendToRoaster, undoRoastingCompletion } from '@/lib/services/roasting';
 import { scheduleInventorySplit } from '@/server/inventory-split-hook';
+import { onceForKey } from '@/lib/services/idempotency';
 import { fail, ok, type ActionResult } from '@/server/actions/action-utils';
 
 /*
@@ -45,18 +46,24 @@ const day = z
   });
 const optionalId = z.string().trim().optional().nullable().transform((v) => v || null);
 
+/** Issued once per opened form, so a retry of the same Save is the same roasting step. */
+const clientKey = z.string().max(64).optional().nullable();
+
 const sendSchema = z.object({
   greenBatchId: z.string().min(1, 'Choose the green coffee batch.'),
   warehouseId: z.string().min(1, 'Choose the warehouse.'),
   inputKg: kg('batch quantity'),
   sentDate: day,
-  vendorId: optionalId,
+  vendorId: z.string({ message: 'Choose the roaster.' }).trim().min(1, 'Choose the roaster.'),
   notes: z.string().trim().max(500).optional().nullable(),
+  clientKey,
 });
 
 const chargeSchema = z.object({
   description: z.string().trim().min(1, 'Say what each charge is.').max(200),
-  amount,
+  amount: amount.optional().nullable(),
+  /** The price per green KG: the server works the bill out from it. */
+  ratePerKg: amount.optional().nullable(),
   currency: z.string().trim().length(3),
   rateToUsd: rate,
   rateLocalPerUsd: rate.optional().nullable(),
@@ -71,8 +78,10 @@ const completeSchema = z.object({
   lossKg: kg('weight loss', true),
   abnormalLossKg: kg('abnormal loss', true).optional().nullable(),
   warehouseId: optionalId,
+  vendorId: optionalId,
   charges: z.array(chargeSchema).max(20),
   notes: z.string().trim().max(500).optional().nullable(),
+  clientKey,
 });
 
 function parse<T>(schema: z.ZodType<T>, input: unknown): T {
@@ -82,8 +91,8 @@ function parse<T>(schema: z.ZodType<T>, input: unknown): T {
 }
 
 function refresh(id?: string) {
-  for (const path of ['/roasting', '/inventory', '/items', '/dashboard', '/reports/profit-loss', '/reports/inventory-valuation', '/shipments', '/journal', '/finance/expenses', '/payables']) {
-    revalidatePath(path, path === '/shipments' || path === '/roasting' ? 'layout' : 'page');
+  for (const path of ['/roasting', '/inventory', '/items', '/dashboard', '/reports', '/shipments', '/journal', '/sales/new', '/ledgers/vendors', '/finance/expenses', '/payables']) {
+    revalidatePath(path, path === '/shipments' || path === '/roasting' || path === '/reports' ? 'layout' : 'page');
   }
   if (id) revalidatePath(`/roasting/${id}`);
 }
@@ -93,8 +102,11 @@ export async function sendToRoasterAction(input: z.input<typeof sendSchema>): Pr
     const user = await requirePermission(PERMISSIONS.INVENTORY_ADJUST);
     const data = parse(sendSchema, input);
     assertWarehousesInScope(user, [data.warehouseId]);
-    const row = await sendToRoaster({ ...data, companyId: user.activeCompany.id, userId: user.id });
-    scheduleInventorySplit(user, 'roasting-sent');
+    const once = await onceForKey({ companyId: user.activeCompany.id, userId: user.id, scope: 'ROASTING_SEND', key: data.clientKey }, () =>
+      sendToRoaster({ ...data, companyId: user.activeCompany.id, userId: user.id }),
+    );
+    const row = once.created ?? (await prisma.roastingBatch.findUniqueOrThrow({ where: { id: once.id } }));
+    if (!once.replayed) scheduleInventorySplit(user, 'roasting-sent');
     refresh(row.id);
     return ok({ id: row.id, message: `${row.roastingNumber}: ${Number(row.inputKg).toFixed(2)} KG sent to the roaster.` });
   } catch (error) {
@@ -111,8 +123,11 @@ export async function completeRoastingAction(input: z.input<typeof completeSchem
     }
     const row = await prisma.roastingBatch.findFirst({ where: { id: data.id, companyId: user.activeCompany.id }, select: { warehouseId: true } });
     if (row) assertWarehousesInScope(user, [row.warehouseId, data.warehouseId]);
-    const saved = await completeRoasting({ ...data, companyId: user.activeCompany.id, userId: user.id });
-    scheduleInventorySplit(user, 'roasting-completed');
+    const once = await onceForKey({ companyId: user.activeCompany.id, userId: user.id, scope: 'ROASTING_COMPLETE', key: data.clientKey }, () =>
+      completeRoasting({ ...data, companyId: user.activeCompany.id, userId: user.id }),
+    );
+    const saved = once.created ?? (await prisma.roastingBatch.findUniqueOrThrow({ where: { id: once.id } }));
+    if (!once.replayed) scheduleInventorySplit(user, 'roasting-completed');
     refresh(saved.id);
     return ok({
       id: saved.id,

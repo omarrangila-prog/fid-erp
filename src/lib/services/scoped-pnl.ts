@@ -1,6 +1,8 @@
 import { prisma } from '@/lib/db';
 import { dec, toMoney, percentage, type Decimal } from '@/lib/money';
 import { getCogsReport, getShipmentProfitability } from '@/lib/services/profitability';
+import { getRoastedBatchResults } from '@/lib/services/roasting';
+import { getReportUsdRate } from '@/lib/services/management-fx';
 import { getProfitAndLoss } from '@/lib/services/reports';
 import { getCostOfSalesBreakdown } from '@/lib/services/cost-of-sales-breakdown';
 
@@ -31,13 +33,23 @@ export type ScopedPnl = {
   grossMarginPct: Decimal | null;
   /** Period costs booked to the shipment, not capitalised into stock. */
   periodCosts: ScopedPair | null;
-  /** Landed cost of the KG written off as lost on the shipment (KG Loss Expense). */
+  /** Landed cost of the KG written off as lost on the shipment, and how many: the shipment page's figures. */
   kgLoss?: ScopedPair | null;
-  /** Management's overhead share, where one was allocated. */
+  lostKg?: Decimal;
+  /** periodCosts + kgLoss: the loss is inside, once. */
+  totalExpenses?: ScopedPair | null;
+  /** Management's overhead share, where one was allocated: shown after the net profit, never in it. */
   allocatedOverhead: ScopedPair | null;
-  /** Gross profit less the costs above — only where they are attributable. */
+  profitAfterOverhead?: ScopedPair | null;
+  /** Gross profit less total expenses — only where they are attributable. */
   netProfit: ScopedPair | null;
   netMarginPct: Decimal | null;
+  /**
+   * The coffee of this shipment sold roasted, apart from the green coffee
+   * above: its sales, its batches' cost (green input + roasting bill), any
+   * abnormal loss, and the shipment's whole profit — green net + roasted.
+   */
+  roasted?: { soldKg: Decimal; revenue: ScopedPair; cogs: ScopedPair; abnormalLoss: ScopedPair | null; profit: ScopedPair; shipmentTotal: ScopedPair } | null;
   /** Why there is no net figure, when there is none. */
   netNote: string | null;
   /** The company's operating expenses in the period, not attributed to this scope. */
@@ -55,7 +67,9 @@ export async function getShipmentPnl(params: { companyId: string; contractId: st
   const rows = (await getShipmentProfitability({ companyId: params.companyId })).filter((r) => r.contractId === params.contractId);
   if (rows.length === 0) return null;
   const sum = (pick: (r: (typeof rows)[number]) => Decimal) => rows.reduce((t, r) => t.plus(pick(r)), dec(0));
-  const rate = rows[0].rateLocalPerUsd;
+  // The shared PO rate, as on every report; Dubai, which has none, the order's own.
+  const shared = await getReportUsdRate(params.companyId);
+  const rate = shared ?? rows[0].rateLocalPerUsd;
   const usd = (local: Decimal) => (rate.greaterThan(0) ? local.dividedBy(rate) : null);
   const revenue = sum((r) => r.salesRevenueLocal);
   const landed = sum((r) => r.allocatedLandedCostLocal);
@@ -66,8 +80,14 @@ export async function getShipmentPnl(params: { companyId: string; contractId: st
   const period = sum((r) => r.otherCostsLocal);
   const overhead = sum((r) => r.allocatedOverheadLocal);
   const kgLoss = sum((r) => r.kgLossLocal);
-  const net = gross.minus(period).minus(kgLoss).minus(overhead);
+  const totalExpenses = period.plus(kgLoss);
+  const net = gross.minus(totalExpenses);
   const company = await getProfitAndLoss({ companyId: params.companyId, from: params.from, to: params.to });
+  const roasted = await getRoastedBatchResults({ companyId: params.companyId, contractId: params.contractId });
+  const roastedSum = (pick: (r: (typeof roasted)[number]) => Decimal) => roasted.reduce((t, r) => t.plus(pick(r)), dec(0));
+  const roastedProfit = roastedSum((r) => r.profitLocal);
+  const abnormal = roastedSum((r) => r.abnormalLossLocal);
+  const local = (v: Decimal) => pair(v, usd(v));
   return {
     scope: 'shipment',
     label: rows[0].contractReference,
@@ -79,14 +99,29 @@ export async function getShipmentPnl(params: { companyId: string; contractId: st
     grossMarginPct: revenue.isZero() ? null : percentage(gross, revenue),
     periodCosts: pair(period, usd(period)),
     kgLoss: kgLoss.isZero() ? null : pair(kgLoss, usd(kgLoss)),
+    lostKg: sum((r) => r.lostQuantityKg),
+    totalExpenses: pair(totalExpenses, usd(totalExpenses)),
     allocatedOverhead: overhead.isZero() ? null : pair(overhead, usd(overhead)),
+    profitAfterOverhead: overhead.isZero() ? null : pair(net.minus(overhead), usd(net.minus(overhead))),
     netProfit: pair(net, usd(net)),
     netMarginPct: revenue.isZero() ? null : percentage(net, revenue),
-    netNote: overhead.isZero() ? 'No company overhead has been allocated to this shipment; net profit is after its own period costs only.' : null,
+    roasted: roasted.length
+      ? {
+          soldKg: roastedSum((r) => r.soldKg),
+          revenue: local(roastedSum((r) => r.revenueLocal)),
+          cogs: local(roastedSum((r) => r.cogsLocal)),
+          abnormalLoss: abnormal.isZero() ? null : local(abnormal),
+          profit: local(roastedProfit),
+          shipmentTotal: local(net.plus(roastedProfit)),
+        }
+      : null,
+    netNote: overhead.isZero() ? 'No company overhead has been allocated to this shipment; net profit is after its own expenses only.' : null,
     unallocatedCompanyExpensesLocal: toMoney(company.totals.operatingExpensesLocal),
     soldKg: sum((r) => r.soldQuantityKg),
     lines: rows.length,
-    usdBasis: `≈ USD at this order's USD/MAD rate, ${rate.toString()}.`,
+    usdBasis: shared
+      ? `≈ USD at the shared PO rate, ${rate.toFixed(4)}. This order's own rate is ${rows[0].rateLocalPerUsd.toString()}.`
+      : `≈ USD at this order's own rate, ${rate.toString()}.`,
   };
 }
 
@@ -115,13 +150,16 @@ export async function getCustomerPnl(params: { companyId: string; customerId: st
   const cogs = landed;
   const gross = revenue.minus(cogs);
   const net = gross;
-  // Each line's dollars at the rate of the order its coffee came from; with
-  // a price-only credit there is no order to state it at, so no total.
-  const allRated = lines.every((l) => l.rateLocalPerUsd) && priceCreditLocal.isZero();
-  const usdOf = (pick: (l: (typeof lines)[number]) => Decimal) =>
-    allRated ? lines.reduce((t, l) => t.plus(pick(l).dividedBy(l.rateLocalPerUsd!)), dec(0)) : null;
-  const revenueUsd = usdOf((l) => l.revenueLocal);
-  const cogsUsd = usdOf((l) => l.cogsLocal);
+  // Dollars at the shared PO rate. Where there is none (Dubai), each line's at
+  // the rate of the order its coffee came from; with a price-only credit there
+  // is no order to state it at, so no total.
+  const shared = await getReportUsdRate(params.companyId);
+  const allRated = Boolean(shared) || (lines.every((l) => l.rateLocalPerUsd) && priceCreditLocal.isZero());
+  const usdOf = (total: Decimal, pick: (l: (typeof lines)[number]) => Decimal) =>
+    shared ? total.dividedBy(shared) : allRated ? lines.reduce((t, l) => t.plus(pick(l).dividedBy(l.rateLocalPerUsd!)), dec(0)) : null;
+  const revenueUsd = usdOf(revenue, (l) => l.revenueLocal);
+  const cogsUsd = usdOf(cogs, (l) => l.cogsLocal);
+  const shippingUsd = shared ? shipping.dividedBy(shared) : allRated ? shippingPart.expensesTotal.usd : null;
   const company = await getProfitAndLoss({ companyId: params.companyId, from: params.from, to: params.to });
   return {
     scope: 'customer',
@@ -130,7 +168,7 @@ export async function getCustomerPnl(params: { companyId: string; customerId: st
     revenue: pair(revenue, revenueUsd),
     cogs: pair(cogs, cogsUsd),
     grossProfit: pair(gross, revenueUsd && cogsUsd ? revenueUsd.minus(cogsUsd) : null),
-    shipmentExpenses: pair(shipping, allRated ? shippingPart.expensesTotal.usd : null),
+    shipmentExpenses: pair(shipping, shippingUsd),
     grossMarginPct: revenue.isZero() ? null : percentage(gross, revenue),
     periodCosts: null,
     allocatedOverhead: null,
@@ -140,7 +178,9 @@ export async function getCustomerPnl(params: { companyId: string; customerId: st
     unallocatedCompanyExpensesLocal: toMoney(company.totals.operatingExpensesLocal),
     soldKg: lines.reduce((t, l) => t.plus(l.quantityKg), dec(0)),
     lines: lines.length,
-    usdBasis: allRated
+    usdBasis: shared
+      ? `≈ USD at the shared PO rate, ${shared.toFixed(4)}.`
+      : allRated
       ? '≈ USD with each line at the USD/MAD rate of the order its coffee came from.'
       : 'USD equivalent unavailable: a credit note has no order rate to state it at.',
   };

@@ -1,5 +1,5 @@
 import type { Metadata } from 'next';
-import { getReportUsdRate, reportUsd } from '@/lib/services/management-fx';
+import { getReportUsdRate, reportUsd, sharedRateNote } from '@/lib/services/management-fx';
 import Link from 'next/link';
 import { requirePageAccess } from '@/lib/auth/guards';
 import { PERMISSIONS } from '@/lib/constants';
@@ -32,7 +32,7 @@ export default async function ShipmentProfitPage({ searchParams }: { searchParam
   const query = await searchParams;
   const user = await requirePageAccess(PERMISSIONS.ACCOUNTING_VIEW);
   const local = user.activeCompany.localCurrency;
-  // Morocco and Pakistan: dollars at the purchase orders' average rate.
+  // Morocco and Pakistan: dollars at the shared PO rate.
   const usdRate = await getReportUsdRate(user.activeCompany.id);
   const fromDate = dayParam(query.from) ?? new Date(Date.UTC(new Date().getUTCFullYear(), 0, 1));
   const toDate = dayParam(query.to) ?? companyToday(user.activeCompany.timezone);
@@ -58,9 +58,12 @@ export default async function ShipmentProfitPage({ searchParams }: { searchParam
     </>
   );
   const hasLoss = !list.totals.kgLoss.local.isZero();
+  const hasOther = !list.totals.otherCosts.local.isZero();
+  const hasExpenses = hasLoss || hasOther;
   const recon: Array<[string, { local: Decimal; usd: Decimal }, string?]> = [
     ['Gross profit of the shipments', list.totals.grossProfit],
-    ...(hasLoss ? [['Less: KG Loss Expense of the shipments', list.totals.kgLoss, `/reports/kg-loss?from=${from}&to=${to}`] as [string, { local: Decimal; usd: Decimal }, string]] : []),
+    ...(hasLoss ? [[`Less: Shipment Loss — ${formatQuantityKg(list.totals.lostKg)}`, list.totals.kgLoss, `/reports/kg-loss?from=${from}&to=${to}`] as [string, { local: Decimal; usd: Decimal }, string]] : []),
+    ...(hasOther ? [['Less: other expenses booked to the shipments', list.totals.otherCosts] as [string, { local: Decimal; usd: Decimal }]] : []),
     ...(list.otherSales.local.isZero() ? [] : [['Add: sales not tied to a shipment', list.otherSales] as [string, { local: Decimal; usd: Decimal }]]),
     ...(list.booksDifference.local.isZero() ? [] : [['Less: difference between the books and the shipment costing', list.booksDifference] as [string, { local: Decimal; usd: Decimal }]]),
     ['Less: General Expenses (no shipment)', list.generalExpenses, `/reports/profit-loss?from=${from}&to=${to}`],
@@ -85,7 +88,8 @@ export default async function ShipmentProfitPage({ searchParams }: { searchParam
           <CardTitle>Each shipment</CardTitle>
           <CardDescription>
             Sales of the shipment&rsquo;s coffee in the period, and its Cost of Goods Sold: the purchase cost of the KG sold plus the shipment
-            fees on them (each fee deducted once). Gross profit is sales less that. Click a shipment to open it.
+            fees on them (each fee deducted once). Gross profit is sales less that;
+            net profit is after its total expenses, where the shipment loss is counted once. Click a shipment to open it.
           </CardDescription>
         </CardHeader>
         <CardContent className="px-0 pb-0">
@@ -101,8 +105,11 @@ export default async function ShipmentProfitPage({ searchParams }: { searchParam
                   <TH numeric>Shipment fees</TH>
                   <TH numeric>COGS</TH>
                   <TH numeric>Gross profit</TH>
-                  {hasLoss ? <TH numeric>KG loss</TH> : null}
-                  {hasLoss ? <TH numeric>Profit after KG loss</TH> : null}
+                  {hasLoss ? <TH numeric>Lost KG</TH> : null}
+                  {hasLoss ? <TH numeric>Shipment Loss</TH> : null}
+                  {hasOther ? <TH numeric>Other expenses</TH> : null}
+                  {hasExpenses ? <TH numeric>Total expenses</TH> : null}
+                  {hasExpenses ? <TH numeric>Net profit</TH> : null}
                 </TR>
               </THead>
               <TBody>
@@ -124,8 +131,11 @@ export default async function ShipmentProfitPage({ searchParams }: { searchParam
                     <TD numeric>{money(r.shipmentExpenses)}</TD>
                     <TD numeric>{money(r.cogs)}</TD>
                     <TD numeric>{money(r.grossProfit, true)}</TD>
+                    {hasLoss ? <TD numeric>{r.lostKg.isZero() ? '—' : formatQuantityKg(r.lostKg)}</TD> : null}
                     {hasLoss ? <TD numeric>{r.kgLoss.local.isZero() ? '—' : money(r.kgLoss)}</TD> : null}
-                    {hasLoss ? <TD numeric>{money(r.profit, true)}</TD> : null}
+                    {hasOther ? <TD numeric>{r.otherCosts.local.isZero() ? '—' : money(r.otherCosts)}</TD> : null}
+                    {hasExpenses ? <TD numeric>{money(r.totalExpenses)}</TD> : null}
+                    {hasExpenses ? <TD numeric>{money(r.profit, true)}</TD> : null}
                   </TR>
                 ))}
                 {unsold.map((o) => (
@@ -140,7 +150,7 @@ export default async function ShipmentProfitPage({ searchParams }: { searchParam
                       )}
                     </TD>
                     <TD>{progressByOrder.get(o.id) ? <SalesProgressBar progress={progressByOrder.get(o.id)!} size="sm" className="w-40" /> : null}</TD>
-                    <TD colSpan={hasLoss ? 8 : 6} className="text-xs text-ink-subtle">No Sales Yet — its costs stay in stock</TD>
+                    <TD colSpan={6 + (hasLoss ? 2 : 0) + (hasOther ? 1 : 0) + (hasExpenses ? 2 : 0)} className="text-xs text-ink-subtle">No Sales Yet — its costs stay in stock</TD>
                   </TR>
                 ))}
               </TBody>
@@ -154,8 +164,11 @@ export default async function ShipmentProfitPage({ searchParams }: { searchParam
                   <TD numeric>{money(list.totals.shipmentExpenses)}</TD>
                   <TD numeric>{money(list.totals.cogs)}</TD>
                   <TD numeric>{money(list.totals.grossProfit, true)}</TD>
+                  {hasLoss ? <TD numeric>{formatQuantityKg(list.totals.lostKg)}</TD> : null}
                   {hasLoss ? <TD numeric>{money(list.totals.kgLoss)}</TD> : null}
-                  {hasLoss ? <TD numeric>{money(list.totals.profit, true)}</TD> : null}
+                  {hasOther ? <TD numeric>{money(list.totals.otherCosts)}</TD> : null}
+                  {hasExpenses ? <TD numeric>{money(list.totals.totalExpenses)}</TD> : null}
+                  {hasExpenses ? <TD numeric>{money(list.totals.profit, true)}</TD> : null}
                 </tr>
               </TFoot>
             </Table>
@@ -191,7 +204,7 @@ export default async function ShipmentProfitPage({ searchParams }: { searchParam
             {list.netProfit.local.minus(list.statementNetProfit.local).abs().lessThan('0.01')
               ? `The same as the Profit and Loss for these dates: ${formatMoney(list.statementNetProfit.local, local)}.`
               : `Differs from the Profit and Loss (${formatMoney(list.statementNetProfit.local, local)}) — report this.`}{' '}
-            ≈ USD: the dollar books, each transaction at its own day&rsquo;s rate.
+            {sharedRateNote(usdRate, local) ?? '≈ USD: the dollar books, each transaction at its own day’s rate.'}
           </p>
         </CardContent>
       </Card>

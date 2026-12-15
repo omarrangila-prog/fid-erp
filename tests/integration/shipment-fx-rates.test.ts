@@ -145,7 +145,8 @@ describe('the shipment in dirhams is the sum of those', () => {
 
   it('charges what sold at the rates it was bought and costed at, and the rest stays in stock', async () => {
     const s = await sheet();
-    expect(Number(s.cogsUsd)).toBeCloseTo(14_000, 2);
+    // Dollars of profit are the dirhams ÷ the shared PO rate: 9.20, the one order's.
+    expect(Number(s.cogsUsd)).toBeCloseTo(132_400 / 9.2, 2);
     expect(Number(s.cogsLocal)).toBeCloseTo(132_400, 2);
     expect(Number(s.remainingValueLocal)).toBeCloseTo(198_600, 2);
     // Sold plus left is what landed, in dirhams as in dollars.

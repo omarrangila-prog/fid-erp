@@ -365,6 +365,38 @@ async function seedThreeContainerOrder() {
   console.log('FID-MA: E2E-PO-MA-3C, three containers');
 }
 
+/** Pakistan: one order received, 1,000 KG, for the roasting workflow test — and a customer to sell to. */
+async function seedPakistanOrder() {
+  const company = await prisma.company.findUniqueOrThrow({ where: { code: 'FID-PK' } });
+  const admin = await prisma.user.findFirstOrThrow({ where: { isSuperAdmin: true } });
+  const companyId = company.id;
+  if (await prisma.purchaseContract.findFirst({ where: { companyId, contractReference: 'E2E-PO-PK-1' } })) return;
+  const vendor = await prisma.vendor.create({
+    data: { companyId, vendorCode: 'E2E-SUP-PK', vendorName: 'E2E Exporter Vietnam', country: 'Vietnam', primaryCurrency: 'USD' },
+  });
+  await prisma.customer.create({ data: { companyId, customerCode: 'E2E-CUS-PK', customerName: 'E2E Cafe Karachi', country: 'Pakistan', primaryCurrency: 'PKR' } });
+  const item = await prisma.coffeeItem.create({
+    data: { companyId, itemCode: 'E2E-ITM-PK', itemName: 'E2E Vietnam Robusta', coffeeType: 'ROBUSTA', originCountry: 'Vietnam', bagWeightKg: '60', defaultUnit: 'KG' },
+  });
+  const warehouse = await prisma.warehouse.findFirstOrThrow({ where: { companyId, status: 'ACTIVE' }, orderBy: [{ isDefault: 'desc' }, { code: 'asc' }] });
+  const contract = await createPurchaseContract(
+    {
+      companyId, contractReference: 'E2E-PO-PK-1', contractDate: day('2026-10-01'), vendorId: vendor.id, origin: 'Vietnam',
+      currency: 'USD', rateToUsd: '1', rateLocalPerUsd: '280', freightAmount: '0', containers: 1,
+      lines: [{ itemId: item.id, lotNumber: 'E2E-LOT-PK-1', batchNumber: 'E2E-B-PK-1', containerNumber: 'E2EU3000001', quantity: '1000', unit: 'KG', unitPrice: '4.00', bagWeightKg: '60' }],
+    },
+    admin.id,
+  );
+  await postPurchaseContract({ id: contract.id, companyId, userId: admin.id });
+  const batch = await prisma.batch.findFirstOrThrow({ where: { purchaseContractId: contract.id } });
+  const receipt = await createGoodsReceipt(
+    { companyId, purchaseContractId: contract.id, warehouseId: warehouse.id, receiptDate: day('2026-11-01'), receivedById: admin.id, lines: [{ batchId: batch.id, quantityKg: '1000', bags: 17 }] },
+    admin.id,
+  );
+  await postGoodsReceipt({ id: receipt.id, companyId, userId: admin.id });
+  console.log('FID-PK: E2E-PO-PK-1, 1,000 KG received');
+}
+
 /**
  * The developer, for the share-activity page: a Moroccan data-entry account
  * the test server is told is the developer (DEVELOPER_USERS). Its PIN is
@@ -418,6 +450,7 @@ async function main() {
     receiptAmount: '100000',
   });
   await seedThreeContainerOrder();
+  await seedPakistanOrder();
   await seedTrade({
     companyCode: 'FID-MA',
     currency: 'MAD',

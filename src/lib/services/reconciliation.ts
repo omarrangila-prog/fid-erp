@@ -213,7 +213,7 @@ export async function reconcile(companyId: string): Promise<ReconciliationResult
       'COGS control account',
       cogsControl,
       'Profitability report',
-      dec(profit.cogsUsd),
+      dec(profit.bookedCogsUsd),
     ),
   );
 
@@ -656,9 +656,9 @@ async function reportChecks(companyId: string): Promise<ReconciliationCheck[]> {
     'The dashboard card against the stock value on Stock on Hand: each container on hand at its landed cost.',
     'Dashboard', dec(dash.inventoryValueLocal), 'Stock on Hand', dec(stock.total.stockValue.local));
   if (fx.rate) {
-    const independentRate = fx.totalUsd.greaterThan(0) ? fx.totalLocal.dividedBy(fx.totalUsd).toDecimalPlaces(4) : dec(0);
-    add('dashboard-net-usd', 'Dashboard net profit in USD is the local figure ÷ the average PO rate',
-      `The dollars under Net Profit against ${local} net profit ÷ the purchase orders' average rate, worked out again from the orders.`,
+    const independentRate = fx.orders.reduce((t, o) => t.plus(o.rate), dec(0)).dividedBy(fx.orders.length);
+    add('dashboard-net-usd', 'Dashboard net profit in USD is the local figure ÷ the shared PO rate',
+      `The dollars under Net Profit against ${local} net profit ÷ the shared PO rate, worked out again from the orders.`,
       'Dashboard (USD)', dec(dash.profit.netProfitLocal).dividedBy(fx.rate).toDecimalPlaces(2), 'Recalculated (USD)', dec(pnl.totals.netProfitLocal).dividedBy(independentRate).toDecimalPlaces(2));
   }
   const [commissionControl] = await prisma.$queryRaw<Array<{ v: string }>>`

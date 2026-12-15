@@ -43,12 +43,16 @@ export type ShipmentResult = {
   periodCostsLocal: Decimal;
   /** The shipment's share of company overheads, when management allocated one. */
   overheadLocal: Decimal;
-  /** Landed cost of the KG written off as lost (KG Loss Expense). */
+  /** The shipment loss: the KG written off as lost, at their landed cost. */
   kgLossLocal: Decimal;
+  /** Period costs + shipment loss: what comes between gross and net profit, the loss inside once. */
+  totalExpensesLocal: Decimal;
   /** Whether there is anything to deduct from gross profit at all. */
   hasDeductions: boolean;
-  /** Gross profit less period costs and overhead: profit to date, or final once closed. */
+  /** Gross profit less total expenses: to date, or final once closed. The same net profit as every report. */
   netLocal: Decimal;
+  /** Net profit less management's overhead share, where one was allocated: shown after it, never instead. */
+  afterOverheadLocal: Decimal;
   netMarginPct: Decimal | null;
 };
 
@@ -64,15 +68,18 @@ export function shipmentResult(params: {
   const periodCostsLocal = toMoney(params.periodCostsLocal);
   const overheadLocal = toMoney(params.overheadLocal);
   const kgLossLocal = toMoney(params.kgLossLocal ?? 0);
-  const netLocal = toMoney(params.grossProfitLocal.minus(periodCostsLocal).minus(overheadLocal).minus(kgLossLocal));
+  const totalExpensesLocal = toMoney(periodCostsLocal.plus(kgLossLocal));
+  const netLocal = toMoney(params.grossProfitLocal.minus(totalExpensesLocal));
   return {
     stage: params.stage,
     profitPerKgSold: params.soldKg.greaterThan(0) ? toUnitCost(params.grossProfitLocal.dividedBy(params.soldKg)) : null,
     periodCostsLocal,
     overheadLocal,
     kgLossLocal,
-    hasDeductions: !periodCostsLocal.isZero() || !overheadLocal.isZero() || !kgLossLocal.isZero(),
+    totalExpensesLocal,
+    hasDeductions: !totalExpensesLocal.isZero() || !overheadLocal.isZero(),
     netLocal,
+    afterOverheadLocal: toMoney(netLocal.minus(overheadLocal)),
     netMarginPct: params.revenueLocal.isZero() ? null : percentage(netLocal, params.revenueLocal),
   };
 }

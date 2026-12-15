@@ -283,7 +283,7 @@ describe('Roasting — the PDF example (200 KG, 36 KG loss, $100 bill)', () => {
     expect(split.green.revenueLocal.toFixed(2)).toBe('0.00');
     // The cost of sales by order lists it as roasted coffee, not "No purchase order".
     const breakdown = await getCostOfSalesBreakdown({ companyId });
-    expect(breakdown.byOrder.map((o) => o.reference)).toContain('Roasted coffee');
+    expect(breakdown.byOrder.map((o) => o.reference)).toContain('VN/ROAST/2026/1 — Roasted coffee');
     expect(breakdown.byOrder.map((o) => o.reference)).not.toContain('No purchase order');
     expect(await unbalanced()).toBe(0);
   });

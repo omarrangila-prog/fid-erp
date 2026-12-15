@@ -189,14 +189,14 @@ export default async function DashboardPage() {
   });
   /*
    * The client's rule for the dashboard: the figure in the company's own
-   * currency first, then its dollars at ONE rate — the average of the
-   * purchase orders' rates, weighted by their dollar value — and the rate
+   * currency first, then its dollars at ONE rate — the shared PO rate every
+   * report uses, the average of the purchase orders' rates — and the rate
    * named under the card, opening the orders it came from.
    */
   const fxRate = data.fx.rate;
-  const fxText = fxRate ? `Average PO FX ${fxRate.toFixed(4)} ${local}/USD` : `No purchase-order rate yet — USD not shown`;
+  const fxText = fxRate ? `Shared PO rate ${fxRate.toFixed(4)} ${local}/USD` : `No purchase-order rate yet — USD not shown`;
   const fxNote = { text: fxText, href: '/reports/po-exchange-rate' };
-  // Morocco and Pakistan: net profit in local money ÷ the average rate, per KG sold.
+  // Morocco and Pakistan: net profit in local money ÷ the shared PO rate, per KG sold.
   const profitPerKgUsd =
     fxRate && dec(data.profit.soldKg).greaterThan(0)
       ? dec(data.profit.netProfitLocal).dividedBy(fxRate).dividedBy(dec(data.profit.soldKg))
@@ -205,7 +205,7 @@ export default async function DashboardPage() {
     fxRate
       ? {
           text: `≈ ${(compact ? formatMoneyCompact : formatMoney)(amountLocal.dividedBy(fxRate), 'USD')}`,
-          title: `${formatMoney(amountLocal, local)} ÷ ${fxRate.toFixed(4)} (average purchase-order rate)`,
+          title: `${formatMoney(amountLocal, local)} ÷ ${fxRate.toFixed(4)} (shared PO rate)`,
         }
       : null;
 

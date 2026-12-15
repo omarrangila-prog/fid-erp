@@ -107,11 +107,12 @@ test('14.1–14.4 a direct shipment expense raises the shipment landed cost and 
   await page.waitForURL(/\/finance\/expenses\/(?!new)[\w-]+/, { waitUntil: 'domcontentloaded', timeout: 60_000 });
   await expect(page.getByRole('main')).toContainText(/MAD 5,000/);
 
-  // 14.3 the shipment costing moved by USD 500, and only by that.
+  // 14.3 the shipment costing moved by the MAD 5,000 at the shared PO rate every report uses, and only by that.
   const landedAfter = await statementFigure(page, /^Total landed cost$/);
   const directAfter = await statementFigure(page, /^Total direct shipment expenses$/);
-  expect(directAfter - directBefore).toBeCloseTo(500, 2);
-  expect(landedAfter - landedBefore).toBeCloseTo(500, 2);
+  const usd = 5000 / Number(((await page.getByTestId('shared-rate-note').first().textContent()) ?? '').match(/1 USD = ([\d.]+) MAD/)![1]);
+  expect(directAfter - directBefore).toBeCloseTo(usd, 1);
+  expect(landedAfter - landedBefore).toBeCloseTo(usd, 1);
 
   // 14.4 the same expense is in the company books once: cash out, cost in.
   await page.goto('/reports/shipment-cost', { waitUntil: 'domcontentloaded' });

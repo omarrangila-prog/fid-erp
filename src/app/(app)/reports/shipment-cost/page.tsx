@@ -8,6 +8,7 @@ import { requirePageAccess, can } from '@/lib/auth/guards';
 import { PERMISSIONS, SHIPMENT_STATUS_META } from '@/lib/constants';
 import { getOrderCostSheets, type OrderCostSheet } from '@/lib/services/order-cost';
 import { formatMoney, formatDate, formatQuantityKg } from '@/lib/format';
+import { sharedRateNote } from '@/lib/services/management-fx';
 import { dec, sum, toMoney, type Decimal } from '@/lib/money';
 import { cn } from '@/lib/utils';
 import { PageHeader } from '@/components/shared/page-header';
@@ -107,6 +108,11 @@ export default async function ShipmentCostPage({
             </form>
           </div>
 
+          {showProfit && sheets[0]?.sharedRate ? (
+            <p className="text-xs text-ink-subtle" data-testid="shared-rate-note">
+              {sharedRateNote(sheets[0].sharedRate, local)} What a supplier was paid keeps its order&rsquo;s own dollars.
+            </p>
+          ) : null}
           <Overview sheets={sheets} local={local} showProfit={showProfit} progressByOrder={progressByOrder} />
 
           <div className="space-y-3" data-testid="shipment-costing-list">
@@ -150,6 +156,8 @@ function Overview({ sheets, local, showProfit, progressByOrder }: { sheets: Orde
   // A column with nothing in it on any shipment is not shown.
   const has = (pick: (s: OrderCostSheet) => Decimal) => sheets.some((s) => !pick(s).isZero());
   const showPeriod = has((s) => s.periodExpenseLocal);
+  const showLoss = has((s) => s.lostKg);
+  const showRoasted = sheets.some((s) => s.roasted.length > 0);
   const showCustomerOwed = has((s) => s.customerOutstandingLocal);
   const showSupplierOwed = has((s) => s.supplierOutstandingLocal);
   return (
@@ -163,8 +171,9 @@ function Overview({ sheets, local, showProfit, progressByOrder }: { sheets: Orde
             <TH numeric>Direct shipment costs</TH>
             <TH numeric>Total landed cost (purchase + direct costs)</TH>
             <TH numeric>Quantity sold</TH>
-            <TH numeric>Sales value</TH>
+            {showLoss ? <TH numeric>Lost KG</TH> : null}
             <TH numeric>Remaining KG</TH>
+            <TH numeric>Sales value</TH>
             <TH numeric>Closing stock value</TH>
             {showProfit ? (
               <>
@@ -173,7 +182,11 @@ function Overview({ sheets, local, showProfit, progressByOrder }: { sheets: Orde
                 <TH numeric>Gross margin</TH>
                 <TH numeric>Direct shipment costs on the coffee sold</TH>
                 {showPeriod ? <TH numeric>Other expenses allocated to the shipment</TH> : null}
-                <TH numeric>Net profit</TH>
+                {showLoss ? <TH numeric>Shipment Loss</TH> : null}
+                {showLoss || showPeriod ? <TH numeric>Total expenses</TH> : null}
+                <TH numeric>{showRoasted ? 'Net profit (green coffee)' : 'Net profit'}</TH>
+                {showRoasted ? <TH numeric>Roasted coffee profit</TH> : null}
+                {showRoasted ? <TH numeric>Whole shipment profit</TH> : null}
               </>
             ) : null}
             {showCustomerOwed ? <TH numeric>Unpaid customer balance</TH> : null}
@@ -195,8 +208,9 @@ function Overview({ sheets, local, showProfit, progressByOrder }: { sheets: Orde
               <TD numeric>{money(s.capitalisedExpenseLocal)}</TD>
               <TD numeric className="font-semibold">{money(s.landedLocal)}</TD>
               <TD numeric>{formatQuantityKg(s.invoicedKg)}</TD>
-              <TD numeric>{money(s.revenueLocal)}</TD>
+              {showLoss ? <TD numeric>{s.lostKg.isZero() ? '—' : formatQuantityKg(s.lostKg)}</TD> : null}
               <TD numeric>{formatQuantityKg(s.remainingKg)}</TD>
+              <TD numeric>{money(s.revenueLocal)}</TD>
               <TD numeric>{money(s.remainingValueLocal)}</TD>
               {showProfit ? (
                 <>
@@ -205,7 +219,11 @@ function Overview({ sheets, local, showProfit, progressByOrder }: { sheets: Orde
                   <TD numeric>{marginOf(s) === null ? '—' : `${marginOf(s)!.toFixed(1)}%`}</TD>
                   <TD numeric>{money(s.soldExpenseLocal)}</TD>
                   {showPeriod ? <TD numeric>{money(s.periodExpenseLocal)}</TD> : null}
+                  {showLoss ? <TD numeric>{money(s.lossLocal)}</TD> : null}
+                  {showLoss || showPeriod ? <TD numeric>{money(s.totalExpensesLocal)}</TD> : null}
                   <TD numeric className={cn('font-semibold', s.netProfitLocal.isNegative() ? 'text-red-600' : 'text-gold-700')}>{money(s.netProfitLocal)}</TD>
+                  {showRoasted ? <TD numeric>{s.roasted.length ? money(s.roastedProfitLocal) : '—'}</TD> : null}
+                  {showRoasted ? <TD numeric className="font-semibold">{money(s.totalProfitLocal)}</TD> : null}
                 </>
               ) : null}
               {showCustomerOwed ? <TD numeric>{money(s.customerOutstandingLocal)}</TD> : null}
@@ -221,8 +239,9 @@ function Overview({ sheets, local, showProfit, progressByOrder }: { sheets: Orde
             <TD numeric>{money(total((s) => s.capitalisedExpenseLocal))}</TD>
             <TD numeric>{money(total((s) => s.landedLocal))}</TD>
             <TD numeric>{formatQuantityKg(total((s) => s.invoicedKg))}</TD>
-            <TD numeric>{money(revenue)}</TD>
+            {showLoss ? <TD numeric>{formatQuantityKg(total((s) => s.lostKg))}</TD> : null}
             <TD numeric>{formatQuantityKg(total((s) => s.remainingKg))}</TD>
+            <TD numeric>{money(revenue)}</TD>
             <TD numeric>{money(total((s) => s.remainingValueLocal))}</TD>
             {showProfit ? (
               <>
@@ -231,7 +250,11 @@ function Overview({ sheets, local, showProfit, progressByOrder }: { sheets: Orde
                 <TD numeric>{revenue.isZero() ? '—' : `${gross.dividedBy(revenue).times(100).toFixed(1)}%`}</TD>
                 <TD numeric>{money(total((s) => s.soldExpenseLocal))}</TD>
                 {showPeriod ? <TD numeric>{money(total((s) => s.periodExpenseLocal))}</TD> : null}
+                {showLoss ? <TD numeric>{money(total((s) => s.lossLocal))}</TD> : null}
+                {showLoss || showPeriod ? <TD numeric>{money(total((s) => s.totalExpensesLocal))}</TD> : null}
                 <TD numeric>{money(total((s) => s.netProfitLocal))}</TD>
+                {showRoasted ? <TD numeric>{money(total((s) => s.roastedProfitLocal))}</TD> : null}
+                {showRoasted ? <TD numeric>{money(total((s) => s.totalProfitLocal))}</TD> : null}
               </>
             ) : null}
             {showCustomerOwed ? <TD numeric>{money(total((s) => s.customerOutstandingLocal))}</TD> : null}
@@ -269,7 +292,9 @@ function OrderSection({
   // Bought but not yet received: costed, not yet in a warehouse to be sold.
   const transitKg = sheet.orderedKg.minus(sheet.receivedKg);
   const transitLocal = transitKg.greaterThan(0) ? toMoney(transitKg.times(sheet.costPerKgLocal)) : dec(0);
-  const unexplained = sheet.landedLocal.minus(cogsAndStock).minus(transitLocal);
+  const unexplained = sheet.landedLocal.minus(cogsAndStock).minus(sheet.lossLocal).minus(transitLocal);
+  // Received = sold + lost + remaining; coffee sent to the roaster or adjusted is the rest, named when there is any.
+  const elsewhereKg = sheet.receivedKg.minus(sheet.soldKg).minus(sheet.lostKg).minus(sheet.remainingKg);
   const h3 = 'mb-2 text-[11px] font-semibold uppercase tracking-wider text-ink-muted';
   return (
     <details
@@ -314,6 +339,9 @@ function OrderSection({
           ))}
         </span>
         <span className="ml-auto flex items-center gap-2 text-xs print:hidden">
+          <Link href={`/shipments/${sheet.firstShipmentId}#reconciliation`} className="rounded-md border border-line px-2.5 py-1 font-medium text-forest-800 hover:bg-forest-50">
+            KG reconciliation
+          </Link>
           <Link href={`/shipments/${sheet.firstShipmentId}`} className="rounded-md border border-line px-2.5 py-1 font-medium text-forest-800 hover:bg-forest-50">
             View
           </Link>
@@ -535,7 +563,11 @@ function OrderSection({
                           ['Direct shipment costs on the coffee sold', money(sheet.soldExpenseLocal), formatMoney(sheet.soldExpenseUsd, 'USD')],
                         ]
                       : []),
-                    ['Quantity remaining', formatQuantityKg(sheet.remainingKg), ''],
+                    ['Received KG', formatQuantityKg(sheet.receivedKg), ''],
+                    ['= Sold KG (less returns)', formatQuantityKg(sheet.soldKg), ''],
+                    ['+ Confirmed loss KG', formatQuantityKg(sheet.lostKg), ''],
+                    ...(elsewhereKg.isZero() ? [] : [['+ Sent to the roaster or adjusted KG', formatQuantityKg(elsewhereKg), ''] as [string, string, string]]),
+                    ['+ Remaining KG', formatQuantityKg(sheet.remainingKg), ''],
                     ['Closing stock value (remaining KG at landed cost)', money(sheet.remainingValueLocal), formatMoney(sheet.remainingValueUsd, 'USD')],
                     ...(transitKg.greaterThan(0)
                       ? [[`In transit — ${formatQuantityKg(transitKg)} not yet received`, money(transitLocal), ''] as [string, string, string]]
@@ -544,7 +576,23 @@ function OrderSection({
                       ? []
                       : [
                           ['Other expenses allocated to the shipment', money(sheet.periodExpenseLocal), formatMoney(sheet.periodExpenseUsd, 'USD')],
-                          ['Net profit', money(sheet.netProfitLocal), formatMoney(sheet.netProfitUsd, 'USD'), 'profit'],
+                          ...(sheet.lostKg.isZero()
+                            ? []
+                            : [
+                                [`Shipment Loss — ${formatQuantityKg(sheet.lostKg)} × ${money(toMoney(sheet.lossLocal.dividedBy(sheet.lostKg)))}`, money(sheet.lossLocal), formatMoney(sheet.lossUsd, 'USD')] as [string, string, string],
+                                ['Total expenses (shipment loss included)', money(sheet.totalExpensesLocal), formatMoney(sheet.totalExpensesUsd, 'USD'), 'bold'] as [string, string, string, string],
+                              ]),
+                          [sheet.roasted.length ? 'Net profit, green coffee' : 'Net profit', money(sheet.netProfitLocal), formatMoney(sheet.netProfitUsd, 'USD'), 'profit'],
+                          ...(sheet.roasted.length
+                            ? [
+                                ...sheet.roasted.map((r): [string, string, string] => [
+                                  `Roasted batch ${r.batchNumber} — ${formatQuantityKg(r.soldKg)} sold for ${money(r.revenueLocal)}, cost ${money(r.cogsLocal)}${r.abnormalLossLocal.isZero() ? '' : `, abnormal loss ${money(r.abnormalLossLocal)}`}`,
+                                  money(r.profitLocal),
+                                  formatMoney(r.profitUsd, 'USD'),
+                                ]),
+                                ['Whole shipment profit, green + roasted', money(sheet.totalProfitLocal), formatMoney(sheet.totalProfitUsd, 'USD'), 'profit'] as [string, string, string, string],
+                              ]
+                            : []),
                         ]),
                     ['Unpaid customer balance', money(sheet.customerOutstandingLocal), ''],
                     [
@@ -568,11 +616,12 @@ function OrderSection({
             <p className="mt-2 max-w-3xl text-[11px] text-ink-subtle" data-testid="costing-reconciliation">
               How the landed cost is used: {money(sheet.cogsLocal)} went with the coffee sold (the coffee and its direct shipment costs, above) and{' '}
               {money(sheet.remainingValueLocal)} is the stock still on hand
+              {sheet.lossLocal.greaterThan(0) ? `, ${money(sheet.lossLocal)} is the shipment loss` : ''}
               {transitLocal.greaterThan(0) ? `, and ${money(transitLocal)} is coffee bought but not yet received` : ''} ={' '}
-              {money(cogsAndStock.plus(transitLocal))}
+              {money(cogsAndStock.plus(sheet.lossLocal).plus(transitLocal))}
               {unexplained.abs().lessThan('1')
                 ? `, the whole landed cost of ${money(sheet.landedLocal)}. Each direct expense is in the landed cost once, so it is never deducted a second time.`
-                : `; ${money(unexplained)} of the landed cost of ${money(sheet.landedLocal)} is in neither (stock written off or adjusted).`}{' '}
+                : `; ${money(unexplained)} of the landed cost of ${money(sheet.landedLocal)} is in neither (coffee roasted, written off or adjusted).`}{' '}
               Sold coffee is costed at its container’s landed cost per KG — the policy the client approved; the stock left is
               valued the same way.
             </p>

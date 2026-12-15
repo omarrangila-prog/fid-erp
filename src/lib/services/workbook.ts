@@ -1,6 +1,6 @@
 import 'server-only';
 import ExcelJS from 'exceljs';
-import { sum } from '@/lib/money';
+import { dec, sum, type Decimal } from '@/lib/money';
 import { companyToday } from '@/lib/format';
 
 /**
@@ -288,18 +288,19 @@ export async function buildStatementWorkbook(params: {
   rows: StatementRow[];
   /**
    * Morocco and Pakistan: the USD columns are the local columns ÷ the purchase
-   * orders' average rate (pairs of [local column, USD column]).
+   * shared PO rate (pairs of [local column, USD column]).
    */
-  usdAt?: { rate: number; pairs: Array<[number, number]> } | null;
+  usdAt?: { rate: Decimal; note: string; pairs: Array<[number, number]> } | null;
 }): Promise<Buffer> {
   if (params.usdAt) {
-    const { rate, pairs } = params.usdAt;
+    const { rate, note, pairs } = params.usdAt;
     params = {
       ...params,
+      subtitle: `${params.subtitle ?? ''}${note}`,
       rows: params.rows.map((row) => {
         if (!('values' in row)) return row;
         const values = [...row.values];
-        for (const [l, u] of pairs) if (typeof values[l] === 'number') values[u] = Math.round(((values[l] as number) / rate) * 100) / 100;
+        for (const [l, u] of pairs) if (typeof values[l] === 'number') values[u] = dec(values[l] as number).dividedBy(rate).toDecimalPlaces(2).toNumber();
         return { ...row, values };
       }),
     };

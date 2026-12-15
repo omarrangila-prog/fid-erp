@@ -14,6 +14,7 @@ import {
 } from '@/lib/money';
 import { getBatchCostings } from '@/lib/services/landed-cost';
 import { getShipmentOrdinals, shipmentOrdinalLabel } from '@/lib/services/shipment';
+import { getReportUsdRate } from '@/lib/services/management-fx';
 import { getReceivables } from '@/lib/services/receivables';
 import { getNumberSetting, SETTING_KEYS } from '@/lib/services/settings';
 import { getInvoicePaymentStatus } from '@/lib/invoice-payment';
@@ -628,18 +629,18 @@ export async function getItemProfitability(filters: ItemProfitFilters): Promise<
   };
   /*
    * Dollars as a management equivalent: the company's-currency figure ÷ the
-   * USD/MAD rate of the order the coffee came from, as on the shipment page.
-   * Stock value, sales, cost of sales, profit, collected and outstanding all
-   * follow the order when its rate is edited; the amounts in the company's
-   * currency — what was invoiced and paid — never move. A sale or credit in a
-   * foreign currency keeps the dollars it stored.
+   * shared PO rate, the same on every report (management-fx.ts). What the
+   * coffee was bought for keeps its order's own dollars. Dubai has no shared
+   * rate: its figures follow the order's, and a sale or credit in another
+   * currency keeps the dollars it stored.
    */
+  const sharedRate = await getReportUsdRate(companyId);
   const orderRateOf = (batchId: string): Decimal | null => {
     const rate = costingById.get(batchId)?.rateLocalPerUsd;
     return rate && rate.greaterThan(0) ? rate : null;
   };
-  const atOrderRate = (batchId: string, localAmount: Decimal, stored: Decimal): Decimal => {
-    const rate = orderRateOf(batchId);
+  const atReportRate = (batchId: string, localAmount: Decimal, stored: Decimal): Decimal => {
+    const rate = sharedRate ?? orderRateOf(batchId);
     return rate ? localAmount.dividedBy(rate) : stored;
   };
   const purchaseOf = (batchId: string): Pair => {
@@ -648,7 +649,7 @@ export async function getItemProfitability(filters: ItemProfitFilters): Promise<
   };
   const expenseOf = (batchId: string): Pair => {
     const local = landedOf(batchId).local.minus(purchaseOf(batchId).local);
-    return { local, usd: atOrderRate(batchId, local, landedOf(batchId).usd.minus(purchaseOf(batchId).usd)) };
+    return { local, usd: atReportRate(batchId, local, landedOf(batchId).usd.minus(purchaseOf(batchId).usd)) };
   };
 
   // A credit line is in view when its batch and warehouse would be.
@@ -693,7 +694,7 @@ export async function getItemProfitability(filters: ItemProfitFilters): Promise<
     acc.reservedKg = acc.reservedKg.plus(dec(m.reserved));
     acc.stockValue = addPair(acc.stockValue, {
       local: onHand.times(landed.local),
-      usd: atOrderRate(m.batchId, onHand.times(landed.local), onHand.times(landed.usd)),
+      usd: atReportRate(m.batchId, onHand.times(landed.local), onHand.times(landed.usd)),
     });
     const purchase = purchaseOf(m.batchId);
     acc.purchaseValue = addPair(acc.purchaseValue, { local: onHand.times(purchase.local), usd: onHand.times(purchase.usd) });
@@ -707,7 +708,7 @@ export async function getItemProfitability(filters: ItemProfitFilters): Promise<
       kg: acc.receivedBasis.kg.plus(receivedToDate),
       value: addPair(acc.receivedBasis.value, {
         local: receivedToDate.times(landed.local),
-        usd: atOrderRate(m.batchId, receivedToDate.times(landed.local), receivedToDate.times(landed.usd)),
+        usd: atReportRate(m.batchId, receivedToDate.times(landed.local), receivedToDate.times(landed.usd)),
       }),
     };
     acc.inflowBasis = {
@@ -774,9 +775,9 @@ export async function getItemProfitability(filters: ItemProfitFilters): Promise<
     const batch = batchById.get(row.batchId);
     if (!batch) continue;
     const rates = { currency: row.currency, rateToUsd: row.rateToUsd, localCurrency: local, rateLocalPerUsd: row.rateLocalPerUsd };
-    // A sale in the company's own money: its dollars at the order's rate.
-    const inLocal = row.currency === local;
-    const usdOf = (localAmount: Decimal, stored: Decimal) => (inLocal ? atOrderRate(row.batchId, localAmount, stored) : stored);
+    // A sale in the company's own money, or any sale where one rate states every report.
+    const inLocal = sharedRate !== null || row.currency === local;
+    const usdOf = (localAmount: Decimal, stored: Decimal) => (inLocal ? atReportRate(row.batchId, localAmount, stored) : stored);
     const toPair = (amount: Decimal): Pair => {
       const localAmount = convertToLocal({ amount, ...rates });
       return { local: localAmount, usd: usdOf(localAmount, convertToUsd(amount, row.rateToUsd, row.currency)) };
@@ -788,10 +789,10 @@ export async function getItemProfitability(filters: ItemProfitFilters): Promise<
     const grossLocal = convertToLocal({ amount: dec(row.lineTotal).plus(dec(row.taxAmount)), ...rates });
     const gross: Pair = { local: grossLocal, usd: usdOf(grossLocal, toMoney(dec(row.lineTotalUsd).plus(dec(row.taxAmountUsd)))) };
     // In the company's currency, the KG at the batch's landed cost — the coffee
-    // at its order's rate, the charges at their own; the dollars at the order's
+    // at its order's rate, the charges at their own; the dollars at the report's
     // rate, so sales and their cost are stated at one rate.
     const cogsLocal = toMoney(quantityKg.times(landed.local));
-    const cogs: Pair = { local: cogsLocal, usd: atOrderRate(row.batchId, cogsLocal, toMoney(row.costTotalUsd)) };
+    const cogs: Pair = { local: cogsLocal, usd: atReportRate(row.batchId, cogsLocal, toMoney(row.costTotalUsd)) };
     const share = shareOf.get(row.lineId);
     const collected = Object.fromEntries(
       COLLECTION_METHODS.map((m) => [m, toPair(share?.paid[m] ?? new Decimal(0))]),
@@ -811,7 +812,7 @@ export async function getItemProfitability(filters: ItemProfitFilters): Promise<
     {
       const perKgExpense = expenseOf(row.batchId);
       const expenseLocal = toMoney(quantityKg.times(perKgExpense.local));
-      acc.soldExpense = addPair(acc.soldExpense, { local: expenseLocal, usd: atOrderRate(row.batchId, expenseLocal, quantityKg.times(perKgExpense.usd)) });
+      acc.soldExpense = addPair(acc.soldExpense, { local: expenseLocal, usd: atReportRate(row.batchId, expenseLocal, quantityKg.times(perKgExpense.usd)) });
     }
     acc.invoiced = addPair(acc.invoiced, gross);
     for (const m of COLLECTION_METHODS) acc.collected[m] = addPair(acc.collected[m], collected[m]);
@@ -858,7 +859,7 @@ export async function getItemProfitability(filters: ItemProfitFilters): Promise<
   const lineInView = new Set(lines.map((l) => l.lineId));
   for (const credit of credits) {
     const rates = { currency: credit.currency, rateToUsd: credit.rateToUsd, localCurrency: local, rateLocalPerUsd: credit.rateLocalPerUsd };
-    const creditInLocal = credit.currency === local;
+    const creditInLocal = sharedRate !== null || credit.currency === local;
     const valueLocal = convertToLocal({ amount: credit.lineTotal, ...rates });
     const storedUsd = toMoney(credit.lineTotalUsd);
     if (credit.batchId) {
@@ -866,15 +867,15 @@ export async function getItemProfitability(filters: ItemProfitFilters): Promise<
       const acc = cellFor(credit.batchId, credit.warehouseId);
       const quantityKg = dec(credit.quantityKg);
       const landed = landedOf(credit.batchId);
-      const value: Pair = { local: valueLocal, usd: creditInLocal ? atOrderRate(credit.batchId, valueLocal, storedUsd) : storedUsd };
+      const value: Pair = { local: valueLocal, usd: creditInLocal ? atReportRate(credit.batchId, valueLocal, storedUsd) : storedUsd };
       const cogsLocal = quantityKg.times(landed.local);
       acc.soldKg = acc.soldKg.minus(quantityKg);
       acc.revenue = subPair(acc.revenue, value);
-      acc.cogs = subPair(acc.cogs, { local: cogsLocal, usd: atOrderRate(credit.batchId, cogsLocal, dec(credit.costTotalUsd)) });
+      acc.cogs = subPair(acc.cogs, { local: cogsLocal, usd: atReportRate(credit.batchId, cogsLocal, dec(credit.costTotalUsd)) });
       {
         const perKgExpense = expenseOf(credit.batchId);
         const expenseLocal = quantityKg.times(perKgExpense.local);
-        acc.soldExpense = subPair(acc.soldExpense, { local: expenseLocal, usd: atOrderRate(credit.batchId, expenseLocal, quantityKg.times(perKgExpense.usd)) });
+        acc.soldExpense = subPair(acc.soldExpense, { local: expenseLocal, usd: atReportRate(credit.batchId, expenseLocal, quantityKg.times(perKgExpense.usd)) });
       }
       continue;
     }
@@ -889,7 +890,7 @@ export async function getItemProfitability(filters: ItemProfitFilters): Promise<
     invoiceLines.forEach((line, i) => {
       if (!lineInView.has(line.id)) return;
       const acc = cellFor(line.batchId, line.warehouseId);
-      const usdShare = creditInLocal ? atOrderRate(line.batchId, localShares[i], usdShares[i]) : usdShares[i];
+      const usdShare = creditInLocal ? atReportRate(line.batchId, localShares[i], usdShares[i]) : usdShares[i];
       acc.revenue = subPair(acc.revenue, { local: localShares[i], usd: usdShare });
     });
   }
@@ -959,7 +960,7 @@ export async function getItemProfitability(filters: ItemProfitFilters): Promise<
                       batchNumber: b.batchNumber,
                       lotNumber: b.lot.lotNumber,
                       containerNumber: b.container?.containerNumber ?? null,
-                      landedPerKg: unitPair({ local: landedOf(batchId).local, usd: atOrderRate(batchId, landedOf(batchId).local, landedOf(batchId).usd) }),
+                      landedPerKg: unitPair({ local: landedOf(batchId).local, usd: atReportRate(batchId, landedOf(batchId).local, landedOf(batchId).usd) }),
                       purchasePerKg: unitPair(purchaseOf(batchId)),
                       expensePerKg: unitPair(expenseOf(batchId)),
                       rateLocalPerUsd: orderRateOf(batchId),
@@ -1054,13 +1055,12 @@ export async function getItemProfitabilityChecks(companyId: string, report?: Ite
   ]);
 
   /*
-   * Cost of sales in dollars, read a second way: the COGS report states each
-   * line's cost at the rate of the order the coffee came from, from its own
-   * query. The item report must say the same.
+   * Cost of sales in dollars, read a second way: the COGS report's lines, from
+   * its own query, at the report rate. The item report must say the same.
    */
   const { getCogsReport } = await import('@/lib/services/profitability');
   const cogsLines = await getCogsReport({ companyId });
-  const cogsUsdAtOrderRate = cogsLines.reduce(
+  const cogsUsdAtReportRate = cogsLines.reduce(
     (sum, l) => sum.plus(l.rateLocalPerUsd ? l.cogsLocal.dividedBy(l.rateLocalPerUsd) : l.cogsUsd),
     new Decimal(0),
   );
@@ -1134,10 +1134,10 @@ export async function getItemProfitabilityChecks(companyId: string, report?: Ite
     ),
     check(
       'cogs-usd',
-      'Cost of goods sold (USD, at each order’s rate) = Cost of Goods Sold report',
+      'Cost of goods sold (USD, at the report rate) = Cost of Goods Sold report',
       'USD',
       t.cogs.usd,
-      cogsUsdAtOrderRate,
+      cogsUsdAtReportRate,
       'Cost of Goods Sold report',
     ),
     check('cogs-local', `Cost of goods sold (${local}) = Shipment Profitability`, 'LOCAL', t.cogs.local, shipmentCogsLocal, 'Shipment Profitability'),

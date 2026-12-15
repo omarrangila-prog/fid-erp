@@ -24,6 +24,8 @@ import { ReportShareButton } from '@/components/share/report-share-button';
 import { exportHref } from '@/components/shared/excel-link';
 import { ExportLinks } from '@/components/shared/export-links';
 import { PrintHeader } from '@/components/shared/print-header';
+import { SharedRateNote } from '@/components/shared/shared-rate-note';
+import { getReportUsdRate, sharedRateNote } from '@/lib/services/management-fx';
 import { DualAmount } from '@/components/shared/dual-amount';
 import { ProfitabilityStatement } from './statement-view';
 import { Badge } from '@/components/ui/badge';
@@ -54,7 +56,7 @@ export default async function ProfitabilityPage({ searchParams }: { searchParams
   // "By contract" was the same rows as "By job"; both are now the one shipment view.
   const active = VIEWS.find((v) => v.key === (view === 'contract' ? 'shipment' : view))?.key ?? 'shipment';
 
-  const summary = await getCompanyProfitSummary({ companyId });
+  const [summary, usdRate] = await Promise.all([getCompanyProfitSummary({ companyId }), getReportUsdRate(companyId)]);
 
   return (
     <div className="print-landscape space-y-6">
@@ -102,8 +104,10 @@ export default async function ProfitabilityPage({ searchParams }: { searchParams
       <Callout tone="info" title="How these figures are built">
         Freight and direct shipment costs are already inside each batch&rsquo;s landed cost, so they reach profit
         through cost of goods sold and are never deducted twice. Only genuine period costs — bank charges, agent
-        commission, storage — appear separately as other costs.
+        commission, storage — and the shipment loss appear separately, as total expenses.
       </Callout>
+
+      <SharedRateNote rate={usdRate} currency={local} />
 
       <div className="inline-flex flex-wrap gap-0.5 rounded-lg border border-line-strong p-0.5" data-print="hide">
         {VIEWS.map((option) => (
@@ -139,7 +143,7 @@ async function ShipmentTable({
   lead?: 'job' | 'contract';
 }) {
   const rows = await getShipmentProfitability({ companyId });
-  const [closedDates, outstandings] = await Promise.all([getClosedDates(companyId, rows.map((r) => r.shipmentId)), getShipmentOutstandings(companyId)]);
+  const [closedDates, outstandings, sharedRate] = await Promise.all([getClosedDates(companyId, rows.map((r) => r.shipmentId)), getShipmentOutstandings(companyId), getReportUsdRate(companyId)]);
 
   /*
    * One shipment reference, one row.
@@ -201,10 +205,12 @@ async function ShipmentTable({
             : null;
           const netLocal = result.netLocal;
           const items = [...new Set(children.map((r) => r.itemName))];
-          // Dollars here are a management equivalent at the order's USD/MAD rate.
-          const rate = first.rateLocalPerUsd;
+          // Dollars at the shared PO rate, as on every report (Dubai: the order's own).
+          const orderRate = first.rateLocalPerUsd;
+          const rate = sharedRate ?? orderRate;
+          const lostKg = add(children, (r) => r.lostQuantityKg);
           const usd = (amount: ReturnType<typeof dec>, className?: string) => (
-            <DualAmount amount={amount} currency={local} localCurrency={local} rateLocalPerUsd={rate} rateSource={MGMT} className={className} />
+            <DualAmount amount={amount} currency={local} localCurrency={local} rateLocalPerUsd={rate} rateSource={sharedRateNote(sharedRate, local) ?? MGMT} className={className} />
           );
           return (
             <details key={first.contractId} className="rounded-xl border border-line" data-testid="shipment-profitability-row">
@@ -222,7 +228,7 @@ async function ShipmentTable({
                 <span className="tnum text-right">
                   <span className="block text-[11px] text-ink-subtle">Received / sold</span>
                   {formatQuantityKg(received)}
-                  <span className="block text-xs text-ink-subtle">{formatQuantityKg(sold)} sold · {formatQuantityKg(onHand)} left</span>
+                  <span className="block text-xs text-ink-subtle">{formatQuantityKg(sold)} sold{lostKg.isZero() ? '' : ` · ${formatQuantityKg(lostKg)} lost`} · {formatQuantityKg(onHand)} left</span>
                 </span>
                 <span className="tnum text-right">
                   <span className="block text-[11px] text-ink-subtle">Sales</span>
@@ -287,6 +293,12 @@ async function ShipmentTable({
                       {cell('Purchase cost', usd(add(children, (r) => r.goodsCostLocal)))}
                       {cell('Direct shipment costs', usd(add(children, (r) => r.capitalisedCostLocal)), 'inside landed cost — not deducted again')}
                       {cell('Total landed cost', usd(add(children, (r) => r.totalLandedCostLocal)))}
+                      {cell(
+                        'Total expenses',
+                        usd(result.totalExpensesLocal),
+                        lostKg.isZero() ? 'costs not added to the coffee' : `Shipment Loss included: ${formatQuantityKg(lostKg)}, ${formatMoney(result.kgLossLocal, local)}`,
+                      )}
+                      {cell(netLocal.isNegative() ? 'Net loss' : 'Net profit', usd(netLocal), stage === 'CLOSED' ? 'final' : 'to date')}
                       {cell('Allocated overhead', usd(add(children, (r) => r.allocatedOverheadLocal)), 'management share, where allocated')}
                       {cell('Customer outstanding', usd(owed?.customerLocal ?? dec(0)), 'its share of each invoice')}
                       {cell(
@@ -303,10 +315,12 @@ async function ShipmentTable({
                   );
                 })()}
                 <p className="text-xs text-ink-muted">
-                  USD/{local} rate {rate.toString()} · gross {grossLocal.isNegative() ? 'loss' : 'profit'}{' '}
+                  This order&rsquo;s own rate {orderRate.toString()} · ≈ USD at {rate.toFixed(4)} · gross {grossLocal.isNegative() ? 'loss' : 'profit'}{' '}
                   {formatMoney(grossLocal, local)} (≈ {formatMoney(grossLocal.dividedBy(rate), 'USD')}) · stock left carried at{' '}
                   {formatMoney(stockLocal, local)} (≈ {formatMoney(stockLocal.dividedBy(rate), 'USD')}).{' '}
                   <Link href={`/reports/shipment-cost`} className="underline underline-offset-2">Full costing and FX</Link>
+                  {' · '}
+                  <Link href={`/shipments/${first.shipmentId}#reconciliation`} className="underline underline-offset-2">KG reconciliation</Link>
                 </p>
                 <TableWrap>
                   <Table>
@@ -391,7 +405,7 @@ async function BreakdownTable({
     <Card>
       <CardHeader>
         <CardTitle>Margin by {labels[kind].toLowerCase()}</CardTitle>
-        <CardDescription>Based on cost of goods frozen on each invoice line at the moment it was posted.</CardDescription>
+        <CardDescription>Sales less the landed cost of the coffee sold, in USD.</CardDescription>
       </CardHeader>
       <CardContent className="px-0 pb-0">
             <TableWrap className="rounded-none border-0 border-t" data-wide-sheet>

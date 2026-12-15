@@ -53,6 +53,8 @@ export const vendorSchema = z.object({
   primaryCurrency: currencyCode,
   bankDetails: optionalText(600),
   notes: optionalText(1000),
+  /** Also a roasting company: offered in the Roaster pickers. */
+  isRoaster: z.coerce.boolean().default(false),
   status: z.enum(['ACTIVE', 'INACTIVE']).default('ACTIVE'),
 });
 

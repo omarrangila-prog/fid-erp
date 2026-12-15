@@ -20,6 +20,7 @@ import { ReportShareButton } from '@/components/share/report-share-button';
 import { exportHref } from '@/components/shared/excel-link';
 import { ExportLinks } from '@/components/shared/export-links';
 import { PrintHeader } from '@/components/shared/print-header';
+import { SharedRateNote } from '@/components/shared/shared-rate-note';
 import { ReportSummary } from '@/components/shared/report-summary';
 import { dec, type Decimal } from '@/lib/money';
 import { transactionCurrencies } from '@/lib/company-currencies';
@@ -50,7 +51,7 @@ export default async function TrialBalancePage({
   const query = await searchParams;
   const user = await requirePageAccess(PERMISSIONS.ACCOUNTING_VIEW);
   const local = user.activeCompany.localCurrency;
-  // Morocco and Pakistan: dollars at the purchase orders' average rate.
+  // Morocco and Pakistan: dollars at the shared PO rate.
   const usdRate = await getReportUsdRate(user.activeCompany.id);
   const companyId = user.activeCompany.id;
 
@@ -356,6 +357,7 @@ export default async function TrialBalancePage({
           </TableWrap>
         </CardContent>
       </Card>
+      <SharedRateNote rate={usdRate} currency={local} />
     </div>
   );
 }

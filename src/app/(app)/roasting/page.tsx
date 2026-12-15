@@ -92,14 +92,16 @@ export default async function RoastingPage({ searchParams }: { searchParams: Pro
                   <TR>
                     <TH>Roasting</TH>
                     <TH>Status</TH>
-                    <TH>Sent</TH>
+                    <TH>Dispatched</TH>
+                    <TH>Received</TH>
+                    <TH>Roaster</TH>
                     <TH>Green batch</TH>
                     <TH>Order</TH>
                     <TH className="text-right">Input</TH>
                     <TH className="text-right">Loss</TH>
                     <TH className="text-right">Roasted</TH>
                     {showCost ? <TH className="text-right">Green cost / KG</TH> : null}
-                    {showCost ? <TH className="text-right">Roasting charges</TH> : null}
+                    {showCost ? <TH className="text-right">Roasting bill</TH> : null}
                     {showCost ? <TH className="text-right">Roasted cost / KG</TH> : null}
                     <TH>Roasted batch</TH>
                   </TR>
@@ -116,13 +118,25 @@ export default async function RoastingPage({ searchParams }: { searchParams: Pro
                         <Badge tone={ROASTING_STATUS[r.status].tone}>{ROASTING_STATUS[r.status].label}</Badge>
                       </TD>
                       <TD>{formatDate(r.sentDate)}</TD>
+                      <TD>{r.completedDate ? formatDate(r.completedDate) : '—'}</TD>
+                      <TD>{r.vendorName ?? '—'}</TD>
                       <TD>
                         <Link href={`/inventory/batches/${r.greenBatchId}`} className="hover:underline">
                           {r.greenBatchNumber}
                         </Link>
-                        <span className="block text-xs text-ink-subtle">{r.greenItemName}</span>
+                        <span className="block text-xs text-ink-subtle">
+                          {r.greenItemName} · Lot {r.greenLotNumber} · {r.warehouseName}
+                        </span>
                       </TD>
-                      <TD>{r.orderReference}</TD>
+                      <TD>
+                        {r.shipmentId ? (
+                          <Link href={`/shipments/${r.shipmentId}`} className="hover:underline">
+                            {r.orderReference}
+                          </Link>
+                        ) : (
+                          r.orderReference
+                        )}
+                      </TD>
                       <TD className="text-right tnum">{formatQuantityKg(r.inputKg)}</TD>
                       <TD className="text-right tnum">
                         {r.lossKg ? (
@@ -136,7 +150,12 @@ export default async function RoastingPage({ searchParams }: { searchParams: Pro
                       </TD>
                       <TD className="text-right tnum">{r.outputKg ? formatQuantityKg(r.outputKg) : '—'}</TD>
                       {showCost ? <TD className="text-right tnum">{formatMoney(r.greenCostPerKgLocal, local)}</TD> : null}
-                      {showCost ? <TD className="text-right tnum">{r.status === 'COMPLETED' ? formatMoney(r.chargesLocal, local) : '—'}</TD> : null}
+                      {showCost ? (
+                        <TD className="text-right tnum">
+                          {r.status === 'COMPLETED' ? formatMoney(r.chargesLocal, local) : '—'}
+                          {r.roastRatePerKg && r.roastRateCurrency ? <span className="block text-xs text-ink-subtle">{formatMoney(r.roastRatePerKg, r.roastRateCurrency)} per green KG</span> : null}
+                        </TD>
+                      ) : null}
                       {showCost ? <TD className="text-right tnum font-medium">{r.roastedCostPerKgLocal ? formatMoney(r.roastedCostPerKgLocal, local) : '—'}</TD> : null}
                       <TD>
                         {r.roastedBatchId ? (

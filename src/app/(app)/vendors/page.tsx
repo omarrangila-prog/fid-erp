@@ -71,6 +71,7 @@ export default async function VendorsPage({
       address: v.address,
       bankDetails: v.bankDetails,
       notes: v.notes,
+      isRoaster: v.isRoaster,
       primaryCurrency: v.primaryCurrency,
       outstandingUsd,
       outstandingLabel: outstandingUsd > 0 ? formatMoney(outstandingUsd, 'USD') : '—',

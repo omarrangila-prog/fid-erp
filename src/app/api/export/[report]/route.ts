@@ -1,5 +1,5 @@
 import { shortDocumentNumber } from '@/lib/short-number';
-import { getReportUsdRate } from '@/lib/services/management-fx';
+import { getReportUsdRate, reportUsd } from '@/lib/services/management-fx';
 import { getOrderCostSheets } from '@/lib/services/order-cost';
 import { NextResponse } from 'next/server';
 import { requirePermission, can } from '@/lib/auth/guards';
@@ -217,10 +217,15 @@ async function vendorLedgerExport(user: SessionUser, query: URLSearchParams) {
 }
 
 /** Statement rows for one block of a two-currency financial statement. */
-/** Morocco and Pakistan: the USD column of a statement export at the purchase orders' average rate. */
-async function usdAtAverage(companyId: string, pairs: Array<[number, number]>) {
+/** Morocco and Pakistan: the USD column of a statement export at the shared PO rate. */
+async function usdAtShared(companyId: string, currency: string, pairs: Array<[number, number]>) {
   const rate = await getReportUsdRate(companyId);
-  return rate ? { rate: Number(rate), pairs } : null;
+  return rate ? { rate, note: rateNote(rate, currency), pairs } : null;
+}
+
+/** The rate a file's dollars are stated at, for its heading; nothing where each transaction keeps its own (Dubai). */
+function rateNote(rate: Decimal | null, currency: string): string {
+  return rate ? ` · USD at the shared PO rate, 1 USD = ${rate.toFixed(4)} ${currency}` : '';
 }
 
 function pnlSection(title: string, lines: PnlLine[], total: { usd: unknown; local: unknown }, totalLabel = `Total ${title.toLowerCase()}`): StatementRow[] {
@@ -513,6 +518,7 @@ const REPORTS: Record<string, Report> = {
       const companyId = user.activeCompany.id;
       const view = query.get('view') ?? 'shipment';
       const summary = await getCompanyProfitSummary({ companyId });
+      const atRate = rateNote(await getReportUsdRate(companyId), user.activeCompany.localCurrency);
 
       if (view === 'customer' || view === 'product' || view === 'batch' || view === 'container') {
         const rows =
@@ -528,7 +534,7 @@ const REPORTS: Record<string, Report> = {
           companyName: user.activeCompany.name,
           timeZone: user.activeCompany.timezone,
           title: 'Profitability',
-          subtitle: `By ${titles[view].toLowerCase()} · gross profit USD ${Number(summary.grossProfitUsd).toFixed(2)}`,
+          subtitle: `By ${titles[view].toLowerCase()} · gross profit USD ${Number(summary.grossProfitUsd).toFixed(2)}${atRate}`,
           rows,
           totals: ['Quantity (KG)', 'Revenue (USD)', 'Cost (USD)', 'Gross profit (USD)'],
           columns: [
@@ -550,7 +556,7 @@ const REPORTS: Record<string, Report> = {
           companyName: user.activeCompany.name,
           timeZone: user.activeCompany.timezone,
           title: 'Profitability',
-          subtitle: 'Last twelve months, USD',
+          subtitle: `Last twelve months, USD${atRate}`,
           rows,
           totals: ['Revenue (USD)', 'Cost of goods (USD)', 'Gross profit (USD)', 'Expenses (USD)', 'Net profit (USD)'],
           columns: [
@@ -594,15 +600,16 @@ const REPORTS: Record<string, Report> = {
           companyName: user.activeCompany.name,
           timeZone: user.activeCompany.timezone,
           title: 'Shipment Profitability Statement',
-          subtitle: `Net profit USD ${Number(summary.netProfitUsd).toFixed(2)}`,
+          subtitle: `Net profit USD ${Number(summary.netProfitUsd).toFixed(2)}${atRate}`,
           rows: rows.slice().reverse(),
           totals: [
             'Purchased (KG)', 'Received (KG)', 'Sold (KG)', 'Remaining (KG)',
             'Purchase cost (USD)', 'Direct expenses (USD)', 'Landed cost (USD)',
             `Purchase cost (${local})`, `Direct expenses (${local})`, `Landed cost (${local})`,
             'Closing stock (KG)', 'Closing stock value (USD)',
-            'Revenue (USD)', 'Cost of goods sold (USD)', 'Gross profit (USD)', 'Other costs (USD)', 'Net profit (USD)',
-            `Revenue (${local})`, `Cost of goods sold (${local})`, `Gross profit (${local})`, `Net profit (${local})`,
+            'Lost (KG)',
+            'Revenue (USD)', 'Cost of goods sold (USD)', 'Gross profit (USD)', 'Other costs (USD)', 'Shipment Loss (USD)', 'Total expenses (USD)', 'Net profit (USD)',
+            `Revenue (${local})`, `Cost of goods sold (${local})`, `Gross profit (${local})`, `Shipment Loss (${local})`, `Total expenses (${local})`, `Net profit (${local})`,
           ],
           columns: [
             { header: 'Contract ref', value: (r) => r.contractReference, width: 22 },
@@ -611,6 +618,7 @@ const REPORTS: Record<string, Report> = {
             { header: 'Purchased (KG)', value: (r) => Number(r.purchaseQuantityKg), type: 'quantity' as const },
             { header: 'Received (KG)', value: (r) => Number(r.receivedQuantityKg), type: 'quantity' as const },
             { header: 'Sold (KG)', value: (r) => Number(r.soldQuantityKg), type: 'quantity' as const },
+            { header: 'Lost (KG)', value: (r) => Number(r.lostQuantityKg), type: 'quantity' as const },
             { header: 'Remaining (KG)', value: (r) => Number(r.remainingQuantityKg), type: 'quantity' as const },
             { header: 'Purchase cost (USD)', value: (r) => Number(r.goodsCostUsd), type: 'money' as const },
             { header: 'Direct expenses (USD)', value: (r) => Number(r.capitalisedCostUsd), type: 'money' as const },
@@ -627,10 +635,14 @@ const REPORTS: Record<string, Report> = {
             { header: 'Cost of goods sold (USD)', value: (r) => Number(r.allocatedLandedCostUsd), type: 'money' as const },
             { header: 'Gross profit (USD)', value: (r) => Number(r.grossProfitUsd), type: 'money' as const },
             { header: 'Other costs (USD)', value: (r) => Number(r.otherCostsUsd), type: 'money' as const },
+            { header: 'Shipment Loss (USD)', value: (r) => Number(r.kgLossUsd), type: 'money' as const },
+            { header: 'Total expenses (USD)', value: (r) => Number(r.totalExpensesUsd), type: 'money' as const },
             { header: 'Net profit (USD)', value: (r) => Number(r.netProfitUsd), type: 'money' as const },
             { header: `Revenue (${local})`, value: (r) => Number(r.salesRevenueLocal), type: 'money' as const },
             { header: `Cost of goods sold (${local})`, value: (r) => Number(r.allocatedLandedCostLocal), type: 'money' as const },
             { header: `Gross profit (${local})`, value: (r) => Number(r.grossProfitLocal), type: 'money' as const },
+            { header: `Shipment Loss (${local})`, value: (r) => Number(r.kgLossLocal), type: 'money' as const },
+            { header: `Total expenses (${local})`, value: (r) => Number(r.totalExpensesLocal), type: 'money' as const },
             { header: `Net profit (${local})`, value: (r) => Number(r.netProfitLocal), type: 'money' as const },
             { header: 'Gross margin', value: (r) => Number(r.grossMarginPct) / 100, type: 'percent' as const },
             { header: 'Net margin', value: (r) => Number(r.netMarginPct) / 100, type: 'percent' as const },
@@ -647,9 +659,9 @@ const REPORTS: Record<string, Report> = {
         companyName: user.activeCompany.name,
         timeZone: user.activeCompany.timezone,
         title: 'Profitability',
-        subtitle: `${byContract ? 'By contract' : 'By job'} · net profit USD ${Number(summary.netProfitUsd).toFixed(2)}`,
+        subtitle: `${byContract ? 'By contract' : 'By job'} · net profit USD ${Number(summary.netProfitUsd).toFixed(2)}${atRate}`,
         rows,
-        totals: ['Sold (KG)', 'Revenue (USD)', `Revenue (${local})`, 'Landed cost (USD)', 'Gross profit (USD)', 'Other costs (USD)', 'Net profit (USD)', `Net profit (${local})`],
+        totals: ['Sold (KG)', 'Lost (KG)', 'Revenue (USD)', `Revenue (${local})`, 'Landed cost (USD)', `Landed cost (${local})`, 'Gross profit (USD)', 'Other costs (USD)', 'Shipment Loss (USD)', `Shipment Loss (${local})`, 'Total expenses (USD)', `Total expenses (${local})`, 'Net profit (USD)', `Net profit (${local})`],
         columns: [
           ...(byContract
             ? [
@@ -661,6 +673,7 @@ const REPORTS: Record<string, Report> = {
           { header: 'Coffee', value: (r) => r.itemName, width: 28 },
           { header: 'Status', value: (r) => r.status },
           { header: 'Sold (KG)', value: (r) => Number(r.soldQuantityKg), type: 'quantity' as const },
+          { header: 'Lost (KG)', value: (r) => Number(r.lostQuantityKg), type: 'quantity' as const },
           { header: 'Remaining (KG)', value: (r) => Number(r.remainingQuantityKg), type: 'quantity' as const },
           { header: 'Revenue (USD)', value: (r) => Number(r.salesRevenueUsd), type: 'money' as const },
           { header: `Revenue (${local})`, value: (r) => Number(r.salesRevenueLocal), type: 'money' as const },
@@ -668,6 +681,10 @@ const REPORTS: Record<string, Report> = {
           { header: `Landed cost (${local})`, value: (r) => Number(r.allocatedLandedCostLocal), type: 'money' as const },
           { header: 'Gross profit (USD)', value: (r) => Number(r.grossProfitUsd), type: 'money' as const },
           { header: 'Other costs (USD)', value: (r) => Number(r.otherCostsUsd), type: 'money' as const },
+          { header: 'Shipment Loss (USD)', value: (r) => Number(r.kgLossUsd), type: 'money' as const },
+          { header: `Shipment Loss (${local})`, value: (r) => Number(r.kgLossLocal), type: 'money' as const },
+          { header: 'Total expenses (USD)', value: (r) => Number(r.totalExpensesUsd), type: 'money' as const },
+          { header: `Total expenses (${local})`, value: (r) => Number(r.totalExpensesLocal), type: 'money' as const },
           { header: 'Net profit (USD)', value: (r) => Number(r.netProfitUsd), type: 'money' as const },
           { header: `Net profit (${local})`, value: (r) => Number(r.netProfitLocal), type: 'money' as const },
           { header: 'Per KG (USD)', value: (r) => Number(r.profitPerKgUsd), type: 'money' as const },
@@ -702,11 +719,14 @@ const REPORTS: Record<string, Report> = {
     build: async (user, query) => {
       const payables = query.get('side') === 'payables';
       const rows = payables ? await getPayablesAgeing(user.activeCompany.id) : await getReceivablesAgeing(user.activeCompany.id);
+      // As on screen: customers owe local money, so its dollars are at the shared PO rate.
+      const local = user.activeCompany.localCurrency;
+      const usdRate = payables ? null : await getReportUsdRate(user.activeCompany.id);
       return buildWorkbook({
         companyName: user.activeCompany.name,
         timeZone: user.activeCompany.timezone,
         title: payables ? 'Accounts Payable Ageing' : 'Accounts Receivable Ageing',
-        subtitle: `As at ${asDay(new Date())}`,
+        subtitle: `As at ${asDay(new Date())}${rateNote(usdRate, local)}`,
         rows,
         totals: [...AGEING_BUCKETS.map((b) => AGEING_LABELS[b]), 'Total', 'Total (USD)'],
         columns: [
@@ -718,7 +738,7 @@ const REPORTS: Record<string, Report> = {
             type: 'money' as const,
           })),
           { header: 'Total', value: (r) => Number(r.total), type: 'money' as const },
-          { header: 'Total (USD)', value: (r) => Number(r.totalUsd), type: 'money' as const },
+          { header: 'Total (USD)', value: (r) => Number(r.currency === local ? reportUsd(r.total, r.totalUsd, usdRate) : r.totalUsd), type: 'money' as const },
           { header: 'Documents', value: (r) => r.lines.length, type: 'integer' as const },
         ],
       });
@@ -732,12 +752,14 @@ const REPORTS: Record<string, Report> = {
     build: async (user, query) => {
       const payables = query.get('side') === 'payables';
       const parties = payables ? await getPayablesAgeing(user.activeCompany.id) : await getReceivablesAgeing(user.activeCompany.id);
+      const local = user.activeCompany.localCurrency;
+      const usdRate = payables ? null : await getReportUsdRate(user.activeCompany.id);
       const rows = parties.flatMap((party) => party.lines.map((line) => ({ party, line })));
       return buildWorkbook({
         companyName: user.activeCompany.name,
         timeZone: user.activeCompany.timezone,
         title: payables ? 'Accounts Payable Ageing — Detail' : 'Accounts Receivable Ageing — Detail',
-        subtitle: `As at ${asDay(new Date())}`,
+        subtitle: `As at ${asDay(new Date())}${rateNote(usdRate, local)}`,
         rows,
         totals: ['Outstanding', 'Outstanding (USD)'],
         columns: [
@@ -751,7 +773,7 @@ const REPORTS: Record<string, Report> = {
           { header: 'Original', value: (r) => Number(r.line.originalAmount), type: 'money' as const },
           { header: 'Paid', value: (r) => Number(r.line.paidAmount), type: 'money' as const },
           { header: 'Outstanding', value: (r) => Number(r.line.outstandingAmount), type: 'money' as const },
-          { header: 'Outstanding (USD)', value: (r) => Number(r.line.outstandingUsd), type: 'money' as const },
+          { header: 'Outstanding (USD)', value: (r) => Number(r.line.currency === local ? reportUsd(dec(r.line.outstandingAmount), dec(r.line.outstandingUsd), usdRate) : r.line.outstandingUsd), type: 'money' as const },
         ],
       });
     },
@@ -764,18 +786,20 @@ const REPORTS: Record<string, Report> = {
     build: async (user, query) => {
       const suppliers = query.get('side') === 'suppliers';
       const rows = suppliers ? await getVendorBalances(user.activeCompany.id) : await getCustomerBalances(user.activeCompany.id);
+      const local = user.activeCompany.localCurrency;
+      const usdRate = suppliers ? null : await getReportUsdRate(user.activeCompany.id);
       return buildWorkbook({
         companyName: user.activeCompany.name,
         timeZone: user.activeCompany.timezone,
         title: suppliers ? 'Supplier Balances' : 'Customer Balances',
-        subtitle: `As at ${asDay(new Date())}`,
+        subtitle: `As at ${asDay(new Date())}${rateNote(usdRate, local)}`,
         rows,
         totals: ['Balance (USD)'],
         columns: [
           { header: suppliers ? 'Supplier' : 'Customer', value: (r) => r.partyName, width: 32 },
           { header: 'Currency', value: (r) => r.currency },
           { header: 'Balance', value: (r) => Number(r.balance), type: 'money' as const },
-          { header: 'Balance (USD)', value: (r) => Number(r.balanceUsd), type: 'money' as const },
+          { header: 'Balance (USD)', value: (r) => Number(r.currency === local ? reportUsd(r.balance, r.balanceUsd, usdRate) : r.balanceUsd), type: 'money' as const },
         ],
       });
     },
@@ -794,6 +818,7 @@ const REPORTS: Record<string, Report> = {
       const rows = await getSalesBy({ companyId: user.activeCompany.id, from, to, by });
       const local = user.activeCompany.localCurrency;
       const canProfit = can(user, PERMISSIONS.PROFITS_VIEW);
+      const usdRate = await getReportUsdRate(user.activeCompany.id);
       const titles: Record<SalesDimension, string> = {
         customer: 'Sales by Customer',
         item: 'Sales by Coffee',
@@ -805,7 +830,7 @@ const REPORTS: Record<string, Report> = {
         companyName: user.activeCompany.name,
         timeZone: user.activeCompany.timezone,
         title: titles[by],
-        subtitle: period(from, to),
+        subtitle: `${period(from, to)}${rateNote(usdRate, local)}`,
         rows,
         totals: ['Quantity (KG)', `Revenue (${local})`, `Cost (${local})`, `Gross profit (${local})`, 'Revenue (USD)', 'Cost (USD)', 'Gross profit (USD)'],
         columns: [
@@ -821,11 +846,11 @@ const REPORTS: Record<string, Report> = {
                 { header: 'Margin', value: (r: (typeof rows)[number]) => Number(r.marginPct) / 100, type: 'percent' as const },
               ]
             : []),
-          { header: 'Revenue (USD)', value: (r) => Number(r.revenueUsd), type: 'money' as const },
+          { header: 'Revenue (USD)', value: (r) => Number(reportUsd(r.revenueLocal, r.revenueUsd, usdRate)), type: 'money' as const },
           ...(canProfit
             ? [
-                { header: 'Cost (USD)', value: (r: (typeof rows)[number]) => Number(r.costUsd), type: 'money' as const },
-                { header: 'Gross profit (USD)', value: (r: (typeof rows)[number]) => Number(r.grossProfitUsd), type: 'money' as const },
+                { header: 'Cost (USD)', value: (r: (typeof rows)[number]) => Number(reportUsd(r.costLocal, r.costUsd, usdRate)), type: 'money' as const },
+                { header: 'Gross profit (USD)', value: (r: (typeof rows)[number]) => Number(reportUsd(r.grossProfitLocal, r.grossProfitUsd, usdRate)), type: 'money' as const },
               ]
             : []),
         ],
@@ -877,15 +902,16 @@ const REPORTS: Record<string, Report> = {
       if (!orderId && !query.get('shipment')) {
         const sheets = await getOrderCostSheets(user.activeCompany.id);
         const local = user.activeCompany.localCurrency;
+        const usdRate = await getReportUsdRate(user.activeCompany.id);
         const profit = can(user, PERMISSIONS.PROFITS_VIEW);
         type S = (typeof sheets)[number];
         return buildWorkbook({
           companyName: user.activeCompany.name,
           timeZone: user.activeCompany.timezone,
           title: 'Shipment-wise Profitability',
-          subtitle: `${sheets.length} shipments · ${local}`,
+          subtitle: `${sheets.length} shipments · ${local}${rateNote(usdRate, local)}`,
           rows: sheets,
-          totals: ['Purchased KG', `Purchase value ${local}`, `Direct shipment costs ${local}`, `Landed cost ${local}`, 'Quantity sold KG', `Sales value ${local}`, 'Remaining KG', `Closing stock value ${local}`, ...(profit ? [`Cost of the coffee sold ${local}`, `Gross profit ${local}`, `Direct shipment costs on the coffee sold ${local}`, `Other expenses allocated to the shipment ${local}`, `Net profit ${local}`] : []), `Unpaid customer balance ${local}`, `Unpaid supplier balance ${local}`, `Unpaid shipment expenses ${local}`],
+          totals: ['Purchased KG', `Purchase value ${local}`, `Direct shipment costs ${local}`, `Landed cost ${local}`, 'Quantity sold KG', 'Lost KG', `Sales value ${local}`, 'Remaining KG', `Closing stock value ${local}`, ...(profit ? [`Cost of the coffee sold ${local}`, `Gross profit ${local}`, `Direct shipment costs on the coffee sold ${local}`, `Other expenses allocated to the shipment ${local}`, `Shipment Loss ${local}`, `Total expenses ${local}`, `Net profit ${local}`, 'Shipment Loss USD', 'Total expenses USD', 'Net profit USD'] : []), `Unpaid customer balance ${local}`, `Unpaid supplier balance ${local}`, `Unpaid shipment expenses ${local}`],
           columns: [
             { header: 'Shipment (ICUL/FID)', value: (r) => r.contractReference, width: 30 },
             { header: 'Supplier', value: (r) => r.vendorName, width: 26 },
@@ -895,6 +921,7 @@ const REPORTS: Record<string, Report> = {
             { header: `Landed cost ${local}`, value: (r) => Number(r.landedLocal), type: 'money' as const },
             { header: `Landed cost / KG ${local}`, value: (r) => Number(r.costPerKgLocal), type: 'money' as const },
             { header: 'Quantity sold KG', value: (r) => Number(r.invoicedKg), type: 'quantity' as const },
+            { header: 'Lost KG', value: (r) => Number(r.lostKg), type: 'quantity' as const },
             { header: `Sales value ${local}`, value: (r) => Number(r.revenueLocal), type: 'money' as const },
             { header: `Avg selling price / KG ${local}`, value: (r) => Number(r.averageSellingPriceLocal), type: 'money' as const },
             { header: 'Remaining KG', value: (r) => Number(r.remainingKg), type: 'quantity' as const },
@@ -907,7 +934,19 @@ const REPORTS: Record<string, Report> = {
                   { header: 'Gross margin', value: (r: S) => (r.revenueLocal.isZero() ? 0 : Number(r.revenueLocal.minus(r.coffeeSoldLocal).dividedBy(r.revenueLocal))), type: 'percent' as const },
                   { header: `Direct shipment costs on the coffee sold ${local}`, value: (r: S) => Number(r.soldExpenseLocal), type: 'money' as const },
                   { header: `Other expenses allocated to the shipment ${local}`, value: (r: S) => Number(r.periodExpenseLocal), type: 'money' as const },
+                  { header: `Shipment Loss ${local}`, value: (r: S) => Number(r.lossLocal), type: 'money' as const },
+                  { header: `Total expenses ${local}`, value: (r: S) => Number(r.totalExpensesLocal), type: 'money' as const },
                   { header: `Net profit ${local}`, value: (r: S) => Number(r.netProfitLocal), type: 'money' as const },
+                  ...(sheets.some((s) => s.roasted.length)
+                    ? [
+                        { header: `Roasted coffee profit ${local}`, value: (r: S) => Number(r.roastedProfitLocal), type: 'money' as const },
+                        { header: `Whole shipment profit ${local}`, value: (r: S) => Number(r.totalProfitLocal), type: 'money' as const },
+                        { header: 'Whole shipment profit USD', value: (r: S) => Number(r.totalProfitUsd), type: 'money' as const },
+                      ]
+                    : []),
+                  { header: 'Shipment Loss USD', value: (r: S) => Number(r.lossUsd), type: 'money' as const },
+                  { header: 'Total expenses USD', value: (r: S) => Number(r.totalExpensesUsd), type: 'money' as const },
+                  { header: 'Net profit USD', value: (r: S) => Number(r.netProfitUsd), type: 'money' as const },
                 ]
               : []),
             { header: `Unpaid customer balance ${local}`, value: (r) => Number(r.customerOutstandingLocal), type: 'money' as const },
@@ -923,7 +962,7 @@ const REPORTS: Record<string, Report> = {
           companyName: user.activeCompany.name,
           timeZone: user.activeCompany.timezone,
           title: 'Shipment-wise Profitability — shipment detail',
-          subtitle: `${sheet.contractReference} · ${sheet.items.length} items · ${sheet.containers} containers · landed ${sheet.localCurrency} ${Number(sheet.landedLocal).toLocaleString('en-US', { minimumFractionDigits: 2 })}${can(user, PERMISSIONS.PROFITS_VIEW) ? ` · profit ${sheet.localCurrency} ${Number(sheet.grossProfitLocal).toLocaleString('en-US', { minimumFractionDigits: 2 })}` : ''}`,
+          subtitle: `${sheet.contractReference} · ${sheet.items.length} items · ${sheet.containers} containers · landed ${sheet.localCurrency} ${Number(sheet.landedLocal).toLocaleString('en-US', { minimumFractionDigits: 2 })}${can(user, PERMISSIONS.PROFITS_VIEW) ? ` · gross profit ${sheet.localCurrency} ${sheet.grossProfitLocal.toFixed(2)} · shipment loss ${sheet.lostKg.toFixed(2)} KG, ${sheet.lossLocal.toFixed(2)} · total expenses ${sheet.totalExpensesLocal.toFixed(2)} · net profit ${sheet.netProfitLocal.toFixed(2)}` : ''}`,
           // Every direct expense, by category, with what is settled and still owed — as on screen.
           rows: [...sheet.expenses].sort((a, b) => a.category.localeCompare(b.category) || a.expenseDate.getTime() - b.expenseDate.getTime()),
           totals: [`Original cost (${sheet.localCurrency})`, `Settled (${sheet.localCurrency})`, `Outstanding (${sheet.localCurrency})`, 'Amount (USD)'],
@@ -979,7 +1018,7 @@ const REPORTS: Record<string, Report> = {
       const to = dateParam(query, 'to');
       const reference = query.get('ref') ?? undefined;
       const rows = await getSalesRegister({ companyId: user.activeCompany.id, from, to, reference });
-      // Morocco and Pakistan: USD at the purchase orders' average rate.
+      // Morocco and Pakistan: USD at the shared PO rate.
       const usdRate = await getReportUsdRate(user.activeCompany.id);
       const avg = (local: Parameters<typeof dec>[0], own: Parameters<typeof dec>[0], currency: string) =>
         usdRate && currency === user.activeCompany.localCurrency ? Number(dec(local).dividedBy(usdRate).toFixed(2)) : Number(own);
@@ -988,7 +1027,7 @@ const REPORTS: Record<string, Report> = {
         companyName: user.activeCompany.name,
         timeZone: user.activeCompany.timezone,
         title: 'Sales Report',
-        subtitle: from && to ? period(from, to) : from ? `from ${asDay(from)}` : to ? `up to ${asDay(to)}` : 'All time',
+        subtitle: `${from && to ? period(from, to) : from ? `from ${asDay(from)}` : to ? `up to ${asDay(to)}` : 'All time'}${rateNote(usdRate, user.activeCompany.localCurrency)}`,
         rows,
         totals: ['Total USD', 'Cost USD', 'Gross profit USD'],
         columns: [
@@ -1125,43 +1164,58 @@ const REPORTS: Record<string, Report> = {
       const to = dateParam(query, 'to') ?? new Date();
       const local = user.activeCompany.localCurrency;
       const list = await getShipmentProfitList({ companyId: user.activeCompany.id, from, to });
+      const usdRate = await getReportUsdRate(user.activeCompany.id);
+      type Row = { label: string; kg?: Decimal; sales?: Decimal; purchase?: Decimal; fees?: Decimal; cogs?: Decimal; gross?: Decimal; lostKg?: Decimal; loss?: Decimal; other?: Decimal; expenses?: Decimal; profit: Decimal; profitUsd: Decimal };
+      type Measures = Omit<(typeof list.rows)[number], 'contractId' | 'reference' | 'shipmentId' | 'roastedFrom'>;
+      const usdOf = (v: { local: Decimal; usd: Decimal }) => reportUsd(v.local, v.usd, usdRate);
+      const full = (label: string, m: Measures): Row => ({
+        label, kg: m.soldKg, sales: m.sales.local, purchase: m.purchaseCost.local, fees: m.shipmentExpenses.local, cogs: m.cogs.local, gross: m.grossProfit.local,
+        lostKg: m.lostKg, loss: m.kgLoss.local, other: m.otherCosts.local, expenses: m.totalExpenses.local, profit: m.profit.local, profitUsd: usdOf(m.profit),
+      });
+      const step = (label: string, v: { local: Decimal; usd: Decimal }, less = false): Row => ({ label, profit: less ? v.local.negated() : v.local, profitUsd: less ? usdOf(v).negated() : usdOf(v) });
+      // An empty cell where a line has no such figure; nothing is written as a zero it is not.
+      const num = (v?: Decimal) => (v ? Number(v) : '');
       return buildWorkbook({
         companyName: user.activeCompany.name,
         timeZone: user.activeCompany.timezone,
         title: 'Profit by Shipment',
-        subtitle: `${period(from, to)} · Net Profit ${local} ${list.netProfit.local.toFixed(2)} (the Profit and Loss: ${list.statementNetProfit.local.toFixed(2)})`,
+        subtitle: `${period(from, to)} · Net Profit ${local} ${list.netProfit.local.toFixed(2)} (the Profit and Loss: ${list.statementNetProfit.local.toFixed(2)})${rateNote(usdRate, local)}`,
         rows: [
-          ...list.rows.map((r) => ({ label: r.reference, kg: Number(r.soldKg), sales: Number(r.sales.local), purchase: Number(r.purchaseCost.local), cogs: Number(r.cogs.local), gross: Number(r.grossProfit.local), loss: Number(r.kgLoss.local), expenses: Number(r.shipmentExpenses.local), profit: Number(r.profit.local) })),
-          { label: 'All shipments', kg: Number(list.totals.soldKg), sales: Number(list.totals.sales.local), purchase: Number(list.totals.purchaseCost.local), cogs: Number(list.totals.cogs.local), gross: Number(list.totals.grossProfit.local), loss: Number(list.totals.kgLoss.local), expenses: Number(list.totals.shipmentExpenses.local), profit: Number(list.totals.profit.local) },
-          ...(list.otherSales.local.isZero() ? [] : [{ label: 'Add: sales not tied to a shipment', kg: 0, sales: 0, purchase: 0, cogs: 0, gross: 0, loss: 0, expenses: 0, profit: Number(list.otherSales.local) }]),
-          ...(list.booksDifference.local.isZero() ? [] : [{ label: 'Less: difference between the books and the shipment costing', kg: 0, sales: 0, purchase: 0, cogs: 0, gross: 0, loss: 0, expenses: 0, profit: -Number(list.booksDifference.local) }]),
-          { label: 'Less: General Expenses (no shipment)', kg: 0, sales: 0, purchase: 0, cogs: 0, gross: 0, loss: 0, expenses: 0, profit: -Number(list.generalExpenses.local) },
-          ...(list.otherIncome.local.isZero() ? [] : [{ label: 'Add: Other income / expenses', kg: 0, sales: 0, purchase: 0, cogs: 0, gross: 0, loss: 0, expenses: 0, profit: Number(list.otherIncome.local) }]),
-          { label: 'Net Profit', kg: 0, sales: 0, purchase: 0, cogs: 0, gross: 0, loss: 0, expenses: 0, profit: Number(list.netProfit.local) },
+          ...list.rows.map((r) => full(r.reference, r)),
+          full('All shipments', list.totals),
+          ...(list.otherSales.local.isZero() ? [] : [step('Add: sales not tied to a shipment', list.otherSales)]),
+          ...(list.booksDifference.local.isZero() ? [] : [step('Less: difference between the books and the shipment costing', list.booksDifference, true)]),
+          step('Less: General Expenses (no shipment)', list.generalExpenses, true),
+          ...(list.otherIncome.local.isZero() ? [] : [step('Add: Other income / expenses', list.otherIncome)]),
+          step('Net Profit', list.netProfit),
         ],
         columns: [
           { header: 'Shipment', value: (r) => r.label, width: 40 },
-          { header: 'KG sold', value: (r) => r.kg, type: 'quantity' },
-          { header: `Sales ${local}`, value: (r) => r.sales, type: 'money' },
-          { header: `Purchase cost ${local}`, value: (r) => r.purchase, type: 'money' },
-          { header: `Shipment fees ${local}`, value: (r) => r.expenses, type: 'money' },
-          { header: `COGS (landed) ${local}`, value: (r) => r.cogs, type: 'money' },
-          { header: `Gross profit ${local}`, value: (r) => r.gross, type: 'money' },
-          { header: `KG loss ${local}`, value: (r) => r.loss, type: 'money' },
-          { header: `To Net Profit ${local}`, value: (r) => r.profit, type: 'money' },
+          { header: 'KG sold', value: (r) => num(r.kg), type: 'quantity' },
+          { header: `Sales ${local}`, value: (r) => num(r.sales), type: 'money' },
+          { header: `Purchase cost ${local}`, value: (r) => num(r.purchase), type: 'money' },
+          { header: `Shipment fees ${local}`, value: (r) => num(r.fees), type: 'money' },
+          { header: `COGS (landed) ${local}`, value: (r) => num(r.cogs), type: 'money' },
+          { header: `Gross profit ${local}`, value: (r) => num(r.gross), type: 'money' },
+          { header: 'Lost KG', value: (r) => num(r.lostKg), type: 'quantity' },
+          { header: `Shipment Loss ${local}`, value: (r) => num(r.loss), type: 'money' },
+          { header: `Other expenses ${local}`, value: (r) => num(r.other), type: 'money' },
+          { header: `Total expenses ${local}`, value: (r) => num(r.expenses), type: 'money' },
+          { header: `Net profit ${local}`, value: (r) => Number(r.profit), type: 'money' },
+          { header: 'Net profit USD', value: (r) => Number(r.profitUsd), type: 'money' },
         ],
       });
     },
   },
 
   'kg-loss': {
-    title: 'Total KG Loss Expense',
+    title: 'Shipment Loss',
     permission: PERMISSIONS.ACCOUNTING_VIEW,
     build: async (user, query) => {
       const from = dateParam(query, 'from') ?? startOfYear();
       const to = dateParam(query, 'to') ?? new Date();
       const local = user.activeCompany.localCurrency;
-      const rows = await listKgLosses({ companyId: user.activeCompany.id, from, to });
+      const [rows, usdRate] = await Promise.all([listKgLosses({ companyId: user.activeCompany.id, from, to }), getReportUsdRate(user.activeCompany.id)]);
       type R = { date: Date | ''; no: string; reference: string; item: string; container: string; batch: string; warehouse: string; kg: number | ''; perKg: number | ''; total: number; usd: number; reason: string };
       const lines: R[] = rows.map((r) => ({
         date: r.lossDate,
@@ -1174,16 +1228,16 @@ const REPORTS: Record<string, Report> = {
         kg: Number(r.quantityKg),
         perKg: Number(r.costPerKgLocal),
         total: Number(r.amountLocal),
-        usd: Number(r.amountUsd),
+        usd: Number(reportUsd(r.amountLocal, r.amountUsd, usdRate)),
         reason: `${KG_LOSS_REASON_LABELS[r.reason]}${r.remarks ? ` — ${r.remarks}` : ''}`,
       }));
       const sumOf = (pick: (r: (typeof rows)[number]) => Decimal) => rows.reduce((t, r) => t.plus(pick(r)), dec(0));
-      lines.push({ date: '', no: '', reference: 'Total', item: '', container: '', batch: '', warehouse: '', kg: Number(sumOf((r) => r.quantityKg)), perKg: '', total: Number(sumOf((r) => r.amountLocal)), usd: Number(sumOf((r) => r.amountUsd)), reason: '' });
+      lines.push({ date: '', no: '', reference: 'Total', item: '', container: '', batch: '', warehouse: '', kg: Number(sumOf((r) => r.quantityKg)), perKg: '', total: Number(sumOf((r) => r.amountLocal)), usd: Number(reportUsd(sumOf((r) => r.amountLocal), sumOf((r) => r.amountUsd), usdRate)), reason: '' });
       return buildWorkbook({
         companyName: user.activeCompany.name,
         timeZone: user.activeCompany.timezone,
-        title: 'Total KG Loss Expense',
-        subtitle: period(from, to),
+        title: 'Shipment Loss',
+        subtitle: `${period(from, to)}${rateNote(usdRate, local)}`,
         rows: lines,
         columns: [
           { header: 'Date', value: (r) => r.date, type: 'date' },
@@ -1194,7 +1248,7 @@ const REPORTS: Record<string, Report> = {
           { header: 'Batch', value: (r) => r.batch },
           { header: 'Warehouse', value: (r) => r.warehouse, width: 20 },
           { header: 'KG', value: (r) => r.kg, type: 'quantity' },
-          { header: `Cost / KG ${local}`, value: (r) => r.perKg, type: 'number' },
+          { header: `Cost / KG ${local}`, value: (r) => r.perKg, type: 'money' },
           { header: `Total ${local}`, value: (r) => r.total, type: 'money' },
           ...(local === 'USD' ? [] : [{ header: 'Total USD (equivalent)', value: (r: R) => r.usd, type: 'money' as const }]),
           { header: 'Reason', value: (r) => r.reason, width: 30 },
@@ -1248,10 +1302,22 @@ const REPORTS: Record<string, Report> = {
       }
       const kgLossAccount = await prisma.account.findFirst({ where: { companyId: user.activeCompany.id, systemKey: 'KG_LOSS_EXPENSE' }, select: { id: true } });
       const kgLossLine = pnl.operatingExpenses.find((l) => l.accountId === kgLossAccount?.id);
-      const generalRows = pnlSection('Expenses', pnl.operatingExpenses, { usd: t.operatingExpensesUsd, local: t.operatingExpensesLocal }, 'Total Expenses').map((r) =>
-        kgLossLine && r.kind === 'line' && r.code === kgLossLine.code ? { ...r, label: 'Total KG Loss Expense' } : r,
-      );
+      // The shipment loss as on screen: its KG and the shipments' own value, inside the
+      // expenses total once; a ledger line that differs for the dates shows the difference.
+      const losses = await listKgLosses({ companyId: user.activeCompany.id, from, to });
+      const lossOf = (pick: (r: (typeof losses)[number]) => Decimal) => losses.reduce((sum, r) => sum.plus(pick(r)), dec(0));
+      const generalRows = pnlSection('Expenses', pnl.operatingExpenses, { usd: t.operatingExpensesUsd, local: t.operatingExpensesLocal }, 'Total Expenses').flatMap((r): StatementRow[] => {
+        if (!kgLossLine || r.kind !== 'line' || r.code !== kgLossLine.code) return [r];
+        const gap = dec(kgLossLine.amountLocal).minus(lossOf((l) => l.amountLocal));
+        return [
+          { ...r, label: `Shipment Loss — ${lossOf((l) => l.quantityKg).toFixed(2)} KG`, values: [Number(lossOf((l) => l.amountLocal)), Number(lossOf((l) => l.amountUsd))] },
+          ...(gap.abs().greaterThanOrEqualTo('0.01')
+            ? [{ kind: 'line', label: 'Shipment loss: difference between the books and the shipment costing', values: [Number(gap), Number(dec(kgLossLine.amountUsd).minus(lossOf((l) => l.amountUsd)))] } as StatementRow]
+            : []),
+        ];
+      });
 
+      const usdAt = await usdAtShared(user.activeCompany.id, local, [[0, 1]]);
       const pair = (local: unknown, usd: unknown) => [Number(local), Number(usd)];
       const rows: StatementRow[] = [
         { kind: 'section', label: 'Profit & Loss (P&L)' },
@@ -1278,7 +1344,7 @@ const REPORTS: Record<string, Report> = {
 
       rows.push(
         { kind: 'grand', label: 'Net Profit / Loss', values: [Number(t.netProfitLocal), Number(t.netProfitUsd)] },
-        { kind: 'note', label: `Net margin ${t.revenueLocal.isZero() ? '0.0' : t.netProfitLocal.dividedBy(t.revenueLocal).times(100).toFixed(1)}% of sales. USD: the dollar books, each transaction at its own rate.` },
+        { kind: 'note', label: `Net margin ${t.revenueLocal.isZero() ? '0.0' : t.netProfitLocal.dividedBy(t.revenueLocal).times(100).toFixed(1)}% of sales.${usdAt ? '' : ' USD: the dollar books, each transaction at its own rate.'}` },
       );
 
       return buildStatementWorkbook({
@@ -1292,7 +1358,7 @@ const REPORTS: Record<string, Report> = {
           { header: 'USD equivalent', type: 'money' },
         ],
         rows,
-        usdAt: await usdAtAverage(user.activeCompany.id, [[0, 1]]),
+        usdAt,
       });
     },
   },
@@ -1364,7 +1430,7 @@ const REPORTS: Record<string, Report> = {
           { header: 'USD equivalent', type: 'money' },
         ],
         rows,
-        usdAt: await usdAtAverage(user.activeCompany.id, [[0, 1]]),
+        usdAt: await usdAtShared(user.activeCompany.id, user.activeCompany.localCurrency, [[0, 1]]),
       });
     },
   },
@@ -1391,7 +1457,7 @@ const REPORTS: Record<string, Report> = {
           { header: 'Out USD', type: 'money' },
           { header: 'Net USD', type: 'money' },
         ],
-        usdAt: await usdAtAverage(user.activeCompany.id, [[0, 3], [1, 4], [2, 5]]),
+        usdAt: await usdAtShared(user.activeCompany.id, user.activeCompany.localCurrency, [[0, 3], [1, 4], [2, 5]]),
         rows: [
           { kind: 'section', label: 'Money in and out of cash and bank' },
           ...flow.lines.map((line): StatementRow => ({
@@ -1570,12 +1636,13 @@ const REPORTS: Record<string, Report> = {
       // The company's own currency first, as on the screen; USD beside it.
       const local = user.activeCompany.localCurrency;
       const total = Number(rows.reduce((sum, row) => sum.plus(dec(row.amountLocal)), dec(0)));
+      const usdRate = await getReportUsdRate(user.activeCompany.id);
 
       return buildWorkbook({
         companyName: user.activeCompany.name,
         timeZone: user.activeCompany.timezone,
         title: 'Expense Report',
-        subtitle: `${period(from, to)} · grouped by ${groupBy}`,
+        subtitle: `${period(from, to)} · grouped by ${groupBy}${rateNote(usdRate, local)}`,
         rows: rows.map((row) => ({
           ...row,
           share: total === 0 ? 0 : Number(row.amountLocal) / total,
@@ -1585,7 +1652,7 @@ const REPORTS: Record<string, Report> = {
           { header: titleFor(groupBy), value: (r) => r.label, width: 40 },
           { header: 'Entries', value: (r) => r.count, type: 'integer' },
           { header: `Amount ${local}`, value: (r) => Number(r.amountLocal), type: 'money' },
-          { header: 'Amount USD', value: (r) => Number(r.amountUsd), type: 'money' },
+          { header: 'Amount USD', value: (r) => Number(reportUsd(dec(r.amountLocal), dec(r.amountUsd), usdRate)), type: 'money' },
           { header: 'Share', value: (r) => r.share, type: 'percent' },
         ],
       });
@@ -1858,7 +1925,7 @@ const REPORTS: Record<string, Report> = {
         companyName: user.activeCompany.name,
         timeZone: user.activeCompany.timezone,
         title: 'Cost of Goods Sold',
-        subtitle: period(from, to),
+        subtitle: `${period(from, to)}${rateNote(await getReportUsdRate(user.activeCompany.id), local)}`,
         rows,
         totals: ['Quantity (KG)', ...localColumns.map((c) => c.header), 'Revenue (USD)', 'COGS (USD)', 'Gross profit (USD)'],
         columns: [

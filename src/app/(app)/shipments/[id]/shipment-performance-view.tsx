@@ -10,7 +10,11 @@ import { SHIPMENT_STAGE_LABELS, type ShipmentResult } from '@/lib/services/shipm
 /** The figures the view reads — all from the shipment's cost sheet and profitability, none worked out here. */
 export type PerformanceFigures = {
   local: string;
+  /** The order's own rate: what the coffee was bought at. */
   rateLocalPerUsd: Decimal;
+  /** The rate the profit's dollars are stated at: the shared PO rate on every report, or the order's own where there is none. */
+  reportRate: Decimal;
+  reportRateSource: string;
   soldKg: Decimal;
   revenueLocal: Decimal;
   cogsLocal: Decimal;
@@ -25,8 +29,6 @@ export type PerformanceFigures = {
   totalLandedLocal: Decimal;
   warehouses: Array<{ name: string; kg: Decimal }>;
 };
-
-const MGMT = "Management equivalent at this order's USD/MAD rate";
 
 function Section({ title, hint, children, testId }: { title: string; hint?: string; children: React.ReactNode; testId: string }) {
   return (
@@ -59,9 +61,9 @@ export function ShipmentPerformanceView({
   closedAt: Date | null;
   shipmentId: string;
 }) {
-  const mad = (value: Decimal) => <DualAmount amount={value} currency={f.local} localCurrency={f.local} rateLocalPerUsd={f.rateLocalPerUsd} rateSource={MGMT} />;
+  const mad = (value: Decimal) => <DualAmount amount={value} currency={f.local} localCurrency={f.local} rateLocalPerUsd={f.reportRate} rateSource={f.reportRateSource} />;
   const usd = (value: Decimal, localValue: Decimal) => (
-    <DualAmount amount={value} currency="USD" localCurrency={f.local} amountLocal={localValue} rateLocalPerUsd={f.rateLocalPerUsd} rateSource="This order's USD/MAD rate" />
+    <DualAmount amount={value} currency="USD" localCurrency={f.local} amountLocal={localValue} rateLocalPerUsd={f.rateLocalPerUsd} rateSource={`This order's USD/${f.local} rate`} />
   );
   const grossLoss = f.grossProfitLocal.isNegative();
   const netLoss = result.netLocal.isNegative();
@@ -124,7 +126,7 @@ export function ShipmentPerformanceView({
           </ul>
         ) : null}
         <p className="text-xs text-ink-subtle">
-          Each container at its own landed cost — the same figures as Stock on Hand.{' '}
+          Each container at its own landed cost — the same figures as Stock on Hand. Purchase figures are at this order&rsquo;s own rate.{' '}
           <Link href={`/inventory?shipment=${shipmentId}`} className="text-forest-800 hover:underline">
             Open in Stock on Hand
           </Link>
@@ -135,10 +137,10 @@ export function ShipmentPerformanceView({
         <p className="text-xs text-ink-subtle" data-testid="cost-reconciliation">
           COGS {formatMoney(f.cogsLocal, f.local)} + remaining inventory {formatMoney(f.remainingLandedLocal, f.local)} = {formatMoney(f.cogsLocal.plus(f.remainingLandedLocal), f.local)} of{' '}
           {formatMoney(f.totalLandedLocal, f.local)} landed
-          {result.kgLossLocal.isZero() ? '' : `, with ${formatMoney(result.kgLossLocal, f.local)} KG loss`}
+          {result.kgLossLocal.isZero() ? '' : `, with ${formatMoney(result.kgLossLocal, f.local)} shipment loss`}
           {difference.minus(result.kgLossLocal).abs().lessThan('0.05')
             ? ' ✓'
-            : ` — ${formatMoney(difference.minus(result.kgLossLocal), f.local)} written off or adjusted by stock counts`}.
+            : ` — ${formatMoney(difference.minus(result.kgLossLocal), f.local)} roasted, written off or adjusted by stock counts`}.
         </p>
       ) : null}
 
@@ -150,10 +152,17 @@ export function ShipmentPerformanceView({
             <Metric label={grossLoss ? 'Gross loss' : 'Gross profit'} value={mad(f.grossProfitLocal)} tone={grossLoss ? 'negative' : 'positive'} />
             {result.hasDeductions ? (
               <>
-                <Metric label="Period / allocated expenses" value={mad(result.periodCostsLocal.plus(result.overheadLocal))} tone="muted" />
-                {result.kgLossLocal.isZero() ? null : <Metric label="Total KG Loss Expense" value={mad(result.kgLossLocal)} tone="muted" />}
+                <Metric
+                  label="Total expenses"
+                  value={mad(result.totalExpensesLocal)}
+                  hint={result.kgLossLocal.isZero() ? undefined : `Shipment Loss ${formatMoney(result.kgLossLocal, f.local)} included`}
+                  tone="muted"
+                />
                 <Metric label={netLoss ? 'Final net loss' : 'Final net profit'} value={mad(result.netLocal)} tone={netLoss ? 'negative' : 'positive'} />
                 <Metric label="Net margin" value={result.netMarginPct ? formatPercent(result.netMarginPct) : '—'} tone={netLoss ? 'negative' : 'default'} />
+                {result.overheadLocal.isZero() ? null : (
+                  <Metric label="After allocated overhead" value={mad(result.afterOverheadLocal)} hint={`Management share ${formatMoney(result.overheadLocal, f.local)}`} tone="muted" />
+                )}
               </>
             ) : (
               <Metric
@@ -171,8 +180,12 @@ export function ShipmentPerformanceView({
       {showProfit && stage !== 'CLOSED' && result.hasDeductions ? (
         <Section title="Profit to date" hint="Not final — the shipment is still open." testId="profit-to-date">
           <MetricGrid>
-            <Metric label="Period / allocated expenses to date" value={mad(result.periodCostsLocal.plus(result.overheadLocal))} tone="muted" />
-            {result.kgLossLocal.isZero() ? null : <Metric label="Total KG Loss Expense" value={mad(result.kgLossLocal)} tone="muted" />}
+            <Metric
+              label="Total expenses to date"
+              value={mad(result.totalExpensesLocal)}
+              hint={result.kgLossLocal.isZero() ? undefined : `Shipment Loss ${formatMoney(result.kgLossLocal, f.local)} included`}
+              tone="muted"
+            />
             <Metric label={netLoss ? 'Current net loss / loss to date' : 'Current net profit / profit to date'} value={mad(result.netLocal)} tone={netLoss ? 'negative' : 'positive'} />
             <Metric label="Final net profit" value="Not final" tone="muted" />
           </MetricGrid>

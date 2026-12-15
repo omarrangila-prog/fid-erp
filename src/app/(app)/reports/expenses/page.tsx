@@ -14,6 +14,7 @@ import { ReportShareButton } from '@/components/share/report-share-button';
 import { exportHref } from '@/components/shared/excel-link';
 import { ExportLinks } from '@/components/shared/export-links';
 import { PrintHeader } from '@/components/shared/print-header';
+import { SharedRateNote } from '@/components/shared/shared-rate-note';
 import { cn } from '@/lib/utils';
 
 export const metadata: Metadata = { title: 'Expense Report' };
@@ -52,7 +53,7 @@ export default async function ExpenseReportPage({
   // In the company's own currency, as the bills were paid; USD underneath.
   const local = user.activeCompany.localCurrency;
   const total = rows.reduce((a, r) => a.plus(r.amountLocal), dec(0));
-  // Morocco and Pakistan: dollars are the local figures ÷ the purchase orders' average rate.
+  // Morocco and Pakistan: dollars are the local figures ÷ the shared PO rate.
   const usdRate = await getReportUsdRate(user.activeCompany.id);
   const rowUsd = (r: (typeof rows)[number]) => (usdRate ? r.amountLocal.dividedBy(usdRate) : r.amountUsd);
   const totalUsd = rows.reduce((a, r) => a.plus(rowUsd(r)), dec(0));
@@ -206,6 +207,7 @@ export default async function ExpenseReportPage({
           </TableWrap>
         </CardContent>
       </Card>
+      <SharedRateNote rate={usdRate} currency={user.activeCompany.localCurrency} />
     </div>
   );
 }

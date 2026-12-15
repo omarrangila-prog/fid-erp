@@ -20,11 +20,12 @@ import { getShipmentSettlement } from '@/lib/services/shipment';
 import { getShipmentProfitability, getShipmentExpenseSplit } from '@/lib/services/profitability';
 import { salesProgress } from '@/lib/shipment-progress';
 import { listKgLosses } from '@/lib/services/kg-loss';
-import { getRoastedKgForShipments } from '@/lib/services/roasting';
+import { getRoastedBatchResults, getRoastedKgForShipments } from '@/lib/services/roasting';
 import { RecordKgLossButton, KgLossRowActions, type KgLossChoice } from '@/app/(app)/shipments/[id]/kg-loss';
 import { ShipmentOverview, type OverviewFinance } from '@/app/(app)/shipments/[id]/shipment-overview';
 import { DualAmount } from '@/components/shared/dual-amount';
 import { effectiveLocalRate } from '@/lib/purchase-fx';
+import { getReportUsdRate, sharedRateNote } from '@/lib/services/management-fx';
 import { shipmentStage, shipmentResult, getClosedDates } from '@/lib/services/shipment-performance';
 import { ShipmentPerformanceView } from '@/app/(app)/shipments/[id]/shipment-performance-view';
 import { getReceivables } from '@/lib/services/receivables';
@@ -257,12 +258,15 @@ export default async function ShipmentDetailPage({ params }: { params: Promise<{
   // beneath it are a management equivalent at the order's USD/MAD rate, never the invoice's currency.
   const customerSalesLocalOnly = postedSales.every((inv) => inv.currency === local);
   /*
-   * The one rate management figures on this page are stated in: the order's
-   * USD/MAD rate as saved on it now. Dirham figures read "≈ USD" at it, dollar
-   * figures "≈ MAD"; editing the rate on the order moves every one of them.
+   * The order's own USD/MAD rate as saved on it now: what the coffee was
+   * bought and costed at. Editing it on the order moves the costing here.
    */
   const poRate = effectiveLocalRate(shipment.purchaseContract);
-  const MGMT = "Management equivalent at this order's USD/MAD rate";
+  const MGMT = `Management equivalent at this order's USD/${local} rate`;
+  // Sales, expenses and profit read in dollars as every report states them: at the shared PO rate.
+  const sharedRate = await getReportUsdRate(companyId);
+  const reportRate = sharedRate ?? poRate;
+  const REPORT = sharedRateNote(sharedRate, local) ?? MGMT;
   const settlementLocal = (() => {
     let invoiced = dec(0);
     let received = dec(0);
@@ -355,6 +359,8 @@ export default async function ShipmentDetailPage({ params }: { params: Promise<{
           figures: {
             local: costSheet.localCurrency,
             rateLocalPerUsd: costSheet.rateLocalPerUsd,
+            reportRate,
+            reportRateSource: REPORT,
             soldKg: costSheet.soldKg,
             revenueLocal: costSheet.revenueLocal,
             cogsLocal: costSheet.cogsLocal,
@@ -423,7 +429,7 @@ export default async function ShipmentDetailPage({ params }: { params: Promise<{
   const postedLosses = kgLosses.filter((l) => l.status === 'POSTED');
   const lossCost =
     showCost && lossStock.length
-      ? new Map((await getBatchCostings({ companyId, batchIds: [...new Set(lossStock.map((b) => b.batchId))] })).map((c) => [c.batchId, c.landedPerKgLocal]))
+      ? new Map(costing.map((c) => [c.batchId, c.lossPerKgLocal]))
       : new Map<string, unknown>();
   const lossChoices: KgLossChoice[] = lossStock.map((b) => ({
     batchId: b.batchId,
@@ -446,11 +452,14 @@ export default async function ShipmentDetailPage({ params }: { params: Promise<{
     roastedKg: await getRoastedKgForShipments(companyId, ids),
   };
   const progress = salesProgress(stockFigures);
+  const roastedResults = stockFigures.roastedKg.isZero() || !showProfit || !showCost ? [] : await getRoastedBatchResults({ companyId, contractId: shipment.purchaseContract.id });
   const overviewFinance: OverviewFinance | null =
     showProfit && showCost && mine.length
       ? {
           local,
           rateLocalPerUsd: poRate,
+          reportRate,
+          reportRateNote: sharedRateNote(sharedRate, local),
           purchaseLocal: total((r) => r.goodsCostLocal),
           expensesLocal: total((r) => r.capitalisedCostLocal),
           soldExpenseLocal: total((r) => r.soldExpenseLocal),
@@ -462,6 +471,9 @@ export default async function ShipmentDetailPage({ params }: { params: Promise<{
           cogsLocal: total((r) => r.allocatedLandedCostLocal),
           periodCostsLocal: total((r) => r.otherCostsLocal),
           kgLossLocal: total((r) => r.kgLossLocal),
+          totalExpensesLocal: total((r) => r.totalExpensesLocal),
+          grossProfitLocal: total((r) => r.grossProfitLocal),
+          lossPerKgLocal: postedLosses[0]?.costPerKgLocal ?? null,
           profitLocal: total((r) => r.netProfitLocal),
           marginPct: profit && profit.salesRevenueLocal.greaterThan(0) ? profit.netMarginPct : null,
           split: expenseSplit,
@@ -580,22 +592,22 @@ export default async function ShipmentDetailPage({ params }: { params: Promise<{
         ) : null}
         <Metric
           label="Invoiced"
-          value={customerSalesLocalOnly ? <DualAmount amount={settlementLocal.invoiced} currency={local} localCurrency={local} rateLocalPerUsd={poRate} rateSource={MGMT} /> : <DualAmount amount={settlement.invoicedUsd} currency="USD" localCurrency={local} amountLocal={profit?.salesRevenueLocal} rateSource="Each invoice at its own rate" hideMissing />}
+          value={customerSalesLocalOnly ? <DualAmount amount={settlementLocal.invoiced} currency={local} localCurrency={local} rateLocalPerUsd={reportRate} rateSource={REPORT} /> : <DualAmount amount={settlement.invoicedUsd} currency="USD" localCurrency={local} amountLocal={profit?.salesRevenueLocal} rateSource="Each invoice at its own rate" hideMissing />}
         />
         <Metric
           label="Received"
-          value={customerSalesLocalOnly ? <DualAmount amount={settlementLocal.received} currency={local} localCurrency={local} rateLocalPerUsd={poRate} rateSource={MGMT} /> : <DualAmount amount={settlement.receivedUsd} currency="USD" localCurrency={local} rateLocalPerUsd={salesRate} rateSource="Weighted rate of the invoices' own rates" hideMissing />}
+          value={customerSalesLocalOnly ? <DualAmount amount={settlementLocal.received} currency={local} localCurrency={local} rateLocalPerUsd={reportRate} rateSource={REPORT} /> : <DualAmount amount={settlement.receivedUsd} currency="USD" localCurrency={local} rateLocalPerUsd={salesRate} rateSource="Weighted rate of the invoices' own rates" hideMissing />}
           tone={settlement.receivedUsd.greaterThan(0) ? 'positive' : 'muted'}
         />
         <Metric
           label="Outstanding"
-          value={customerSalesLocalOnly ? <DualAmount amount={settlementLocal.outstanding} currency={local} localCurrency={local} rateLocalPerUsd={poRate} rateSource={MGMT} /> : <DualAmount amount={settlement.outstandingUsd} currency="USD" localCurrency={local} rateLocalPerUsd={salesRate} rateSource="Weighted rate of the invoices' own rates" hideMissing />}
+          value={customerSalesLocalOnly ? <DualAmount amount={settlementLocal.outstanding} currency={local} localCurrency={local} rateLocalPerUsd={reportRate} rateSource={REPORT} /> : <DualAmount amount={settlement.outstandingUsd} currency="USD" localCurrency={local} rateLocalPerUsd={salesRate} rateSource="Weighted rate of the invoices' own rates" hideMissing />}
           tone={settlement.outstandingUsd.greaterThan(0) ? 'negative' : 'positive'}
         />
       </MetricGrid>
 
       {/* How much is sold, what is left, and what it made — at a glance (client, 3 Dec). */}
-      <ShipmentOverview progress={progress} stock={stockFigures} finance={overviewFinance} />
+      <ShipmentOverview progress={progress} stock={stockFigures} finance={overviewFinance} warehouses={performance?.figures.warehouses ?? []} roasted={roastedResults} />
 
       {showCost && costSheet ? (
         <Card id="costing">
@@ -604,7 +616,7 @@ export default async function ShipmentDetailPage({ params }: { params: Promise<{
             <CardDescription>
               {/* The order's one rate. Edit it on the purchase order and every figure here follows. */}
               <span className="block" data-testid="shipment-fx">
-                USD/MAD rate: 1 USD = {formatRate(costSheet.rateLocalPerUsd)} {costSheet.localCurrency}, from the purchase
+                USD/{costSheet.localCurrency} rate: 1 USD = {formatRate(costSheet.rateLocalPerUsd)} {costSheet.localCurrency}, from the purchase
                 order. Purchase cost = the USD purchase × that rate; shipment costs paid in {costSheet.localCurrency} are
                 taken at their {costSheet.localCurrency} amounts. Dollar figures under {costSheet.localCurrency} amounts are
                 equivalents at the same rate.
@@ -616,7 +628,7 @@ export default async function ShipmentDetailPage({ params }: { params: Promise<{
             <MetricGrid className="lg:grid-cols-5">
               <Metric
                 label="Purchase cost"
-                value={<DualAmount amount={costSheet.goodsUsd} currency="USD" localCurrency={costSheet.localCurrency} amountLocal={costSheet.goodsLocal} rateLocalPerUsd={costSheet.rateLocalPerUsd} rateSource="This order's USD/MAD rate" />}
+                value={<DualAmount amount={costSheet.goodsUsd} currency="USD" localCurrency={costSheet.localCurrency} amountLocal={costSheet.goodsLocal} rateLocalPerUsd={costSheet.rateLocalPerUsd} rateSource={`This order's USD/${costSheet.localCurrency} rate`} />}
               />
               <Metric
                 label="Local shipment expenses"
@@ -676,7 +688,7 @@ export default async function ShipmentDetailPage({ params }: { params: Promise<{
                         <TD className="font-medium">{line.batchNumber}</TD>
                         <TD numeric>{formatQuantityKg(line.quantityKg)}</TD>
                         <TD numeric>
-                          <DualAmount amount={line.purchaseCostUsd} currency="USD" localCurrency={costSheet.localCurrency} rateLocalPerUsd={costSheet.rateLocalPerUsd} rateSource="This order's USD/MAD rate" />
+                          <DualAmount amount={line.purchaseCostUsd} currency="USD" localCurrency={costSheet.localCurrency} rateLocalPerUsd={costSheet.rateLocalPerUsd} rateSource={`This order's USD/${costSheet.localCurrency} rate`} />
                         </TD>
                       </TR>
                     ))}
@@ -686,7 +698,7 @@ export default async function ShipmentDetailPage({ params }: { params: Promise<{
                       <TD>Total purchase cost</TD>
                       <TD />
                       <TD numeric>
-                        <DualAmount amount={costSheet.goodsUsd} currency="USD" localCurrency={costSheet.localCurrency} amountLocal={costSheet.goodsLocal} rateSource="This order's USD/MAD rate" />
+                        <DualAmount amount={costSheet.goodsUsd} currency="USD" localCurrency={costSheet.localCurrency} amountLocal={costSheet.goodsLocal} rateSource={`This order's USD/${costSheet.localCurrency} rate`} />
                       </TD>
                     </tr>
                   </TFoot>
@@ -960,9 +972,9 @@ export default async function ShipmentDetailPage({ params }: { params: Promise<{
                             amount={dec(inv.amount)}
                             currency={inv.currency}
                             localCurrency={local}
-                            rateLocalPerUsd={inv.currency === local ? poRate : dec(inv.rate)}
+                            rateLocalPerUsd={inv.currency === local ? reportRate : dec(inv.rate)}
                             amountUsd={null}
-                            rateSource={inv.currency === local ? MGMT : `This invoice's own rate, ${formatDate(inv.invoiceDate)}`}
+                            rateSource={inv.currency === local ? REPORT : `This invoice's own rate, ${formatDate(inv.invoiceDate)}`}
                             primaryClassName="font-normal"
                           />
                           {partOfInvoice ? (
@@ -1019,9 +1031,9 @@ export default async function ShipmentDetailPage({ params }: { params: Promise<{
                         amount={salesLocal}
                         currency={local}
                         localCurrency={local}
-                        rateLocalPerUsd={customerSalesLocalOnly ? poRate : null}
+                        rateLocalPerUsd={customerSalesLocalOnly ? reportRate : null}
                         amountUsd={customerSalesLocalOnly ? null : salesUsd}
-                        rateSource={customerSalesLocalOnly ? MGMT : 'Each invoice at its own rate'}
+                        rateSource={customerSalesLocalOnly ? REPORT : 'Each invoice at its own rate'}
                       />
                     </TD>
                     <TD colSpan={2} />
@@ -1147,7 +1159,8 @@ export default async function ShipmentDetailPage({ params }: { params: Promise<{
         <CardHeader>
           <CardTitle id="kg-loss" className="scroll-mt-24">KG Loss Records</CardTitle>
           <CardDescription>
-            Weight lost from this shipment&rsquo;s stock — moisture, drying, handling. Out of stock and into KG Loss Expense at each batch&rsquo;s landed cost; never a sale.
+            Weight lost from this shipment&rsquo;s stock — moisture, drying, handling. Out of stock and into the
+            shipment&rsquo;s expenses at its average landed cost per KG; never a sale.
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -1185,7 +1198,7 @@ export default async function ShipmentDetailPage({ params }: { params: Promise<{
                         <TD>{l.containerNumber ?? '—'}</TD>
                         <TD>{l.warehouseName}</TD>
                         <TD numeric>{formatQuantityKg(l.quantityKg)}</TD>
-                        {showCost ? <TD numeric>{l.costPerKgLocal.toFixed(4)}</TD> : null}
+                        {showCost ? <TD numeric>{formatMoney(l.costPerKgLocal, local)}</TD> : null}
                         {showCost ? <TD numeric>{formatMoney(l.amountLocal, local)}</TD> : null}
                         <TD>
                           {KG_LOSS_REASON_LABELS[l.reason]}
@@ -1217,7 +1230,7 @@ export default async function ShipmentDetailPage({ params }: { params: Promise<{
                 {postedLosses.length ? (
                   <TFoot>
                     <tr>
-                      <TD colSpan={5}>Total KG loss</TD>
+                      <TD colSpan={5}>Total shipment loss</TD>
                       <TD numeric data-testid="kg-loss-records-total-kg">{formatQuantityKg(stockFigures.lostKg)}</TD>
                       {showCost ? <TD /> : null}
                       {showCost ? (

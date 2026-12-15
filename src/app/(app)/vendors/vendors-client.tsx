@@ -24,6 +24,7 @@ export type VendorRow = {
   address: string | null;
   bankDetails: string | null;
   notes: string | null;
+  isRoaster: boolean;
   primaryCurrency: string;
   outstandingUsd: number;
   outstandingLabel: string;
@@ -48,6 +49,8 @@ const FIELDS = (localCurrency: string, keep?: string): FieldSpec[] => [
     options: currencyOptions(localCurrency, { keep }),
     hint: 'Overseas coffee suppliers are normally carried in USD for both companies.',
   },
+
+  { kind: 'checkbox', name: 'isRoaster', label: 'Roaster', hint: 'A roasting company: offered when green coffee is sent for roasting.', full: true },
 
   { kind: 'section', title: 'Contact' },
   { kind: 'text', name: 'contactPerson', label: 'Contact person' },
@@ -98,7 +101,7 @@ export function VendorsClient({
       cell: (r) => (
         <span>
           <span className="block font-medium">{r.vendorName}</span>
-          
+          {r.isRoaster ? <Badge tone="info">Roaster</Badge> : null}
         </span>
       ),
     },
@@ -229,6 +232,7 @@ export function VendorsClient({
         data={rows}
           filters={[
             { id: 'status', label: 'Status', value: (r) => r.status },
+            { id: 'role', label: 'Role', value: (r) => (r.isRoaster ? 'Roaster' : 'Supplier') },
             { id: 'currency', label: 'Currency', value: (r) => r.primaryCurrency },
             { id: 'country', label: 'Country', value: (r) => r.country },
           ]}

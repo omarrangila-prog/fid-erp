@@ -11,6 +11,7 @@ import { ExportLinks } from '@/components/shared/export-links';
 import { exportHref } from '@/components/shared/excel-link';
 import { ReportShareButton } from '@/components/share/report-share-button';
 import { PrintHeader } from '@/components/shared/print-header';
+import { SharedRateNote } from '@/components/shared/shared-rate-note';
 import { Card, CardContent } from '@/components/ui/card';
 import { EmptyState } from '@/components/ui/feedback';
 import { StatementHeader, FavouriteStar } from '@/components/reports/report-statement';
@@ -30,7 +31,7 @@ export default async function BalancesPage({ searchParams }: { searchParams: Pro
   const rows = suppliers ? await getVendorBalances(user.activeCompany.id) : await getCustomerBalances(user.activeCompany.id);
   const title = suppliers ? 'Supplier Balance Summary' : 'Customer Balance Summary';
   const currencies = [...new Set(rows.map((r) => r.currency))].sort();
-  // Customers of Morocco and Pakistan owe local money: its dollars at the purchase orders' average rate.
+  // Customers of Morocco and Pakistan owe local money: its dollars at the shared PO rate.
   const usdRate = suppliers ? null : await getReportUsdRate(user.activeCompany.id);
   const totalUsd = rows.reduce((a, r) => a.plus(usdRate && r.currency === user.activeCompany.localCurrency ? r.balance.dividedBy(usdRate) : r.balanceUsd), new Decimal(0));
 
@@ -103,6 +104,7 @@ export default async function BalancesPage({ searchParams }: { searchParams: Pro
           </CardContent>
         </Card>
       )}
+      <SharedRateNote rate={usdRate} currency={user.activeCompany.localCurrency} />
     </div>
   );
 }

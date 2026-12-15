@@ -15,11 +15,15 @@ export function useClientKey(): () => string {
   const key = React.useRef<string | null>(null);
   return React.useCallback(() => {
     if (!key.current) {
-      key.current =
-        typeof crypto !== 'undefined' && 'randomUUID' in crypto
-          ? crypto.randomUUID()
-          : `${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+      key.current = newClientKey();
     }
     return key.current;
   }, []);
+}
+
+/** A fresh key, for a dialog that stays mounted and is opened more than once. */
+export function newClientKey(): string {
+  return typeof crypto !== 'undefined' && 'randomUUID' in crypto
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
 }

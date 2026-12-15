@@ -1,5 +1,6 @@
 import Link from 'next/link';
 import { getShipmentProfitability, getShipmentExpensesByCategory, type ShipmentProfitability } from '@/lib/services/profitability';
+import { getReportUsdRate, reportUsd, sharedRateNote } from '@/lib/services/management-fx';
 import { getShipmentOrdinals, shipmentOrdinalLabel } from '@/lib/services/shipment';
 import { Decimal, dec, sum } from '@/lib/money';
 import { formatMoney, formatQuantityKg, formatPercent, formatDate } from '@/lib/format';
@@ -24,7 +25,8 @@ export async function ProfitabilityStatement({
   /** Narrow the columns to one order's shipments. */
   contractId?: string;
 }) {
-  const [all, ordinals, expensesByShipment] = await Promise.all([
+  const [usdRate, all, ordinals, expensesByShipment] = await Promise.all([
+    getReportUsdRate(companyId),
     getShipmentProfitability({ companyId }),
     getShipmentOrdinals(companyId),
     getShipmentExpensesByCategory({ companyId }),
@@ -61,7 +63,10 @@ export async function ProfitabilityStatement({
     ),
   ].sort();
   const categoryAmount = (shipmentId: string, category: string) =>
-    dec((expensesByShipment.get(shipmentId) ?? []).find((e) => e.capitalised && e.category === category)?.amountUsd ?? 0);
+    {
+    const e = (expensesByShipment.get(shipmentId) ?? []).find((x) => x.capitalised && x.category === category);
+    return e ? reportUsd(e.amountLocal, e.amountUsd, usdRate) : dec(0);
+  };
 
   type Measure = {
     key: string;
@@ -84,7 +89,8 @@ export async function ProfitabilityStatement({
     { key: 'purchasedKg', label: 'Purchased', of: (r) => r.purchaseQuantityKg, kind: 'kg', group: 'Quantity' },
     { key: 'receivedKg', label: 'Received', of: (r) => r.receivedQuantityKg, kind: 'kg' },
     { key: 'soldKg', label: 'Sold', of: (r) => r.soldQuantityKg, kind: 'kg' },
-    { key: 'remainingKg', label: 'Remaining stock (purchased less sold)', of: (r) => r.remainingQuantityKg, kind: 'kg' },
+    { key: 'lostKg', label: 'Confirmed loss', of: (r) => r.lostQuantityKg, kind: 'kg' },
+    { key: 'remainingKg', label: 'Remaining stock (purchased less sold and lost)', of: (r) => r.remainingQuantityKg, kind: 'kg' },
     { key: 'onHandKg', label: 'Remaining available for sale', of: (r) => r.onHandQuantityKg, kind: 'kg', group: 'Goods in hand — at cost, not profit' },
     { key: 'closingValueLocal', label: `Remaining inventory value (${local})`, of: (r) => r.closingStockValueLocal, kind: 'local', emphasis: 'strong' },
     { key: 'closingValue', label: 'Remaining inventory value (USD)', of: (r) => r.closingStockValueUsd, kind: 'usd' },
@@ -129,11 +135,15 @@ export async function ProfitabilityStatement({
     { key: 'cogsUsd', label: 'Cost of goods sold', of: (r) => r.allocatedLandedCostUsd, kind: 'usd' },
     { key: 'grossUsd', label: 'Gross profit on sold goods', of: (r) => r.grossProfitUsd, kind: 'usd', emphasis: 'strong', tone: 'profit' },
     { key: 'otherUsd', label: 'Other shipment costs', of: (r) => r.otherCostsUsd, kind: 'usd' },
-    { key: 'kgLossUsd', label: 'KG loss expense', of: (r) => r.kgLossUsd, kind: 'usd' },
+    { key: 'kgLossUsd', label: 'Shipment Loss', of: (r) => r.kgLossUsd, kind: 'usd' },
+    { key: 'totalExpensesUsd', label: 'Total expenses (shipment loss included)', of: (r) => r.totalExpensesUsd, kind: 'usd', emphasis: 'strong' },
     { key: 'netUsd', label: 'Net profit — to date until closed', of: (r) => r.netProfitUsd, kind: 'usd', emphasis: 'strong', tone: 'profit' },
     { key: 'revenueLocal', label: `Sales revenue (${local})`, of: (r) => r.salesRevenueLocal, kind: 'local' },
     { key: 'cogsLocal', label: `Cost of goods sold (${local})`, of: (r) => r.allocatedLandedCostLocal, kind: 'local' },
     { key: 'grossLocal', label: `Gross profit on sold goods (${local})`, of: (r) => r.grossProfitLocal, kind: 'local', emphasis: 'strong', tone: 'profit' },
+    { key: 'otherLocal', label: `Other shipment costs (${local})`, of: (r) => r.otherCostsLocal, kind: 'local' },
+    { key: 'kgLossLocal', label: `Shipment Loss (${local})`, of: (r) => r.kgLossLocal, kind: 'local' },
+    { key: 'totalExpensesLocal', label: `Total expenses (${local})`, of: (r) => r.totalExpensesLocal, kind: 'local', emphasis: 'strong' },
     { key: 'netLocal', label: `Net profit — to date until closed (${local})`, of: (r) => r.netProfitLocal, kind: 'local', emphasis: 'strong', tone: 'profit' },
     {
       key: 'finalLocal',
@@ -212,7 +222,8 @@ export async function ProfitabilityStatement({
         <CardTitle>Shipment profitability statement</CardTitle>
         <CardDescription>
           One column per shipment, with a total on the right. Local figures use each order&rsquo;s contract rate for cost and
-          each invoice&rsquo;s rate for sales; margins in the total column are recomputed from the totals.
+          each invoice&rsquo;s rate for sales; margins in the total column are recomputed from the totals.{' '}
+          {sharedRateNote(usdRate, local)} {usdRate ? 'Purchase cost in USD is what the supplier is paid, at each order’s own rate.' : ''}
         </CardDescription>
       </CardHeader>
       <CardContent className="px-0 pb-0">

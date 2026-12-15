@@ -10,6 +10,7 @@ import { Badge } from '@/components/ui/badge';
 import { PrintButton } from '@/components/shared/print-button';
 import { ReportShareButton } from '@/components/share/report-share-button';
 import { PrintHeader } from '@/components/shared/print-header';
+import { getReportUsdRate, sharedRateNote } from '@/lib/services/management-fx';
 import { cn } from '@/lib/utils';
 
 export const metadata: Metadata = { title: 'Business Overview' };
@@ -31,6 +32,8 @@ export default async function BusinessOverviewPage() {
     showCost: can(user, PERMISSIONS.PURCHASE_COST_VIEW),
     showProfit: can(user, PERMISSIONS.PROFITS_VIEW),
   });
+
+  const usdRate = await getReportUsdRate(user.activeCompany.id);
 
   return (
     <div className="space-y-6">
@@ -63,6 +66,7 @@ export default async function BusinessOverviewPage() {
         <Card key={section.title}>
           <CardHeader>
             <CardTitle>{section.title}</CardTitle>
+            {usdRate && section.title === 'Trading result' ? <p className="text-xs text-ink-subtle">{sharedRateNote(usdRate, user.activeCompany.localCurrency)}</p> : null}
           </CardHeader>
           <CardContent>
             <dl className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">

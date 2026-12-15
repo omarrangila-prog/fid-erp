@@ -400,13 +400,22 @@ export async function quickCreateVendorAction(
         primaryCurrency: currencyCode,
         country: optionalText(100),
         phone: optionalText(40),
+        /** Opened from a Roaster picker. */
+        isRoaster: z.literal('true').optional(),
       })
       .parse(JSON.parse(payload) as unknown);
 
     const existing = await prisma.vendor.findFirst({
       where: { companyId, vendorName: { equals: input.vendorName, mode: 'insensitive' } },
-      select: { id: true, vendorName: true },
+      select: { id: true, vendorName: true, vendorCode: true, primaryCurrency: true, status: true },
     });
+    if (existing && input.isRoaster && existing.status === 'ACTIVE') {
+      // Already known as a supplier: the same record takes the roaster role, so one company keeps one ledger.
+      await prisma.vendor.update({ where: { id: existing.id }, data: { isRoaster: true } });
+      revalidatePath('/vendors');
+      revalidatePath('/roasting', 'layout');
+      return { id: existing.id, name: existing.vendorName, code: existing.vendorCode, currency: existing.primaryCurrency };
+    }
     if (existing) {
       throw new ConflictError(`${existing.vendorName} is already on the supplier list.`);
     }
@@ -430,6 +439,7 @@ export async function quickCreateVendorAction(
         primaryCurrency: input.primaryCurrency.toUpperCase(),
         country: input.country ?? null,
         phone: input.phone ?? null,
+        isRoaster: Boolean(input.isRoaster),
       },
       select: { id: true, vendorName: true, vendorCode: true, primaryCurrency: true },
     });
@@ -450,6 +460,7 @@ export async function quickCreateVendorAction(
     );
 
     revalidatePath('/vendors');
+    revalidatePath('/roasting', 'layout');
     revalidatePath('/finance/expenses');
     revalidatePath('/finance/expenses/new');
     revalidatePath('/finance/payments');
@@ -462,6 +473,11 @@ export async function quickCreateVendorAction(
       currency: vendor.primaryCurrency,
     };
   });
+}
+
+/** The same record with the roaster role: a company already on the supplier list takes it on. */
+export async function quickCreateRoasterAction(payload: string) {
+  return quickCreateVendorAction(JSON.stringify({ ...(JSON.parse(payload) as Record<string, unknown>), isRoaster: 'true' }));
 }
 
 export async function saveVendorAction(id: string | null, _prev: MasterFormState, formData: FormData) {

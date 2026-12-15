@@ -165,15 +165,12 @@ function revalidatePurchaseCosting(contractId: string) {
     '/inventory',
     '/profitability',
     '/finance/payables',
-    '/reports/shipment-cost',
-    '/reports/inventory-valuation',
-    '/reports/trial-balance',
-    '/reports/financial-position',
-    '/reports/balance-sheet',
     '/dashboard',
   ]) {
     revalidatePath(path);
   }
+  // The shared PO rate reads every order, so a new or edited one moves every report.
+  revalidatePath('/reports', 'layout');
   revalidatePath('/shipments/[id]', 'page');
   revalidatePath('/inventory/items/[id]', 'page');
 }
@@ -183,10 +180,7 @@ export async function postPurchaseContractAction(id: string): Promise<ActionResu
     const user = await requirePermission(PERMISSIONS.PURCHASES_APPROVE);
     scheduleInventorySplit(user, 'a purchase order');
     await postPurchaseContract({ id, companyId: user.activeCompany.id, userId: user.id });
-    revalidatePath('/purchases');
-    revalidatePath(`/purchases/${id}`);
-    revalidatePath('/shipments');
-    revalidatePath('/dashboard');
+    revalidatePurchaseCosting(id);
     return { ok: true, data: undefined };
   } catch (error) {
     return fail(error);
@@ -198,12 +192,9 @@ export async function reversePurchaseContractAction(id: string, reason: string):
     const user = await requirePermission(PERMISSIONS.PURCHASES_REVERSE);
     scheduleInventorySplit(user, 'a reversed purchase order');
     await reversePurchaseContract({ id, companyId: user.activeCompany.id, userId: user.id, reason });
-    revalidatePath('/purchases');
-    revalidatePath(`/purchases/${id}`);
-    // A deleted order's shipment leaves the loading sheet and the shipment list too.
+    revalidatePurchaseCosting(id);
+    // A deleted order's shipment leaves the loading sheet too.
     revalidatePath('/loading');
-    revalidatePath('/shipments');
-    revalidatePath('/dashboard');
     return { ok: true, data: undefined };
   } catch (error) {
     return fail(error);

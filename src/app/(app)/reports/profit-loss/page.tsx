@@ -1,13 +1,14 @@
 import type { Metadata } from 'next';
-import { getReportUsdRate, reportUsd } from '@/lib/services/management-fx';
+import { getReportUsdRate, reportUsd, sharedRateNote } from '@/lib/services/management-fx';
 import { requirePageAccess } from '@/lib/auth/guards';
 import { PERMISSIONS } from '@/lib/constants';
 import { getProfitAndLossByColumns, type PnlLine, type ProfitAndLoss } from '@/lib/services/reports';
 import { formatMoney, formatDate, formatPercent, formatQuantityKg, companyToday, dayParam } from '@/lib/format';
-import { Decimal, dec, toMoney } from '@/lib/money';
+import { Decimal, dec } from '@/lib/money';
 import { PageHeader } from '@/components/shared/page-header';
 import { FilterApply, FilterBar, FilterCell, FilterSelect } from '@/components/shared/filter-bar';
 import { getCostOfSalesBreakdown } from '@/lib/services/cost-of-sales-breakdown';
+import { listKgLosses } from '@/lib/services/kg-loss';
 import { getGreenRoastedGrossProfit } from '@/lib/services/roasting';
 import { DateRangePicker } from '@/components/shared/date-range';
 import { Card, CardContent } from '@/components/ui/card';
@@ -54,7 +55,7 @@ export default async function ProfitLossPage({
   const query = await searchParams;
   const user = await requirePageAccess(PERMISSIONS.ACCOUNTING_VIEW);
   const local = user.activeCompany.localCurrency;
-  // Morocco and Pakistan: dollars at the purchase orders' average rate, as on the dashboard.
+  // Morocco and Pakistan: every dollar at the shared PO rate, as on every report.
   const usdRate = await getReportUsdRate(user.activeCompany.id);
 
   const fromDate = dayParam(query.from) ?? startOfYear();
@@ -83,7 +84,7 @@ export default async function ProfitLossPage({
   // shipment expense on the coffee sold. Shown on the single-column statement.
   // `compare` is 'none' when off — a string, so it is compared, not tested for truth.
   const single = columnsBy === 'total' && compare === 'none';
-  const [breakdown, cogsAccount, soldToDate, recorded, kgLossAccount] = await Promise.all([
+  const [breakdown, cogsAccount, soldToDate, recorded, kgLossAccount, losses] = await Promise.all([
     single ? getCostOfSalesBreakdown({ companyId, from: fromDate, to: toDate }) : Promise.resolve(null),
     prisma.account.findFirst({ where: { companyId, systemKey: 'COST_OF_GOODS_SOLD' }, select: { id: true } }),
     // Every shipment expense recorded to the end date, and how much of it has
@@ -96,6 +97,8 @@ export default async function ProfitLossPage({
         })
       : Promise.resolve(null),
     prisma.account.findFirst({ where: { companyId, systemKey: 'KG_LOSS_EXPENSE' }, select: { id: true } }),
+    // The shipments' own losses, the one calculation their pages show (kg-loss.ts).
+    single ? listKgLosses({ companyId, from: fromDate, to: toDate }) : Promise.resolve([]),
   ]);
   // Green coffee and roasted coffee apart (roasting.ts), shown once anything roasted has sold.
   const productSplit = single ? await getGreenRoastedGrossProfit({ companyId, from: fromDate, to: toDate }) : null;
@@ -114,22 +117,15 @@ export default async function ProfitLossPage({
     ...(before ? [compare === 'year' ? 'Previous year' : 'Previous period', 'Change', '% change'] : []),
   ];
 
-  // The company's own currency first — the ledgers' figures — and the USD equivalent under it, each
-  // transaction at its own rate: never the other way round.
-  // `own`: the figure's dollars are its own, not the local figure ÷ the
-  // average rate. Sales are (client, 9 Dec): each invoice's dollars at the
-  // rate locked from its purchase orders, the same as the Sales list.
-  type Pair = { local: Decimal; usd: Decimal; own?: boolean };
+  // The company's own currency first — the ledgers' figures — and the USD equivalent under it: the
+  // same figure ÷ the shared PO rate on every line, sales included (client, 15 Dec), so the USD
+  // statement adds up as the local one does. Dubai: the books' own dollars.
+  type Pair = { local: Decimal; usd: Decimal };
   const money = (value: Pair, muted = false): StatementCell => ({
     value: formatMoney(value.local, local),
-    secondary: `≈ ${formatMoney(value.own ? toMoney(value.usd) : reportUsd(value.local, value.usd, usdRate), 'USD')}`,
+    secondary: `≈ ${formatMoney(reportUsd(value.local, value.usd, usdRate), 'USD')}`,
     muted,
   });
-  /** A figure that includes the sales: the sales at their invoices' dollars, the rest ÷ the average rate. */
-  const withSales = (p: ProfitAndLoss, value: Pair): Pair =>
-    usdRate
-      ? { local: value.local, usd: p.totals.revenueUsd.plus(reportUsd(value.local.minus(p.totals.revenueLocal), dec(0), usdRate)), own: true }
-      : value;
   const changeCells = (now: Pair, then: Pair): StatementCell[] => {
     const delta = now.local.minus(then.local);
     const pct = then.local.isZero() ? null : delta.dividedBy(then.local.abs()).times(100);
@@ -141,7 +137,7 @@ export default async function ProfitLossPage({
   };
 
   /** One statement section from the matching group on each column's statement. */
-  const section = (key: string, title: string, pick: (p: ProfitAndLoss) => PnlLine[], totalOf: (p: ProfitAndLoss) => Pair, totalLabel: string, ownUsd = false): StatementSectionData => {
+  const section = (key: string, title: string, pick: (p: ProfitAndLoss) => PnlLine[], totalOf: (p: ProfitAndLoss) => Pair, totalLabel: string): StatementSectionData => {
     // Union of accounts across every column, in the order the total statement lists them.
     const ordered = new Map<string, PnlLine>();
     for (const line of pick(total)) ordered.set(line.accountId, line);
@@ -150,7 +146,7 @@ export default async function ProfitLossPage({
 
     const amountIn = (p: ProfitAndLoss | null, accountId: string): Pair => {
       const line = p ? pick(p).find((l) => l.accountId === accountId) : undefined;
-      return { local: dec(line?.amountLocal ?? 0), usd: dec(line?.amountUsd ?? 0), own: ownUsd };
+      return { local: dec(line?.amountLocal ?? 0), usd: dec(line?.amountUsd ?? 0) };
     };
     // Zero in the books' currency is nothing to show, whatever crumb of USD equivalent is left.
     const isZero = (v: Pair) => v.local.isZero();
@@ -198,15 +194,33 @@ export default async function ProfitLossPage({
   const plusPair = (x: Pair, y: Pair): Pair => ({ local: x.local.plus(y.local), usd: x.usd.plus(y.usd) });
   const minusPair = (x: Pair, y: Pair): Pair => ({ local: x.local.minus(y.local), usd: x.usd.minus(y.usd) });
 
-  const salesSection = section('income', 'Sales', (p) => p.revenue, (p) => ({ local: p.totals.revenueLocal, usd: p.totals.revenueUsd, own: true }), 'Total Sales', true);
+  const salesSection = section('income', 'Sales', (p) => p.revenue, (p) => ({ local: p.totals.revenueLocal, usd: p.totals.revenueUsd }), 'Total Sales');
   // Sales opens the sales list — never an invoice.
   salesSection.lines = salesSection.lines.map((l) => ({ ...l, href: `/reports/sales?from=${from}&to=${to}` }));
   const cogsSection = section('cogs', 'Cost of Goods Sold (COGS)', (p) => p.costOfSales, (p) => ({ local: p.totals.costOfSalesLocal, usd: p.totals.costOfSalesUsd }), 'Total Cost of Goods Sold');
   const generalSection = section('general', 'General Expenses', (p) => p.operatingExpenses, (p) => ({ local: p.totals.operatingExpensesLocal, usd: p.totals.operatingExpensesUsd }), 'Total General Expenses');
-  // KG Loss Expense opens its breakdown — every loss, batch by batch — not the bare ledger.
-  generalSection.lines = generalSection.lines.map((l) =>
-    l.key === kgLossAccount?.id ? { ...l, label: 'Total KG Loss Expense', href: `/reports/kg-loss?from=${from}&to=${to}` } : l,
-  );
+  /*
+   * Shipment Loss: its own line, with the KG, and part of the Expenses total —
+   * so it reduces net profit once. The KG and the value are the shipments' own
+   * (kg-loss.ts). Where the ledger's line for the dates differs (a shipment
+   * cost posted later, or the value not yet restated) that difference is a
+   * line of its own, so the total is still the ledger's. It opens every loss.
+   */
+  const lossHref = `/reports/kg-loss?from=${from}&to=${to}`;
+  const lostKg = losses.reduce((t, l) => t.plus(l.quantityKg), dec(0));
+  const lossValue: Pair = { local: losses.reduce((t, l) => t.plus(l.amountLocal), dec(0)), usd: losses.reduce((t, l) => t.plus(l.amountUsd), dec(0)) };
+  // Open, so the client sees what was lost without a click.
+  generalSection.defaultOpen = !lostKg.isZero();
+  generalSection.lines = generalSection.lines.flatMap((l): StatementLine[] => {
+    if (l.key !== kgLossAccount?.id) return [l];
+    if (!single) return [{ ...l, label: 'Shipment Loss', href: lossHref }];
+    const ledgerLine = total.operatingExpenses.find((x) => x.accountId === kgLossAccount.id);
+    const gap: Pair = { local: dec(ledgerLine?.amountLocal ?? 0).minus(lossValue.local), usd: dec(ledgerLine?.amountUsd ?? 0).minus(lossValue.usd) };
+    return [
+      { ...l, label: `Shipment Loss — ${formatQuantityKg(lostKg)}`, href: lossHref, cells: [money(lossValue)] },
+      ...(gap.local.abs().greaterThanOrEqualTo('0.01') ? [{ ...l, key: 'loss-timing', label: 'Shipment loss: difference between the books and the shipment costing', cells: [money(gap)] }] : []),
+    ];
+  });
 
   let shipmentExpenses: Pair = zeroPair;
   let shipmentSection: StatementSectionData | null = null;
@@ -267,7 +281,7 @@ export default async function ProfitLossPage({
   }
   const generalTotal: Pair = { local: total.totals.operatingExpensesLocal, usd: total.totals.operatingExpensesUsd };
   if (pdfView) {
-    generalSection.groupHeader = { label: 'Expenses', cells: [money(generalTotal)], testId: 'pnl-expenses-total' };
+    generalSection.groupHeader = { label: lostKg.isZero() ? 'Expenses' : 'Total Expenses (shipment loss included)', cells: [money(generalTotal)], testId: 'pnl-expenses-total' };
     generalSection.nested = true;
   } else {
     generalSection.title = 'Expenses';
@@ -296,7 +310,7 @@ export default async function ProfitLossPage({
     ],
   });
   // Sales less the landed cost of the coffee sold: the ledger's own figure.
-  const grossOf = (p: ProfitAndLoss): Pair => withSales(p, { local: p.totals.grossProfitLocal, usd: p.totals.grossProfitUsd });
+  const grossOf = (p: ProfitAndLoss): Pair => ({ local: p.totals.grossProfitLocal, usd: p.totals.grossProfitUsd });
   const grossTotal = grossOf(total);
   const periodLabel = `${formatDate(fromDate)} – ${formatDate(toDate)}`;
 
@@ -381,7 +395,7 @@ export default async function ProfitLossPage({
             sections={sections}
             grandTotals={[
               grand('Gross Profit', grossOf, 'cogs', 'strong', { hint: 'Sales less Cost of Goods Sold (purchase cost + shipment fees of the coffee sold)', testId: 'pnl-gross' }),
-              grand('Net Profit / Loss', (p) => withSales(p, { local: p.totals.netProfitLocal, usd: p.totals.netProfitUsd }), sections[sections.length - 1].key, 'final', {
+              grand('Net Profit / Loss', (p) => ({ local: p.totals.netProfitLocal, usd: p.totals.netProfitUsd }), sections[sections.length - 1].key, 'final', {
                 href: pdfView ? `/reports/profit-loss/shipments?from=${from}&to=${to}` : undefined,
                 hint: pdfView ? 'Gross Profit less Expenses — click for the profit of each shipment' : undefined,
                 testId: 'pnl-net',
@@ -393,7 +407,7 @@ export default async function ProfitLossPage({
             {formatPercent(total.totals.revenueLocal.isZero() ? dec(0) : total.totals.netProfitLocal.dividedBy(total.totals.revenueLocal).times(100))}, both in {local}. Figures in {local}, the currency the books
             are kept in.{' '}
             {usdRate
-              ? `The ≈ USD under Sales is the invoices' own dollars, each invoice at the rate locked from its purchase orders (the same as the Sales list); every other ≈ USD is the ${local} figure ÷ ${usdRate.toFixed(4)}, the purchase orders' average rate. Gross and Net Profit in USD are the sales' dollars less the rest at that rate.`
+              ? sharedRateNote(usdRate, local)
               : 'The ≈ USD under each is the company’s dollar books, every transaction at its own rate.'}{' '}
             Every figure comes from posted journal lines.
           </p>
@@ -479,7 +493,7 @@ function ScopedStatement({ p, local, company, period, usdRate }: { p: ScopedPnl;
         <div className="overflow-x-auto" data-wide-sheet>
           <table className="data-grid grid-framed w-full min-w-[22rem] text-sm" data-testid="scoped-pnl">
             <tbody>
-              {row('Sales / Revenue', p.revenue, { testId: 'scoped-revenue' })}
+              {row(p.roasted ? 'Sales / Revenue — green coffee' : 'Sales / Revenue', p.revenue, { testId: 'scoped-revenue' })}
               {row('Cost of Goods Sold', p.cogs, { less: true, testId: 'scoped-cogs' })}
               {row('of which purchase cost of the coffee sold', { local: p.cogs.local.minus(p.shipmentExpenses.local), usd: p.cogs.usd && p.shipmentExpenses.usd ? p.cogs.usd.minus(p.shipmentExpenses.usd) : null }, { part: true })}
               {row('of which shipment fees on the coffee sold', p.shipmentExpenses, { part: true, testId: 'scoped-shipment-expenses' })}
@@ -488,16 +502,27 @@ function ScopedStatement({ p, local, company, period, usdRate }: { p: ScopedPnl;
                 <td className="px-3 py-1.5 text-left text-ink-muted">Gross margin</td>
                 <td className="tnum px-3 py-1.5 text-right">{p.grossMarginPct ? formatPercent(p.grossMarginPct) : '—'}</td>
               </tr>
-              {p.periodCosts ? row('Other expenses allocated to the shipment', p.periodCosts, { less: true }) : null}
-              {p.kgLoss ? row('KG Loss Expense', p.kgLoss, { less: true, testId: 'scoped-kg-loss' }) : null}
-              {p.allocatedOverhead ? row('Allocated company overhead (management)', p.allocatedOverhead, { less: true }) : null}
-              {p.netProfit ? row('Net Profit / Loss', p.netProfit, { final: true, testId: 'scoped-net' }) : null}
+              {p.totalExpenses ? row('Total expenses', p.totalExpenses, { less: true, testId: 'scoped-total-expenses' }) : null}
+              {p.totalExpenses && p.periodCosts ? row('of which other expenses booked to the shipment', p.periodCosts, { part: true }) : null}
+              {p.kgLoss ? row(`of which Shipment Loss — ${formatQuantityKg(p.lostKg ?? dec(0))}`, p.kgLoss, { part: true, testId: 'scoped-kg-loss' }) : null}
+              {p.netProfit ? row(p.roasted ? 'Net Profit / Loss — green coffee' : 'Net Profit / Loss', p.netProfit, { final: !p.roasted, strong: Boolean(p.roasted), testId: 'scoped-net' }) : null}
               {p.netProfit ? (
                 <tr>
                   <td className="px-3 py-1.5 text-left text-ink-muted">Net margin</td>
                   <td className="tnum px-3 py-1.5 text-right">{p.netMarginPct ? formatPercent(p.netMarginPct) : '—'}</td>
                 </tr>
               ) : null}
+              {p.roasted ? (
+                <>
+                  {row(`Roasted coffee sales — ${formatQuantityKg(p.roasted.soldKg)}`, p.roasted.revenue, { testId: 'scoped-roasted-revenue' })}
+                  {row('Cost of the roasted coffee sold (green coffee + roasting bill)', p.roasted.cogs, { less: true, testId: 'scoped-roasted-cogs' })}
+                  {p.roasted.abnormalLoss ? row('Abnormal roasting loss', p.roasted.abnormalLoss, { less: true }) : null}
+                  {row('Profit — roasted coffee', p.roasted.profit, { strong: true, testId: 'scoped-roasted-profit' })}
+                  {row('Whole shipment — green + roasted', p.roasted.shipmentTotal, { final: true, testId: 'scoped-shipment-total' })}
+                </>
+              ) : null}
+              {p.allocatedOverhead ? row('Allocated company overhead (management, not in the books)', p.allocatedOverhead, { less: true }) : null}
+              {p.profitAfterOverhead ? row('Profit after allocated overhead', p.profitAfterOverhead, { strong: true }) : null}
               <tr>
                 <td className="px-3 py-1.5 text-left text-ink-muted">Company operating expenses in the period — unallocated, not deducted above</td>
                 <td className="tnum px-3 py-1.5 text-right text-ink-muted">{formatMoney(p.unallocatedCompanyExpensesLocal, local)}</td>

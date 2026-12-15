@@ -8,6 +8,7 @@ import { Dialog, DialogContent, DialogFooter, DialogTrigger, DialogClose } from 
 import { Button } from '@/components/ui/button';
 import { Input, Select, Textarea } from '@/components/ui/input';
 import { Field } from '@/components/ui/field';
+import { newClientKey } from '@/lib/use-client-key';
 import { KG_LOSS_REASON_LABELS } from '@/lib/constants';
 import { recordKgLossAction, updateKgLossAction, deleteKgLossAction } from '@/server/actions/kg-loss-actions';
 
@@ -56,6 +57,8 @@ export function RecordKgLossButton({
   const [reason, setReason] = React.useState<Reason>('MOISTURE_LOSS');
   const [remarks, setRemarks] = React.useState('');
   const [pending, startTransition] = React.useTransition();
+  // One key per opened dialog: a retry of the same loss is recorded once.
+  const submission = React.useRef<string | null>(null);
   const key = (c: KgLossChoice) => `${c.batchId}:${c.warehouseId}`;
 
   const lines = choices
@@ -75,6 +78,7 @@ export function RecordKgLossButton({
   const totalAmount = lines.reduce((t, l) => t + (validKg(l.value) && l.c.costPerKgLocal ? previewTotal(l.value, l.c.costPerKgLocal) : 0), 0);
 
   const reset = () => {
+    submission.current = null;
     setQty({});
     setLineRemarks({});
     setDate(today);
@@ -84,8 +88,11 @@ export function RecordKgLossButton({
 
   const save = () => {
     if (lines.length === 0 || errors.length > 0 || !date) return;
+    submission.current ??= newClientKey();
+    const clientKey = submission.current;
     startTransition(async () => {
       const result = await recordKgLossAction({
+        clientKey,
         shipmentId,
         lossDate: date,
         reason,
@@ -196,7 +203,7 @@ export function RecordKgLossButton({
                             data-testid={`kg-loss-qty-${c.batchNumber}`}
                           />
                         </td>
-                        {showCost ? <td className="tnum px-3 py-2 text-right text-ink-muted">{c.costPerKgLocal ? Number(c.costPerKgLocal).toFixed(4) : '—'}</td> : null}
+                        {showCost ? <td className="tnum px-3 py-2 text-right text-ink-muted">{c.costPerKgLocal ? fmtMoney(Number(c.costPerKgLocal), currency) : '—'}</td> : null}
                         {showCost ? (
                           <td className="tnum px-3 py-2 text-right">{ok && c.costPerKgLocal ? fmtMoney(previewTotal(value, c.costPerKgLocal), currency) : '—'}</td>
                         ) : null}
@@ -244,7 +251,7 @@ export function RecordKgLossButton({
               </ul>
             ) : null}
             <p className="text-xs text-ink-subtle">
-              Each line is valued at its batch&rsquo;s landed cost per KG — purchase plus the shipment costs added to the coffee — and posted Dr KG Loss Expense / Cr
+              Each line is valued at the shipment&rsquo;s average landed cost per KG — purchase plus the shipment costs added to the coffee — and posted Dr KG Loss Expense / Cr
               Inventory. The KG leave stock; sold KG, revenue and invoices stay as they are.
             </p>
           </div>

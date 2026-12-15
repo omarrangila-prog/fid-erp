@@ -2,6 +2,7 @@ import type { MasterCreateSpec } from '@/components/shared/master-select';
 import { currencyOptions } from '@/lib/company-currencies';
 import {
   quickCreateVendorAction,
+  quickCreateRoasterAction,
   quickCreateCustomerAction,
   quickCreateAgentAction,
   quickCreateWarehouseAction,
@@ -54,6 +55,21 @@ export function vendorCreateSpec(
       hint: `${created.code} · ${created.currency}`,
       keywords: created.code,
     }),
+  };
+}
+
+/** A roasting company: a supplier record with the roaster role, so its bills and payments sit in one ledger. */
+export function roasterCreateSpec(defaultCurrency: string, localCurrency?: string): ReturnType<typeof vendorCreateSpec> {
+  const base = vendorCreateSpec(defaultCurrency, localCurrency);
+  return {
+    ...base,
+    label: '+ Add New Roaster',
+    title: 'Add new roaster',
+    description: 'The name and the currency their bills are in are enough. If the company is already a supplier, the same record becomes a roaster too.',
+    fields: base.fields.map((f) =>
+      f.name === 'vendorName' ? { ...f, label: 'Roaster name' } : f.name === 'primaryCurrency' ? { ...f, hint: 'The currency this roaster’s balance is stated in.' } : f,
+    ),
+    action: quickCreateRoasterAction,
   };
 }
 

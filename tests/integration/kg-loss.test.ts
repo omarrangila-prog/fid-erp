@@ -173,10 +173,11 @@ describe('KG loss — the client example (44.42 + 38.66 KG)', () => {
     expect((await onHand(batchA)).toFixed(3)).toBe('0.000');
     expect((await onHand(batchB)).toFixed(3)).toBe('0.000');
 
-    // Valued at each batch's own landed cost, not an average and not a price.
-    const expected = toMoney(dec('44.42').times(perA)).plus(toMoney(dec('38.66').times(perB)));
-    expect(dec(created[0].amountLocal).toFixed(2)).toBe(toMoney(dec('44.42').times(perA)).toFixed(2));
-    expect(dec(created[1].amountLocal).toFixed(2)).toBe(toMoney(dec('38.66').times(perB)).toFixed(2));
+    // Valued at the shipment's average landed cost per KG, to two decimals (client, 15 Dec): 83.08 KG × that average, whichever container dried out.
+    const average = dec(perA).plus(perB).dividedBy(2).toDecimalPlaces(2); // two containers of the same weight
+    const expected = toMoney(dec('83.08').times(average));
+    expect(dec(created[0].amountLocal).toFixed(2)).toBe(toMoney(dec('44.42').times(average)).toFixed(2));
+    expect(dec(created[1].amountLocal).toFixed(2)).toBe(toMoney(dec('38.66').times(average)).toFixed(2));
     expect(perA.equals(perB)).toBe(false);
     expect((await balanceOf(ACCOUNT_KEYS.KG_LOSS_EXPENSE)).toFixed(2)).toBe(expected.toFixed(2));
     expect(await unbalanced()).toBe(0);

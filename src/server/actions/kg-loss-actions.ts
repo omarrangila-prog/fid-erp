@@ -9,6 +9,7 @@ import { PERMISSIONS } from '@/lib/constants';
 import { calendarDay } from '@/lib/validation/common';
 import { ValidationError } from '@/lib/errors';
 import { KG_LOSS_REASONS, recordKgLosses, reverseKgLoss, updateKgLoss } from '@/lib/services/kg-loss';
+import { onceForKey } from '@/lib/services/idempotency';
 import { scheduleInventorySplit } from '@/server/inventory-split-hook';
 import { fail, ok, type ActionResult } from '@/server/actions/action-utils';
 
@@ -35,6 +36,7 @@ const reason = z.enum(KG_LOSS_REASONS);
 const remarks = z.string().trim().max(500).optional().nullable();
 
 const recordSchema = z.object({
+  clientKey: z.string().max(64).optional().nullable(),
   shipmentId: z.string().min(1),
   lossDate: day,
   reason,
@@ -53,8 +55,9 @@ function parse<T>(schema: z.ZodType<T>, input: unknown): T {
 }
 
 function refresh() {
-  for (const path of ['/shipments', '/inventory', '/dashboard', '/reports/profit-loss', '/reports/kg-loss', '/profitability', '/journal']) {
-    revalidatePath(path, path === '/shipments' ? 'layout' : 'page');
+  // Every report reads the loss, so all of them; a layout path covers everything under it.
+  for (const path of ['/shipments', '/inventory', '/dashboard', '/reports', '/profitability', '/journal']) {
+    revalidatePath(path, path === '/shipments' || path === '/reports' ? 'layout' : 'page');
   }
 }
 
@@ -63,15 +66,24 @@ export async function recordKgLossAction(input: z.input<typeof recordSchema>): P
     const user = await requirePermission(PERMISSIONS.INVENTORY_ADJUST);
     const data = parse(recordSchema, input);
     assertWarehousesInScope(user, data.lines.map((l) => l.warehouseId));
-    const created = await recordKgLosses({
-      companyId: user.activeCompany.id,
-      userId: user.id,
-      shipmentId: data.shipmentId,
-      lossDate: data.lossDate,
-      reason: data.reason,
-      remarks: data.remarks,
-      lines: data.lines,
+    // Once per opened form: a double click or a retry never takes the KG out twice.
+    const { created: result } = await onceForKey({ companyId: user.activeCompany.id, userId: user.id, scope: 'KG_LOSS', key: data.clientKey }, async () => {
+      const rows = await recordKgLosses({
+        companyId: user.activeCompany.id,
+        userId: user.id,
+        shipmentId: data.shipmentId,
+        lossDate: data.lossDate,
+        reason: data.reason,
+        remarks: data.remarks,
+        lines: data.lines,
+      });
+      return { id: rows[0].id, rows };
     });
+    if (!result) {
+      refresh();
+      return ok({ message: 'Already recorded — this KG loss is in the records once.' });
+    }
+    const created = result.rows;
     scheduleInventorySplit(user, 'kg-loss');
     refresh();
     const totalKg = created.reduce((t, r) => t + Number(r.quantityKg), 0);

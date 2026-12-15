@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, it } from 'vitest';
+import { getReportUsdRate } from '@/lib/services/management-fx';
 import { prisma, resetDatabase, getContext, createMasters, getCashAccount, utcDate } from '../helpers';
 import { createExpense, postExpense } from '@/lib/services/expense';
 import { createPurchaseContract, postPurchaseContract } from '@/lib/services/purchase';
@@ -1092,20 +1093,22 @@ describe('shipment results add up to the company result', () => {
     const profits = await getShipmentProfitability({ companyId });
     const mine = profits.filter((p) => p.contractReference === 'ICUL/FID/RECONCILE');
     expect(mine).toHaveLength(2);
-    // USD 30,000 each, not 60,000 on one and nothing on the other.
+    // MAD 295,500 each (USD 30,000 at the order's 9.85), not double on one and nothing on the other; in dollars at the shared PO rate.
+    const rate = Number(await getReportUsdRate(companyId));
     for (const p of mine) {
-      expect(Number(p.salesRevenueUsd)).toBeCloseTo(30_000, 2);
-      expect(Number(p.allocatedLandedCostUsd)).toBeCloseTo(20_000, 2);
-      expect(Number(p.grossProfitUsd)).toBeCloseTo(10_000, 2);
+      expect(Number(p.salesRevenueLocal)).toBeCloseTo(295_500, 2);
+      expect(Number(p.salesRevenueUsd)).toBeCloseTo(295_500 / rate, 2);
+      expect(Number(p.allocatedLandedCostUsd)).toBeCloseTo(197_000 / rate, 2);
+      expect(Number(p.grossProfitUsd)).toBeCloseTo(98_500 / rate, 2);
     }
 
     // And every shipment's revenue and cost adds up to the company's.
     const all = await getShipmentProfitability({ companyId });
     const pnl = await getProfitAndLoss({ companyId, from: new Date('2000-01-01'), to: new Date('2100-01-01') });
-    const shipmentRevenue = all.reduce((a, p) => a.plus(p.salesRevenueUsd), dec(0));
-    const shipmentCogs = all.reduce((a, p) => a.plus(p.allocatedLandedCostUsd), dec(0));
-    expect(Number(shipmentRevenue)).toBeCloseTo(Number(pnl.totals.revenueUsd), 2);
-    expect(Number(shipmentCogs)).toBeCloseTo(Number(pnl.totals.costOfSalesUsd), 2);
+    const shipmentRevenue = all.reduce((a, p) => a.plus(p.salesRevenueLocal), dec(0));
+    const shipmentCogs = all.reduce((a, p) => a.plus(p.allocatedLandedCostLocal), dec(0));
+    expect(Number(shipmentRevenue)).toBeCloseTo(Number(pnl.totals.revenueLocal), 2);
+    expect(Number(shipmentCogs)).toBeCloseTo(Number(pnl.totals.costOfSalesLocal), 2);
   }, 300_000);
 });
 

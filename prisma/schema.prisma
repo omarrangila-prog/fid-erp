@@ -533,6 +533,8 @@ model Vendor {
   openingBalance  Decimal      @default(0) @db.Decimal(18, 4)
   bankDetails     String?
   notes           String?
+  /// A roasting company: offered in the Roaster pickers. A supplier may be one too.
+  isRoaster       Boolean      @default(false)
   status          RecordStatus @default(ACTIVE)
   createdAt       DateTime     @default(now())
   updatedAt       DateTime     @updatedAt
@@ -2684,6 +2686,9 @@ model RoastingBatch {
   roastedCostUsd       Decimal?       @db.Decimal(18, 4)
   roastedCostPerKgLocal Decimal?      @db.Decimal(18, 8)
   roastedCostPerKgUsd  Decimal?       @db.Decimal(18, 8)
+  /// The roaster's price per KG of green coffee sent, and its currency: the bill is this × inputKg.
+  roastRatePerKg       Decimal?       @db.Decimal(18, 4)
+  roastRateCurrency    String?        @db.VarChar(3)
   roastedItemId        String?
   roastedBatchId       String?        @unique
   notes                String?

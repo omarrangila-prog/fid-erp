@@ -61,6 +61,15 @@ test('send to the roaster, complete with the bill, undo and cancel', async ({ pa
   await expect(page.getByTestId('roast-send')).toBeDisabled();
   await kg.fill('200');
   await expect(page.getByTestId('roast-preview')).toContainText(/MAD/);
+  // The roaster is a company of its own, added from the picker.
+  await page.locator('#roast-vendor').click();
+  await page.getByText('+ Add New Roaster').click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel(/Roaster name/).fill(`E2E Roasters ${Date.now()}`);
+  await dialog.getByRole('button', { name: /^Save$/ }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0, { timeout: 30_000 });
+  await expect(page.locator('#roast-vendor')).toContainText('E2E Roasters');
+  const dispatched = await page.locator('#roast-date').inputValue();
   await page.getByTestId('roast-send').click();
   await page.waitForURL(/\/roasting\/(?!new)[^/]+$/, { timeout: 60_000 });
   const roastingUrl = page.url();
@@ -69,6 +78,7 @@ test('send to the roaster, complete with the bill, undo and cancel', async ({ pa
 
   // A loss of the whole batch is refused.
   const loss = page.getByTestId('rc-loss');
+  await page.locator('#rc-date').fill(dispatched);
   await loss.fill('200');
   await expect(page.getByTestId('rc-submit')).toBeDisabled();
   // The PDF's case: 36 KG lost (18%), 164 KG out, a USD 100 roasting bill unpaid.

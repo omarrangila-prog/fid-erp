@@ -17,6 +17,7 @@ import {
 } from '@/lib/services/item-profitability';
 import { pairText, perKgText, profitText, usdFirstText, kg, STOCK_STATUS_META as STATUS_META, type PairText } from '@/components/inventory/item-profit-format';
 import { Figure } from '@/components/inventory/figure';
+import { getReportUsdRate } from '@/lib/services/management-fx';
 import { PageHeader } from '@/components/shared/page-header';
 import { PrintButton } from '@/components/shared/print-button';
 import { DualText } from '@/components/shared/dual-text';
@@ -68,6 +69,7 @@ export default async function ItemStockPage({
     getStockFilterOptions(companyId, scope),
   ]);
   const local = report.localCurrency;
+  const usdRate = await getReportUsdRate(user.activeCompany.id);
   const node = report.items[0] ?? null;
   const m: ItemMeasures = node ?? report.total;
   const lines = report.lines;
@@ -656,7 +658,7 @@ export default async function ItemStockPage({
           </tbody>
         </table>
         <p className="mt-2 text-xs text-ink-subtle">
-          Figures in {local}; ≈ USD is each transaction at its own rate. Cost of goods sold is the KG sold at its batch&rsquo;s landed cost — the
+          Figures in {local}; ≈ USD is {usdRate ? `at the shared PO rate, ${usdRate.toFixed(4)}` : 'each transaction at its own rate'}. Cost of goods sold is the KG sold at its batch&rsquo;s landed cost — the
           same figure Shipment Profitability shows.
           {query ? ' Filters apply to every figure on this page.' : ''}
         </p>
@@ -712,7 +714,7 @@ function SalesTable({ lines, local, showCost, compact = false }: { lines: ItemSa
   const total = (pick: (l: ItemSaleLine) => Pair): Pair =>
     lines.reduce((s, l) => ({ local: s.local.plus(pick(l).local), usd: s.usd.plus(pick(l).usd) }), { local: new Decimal(0), usd: new Decimal(0) });
   const qty = toQuantity(lines.reduce((s, l) => s.plus(l.quantityKg), new Decimal(0)));
-  const cell = (p: Pair) => <DualText primary={formatMoney(p.local, local)} equivalent={local === 'USD' ? null : { text: `≈ ${formatMoney(p.usd, 'USD')}`, title: 'At the USD/MAD rate of the order the coffee came from' }} />;
+  const cell = (p: Pair) => <DualText primary={formatMoney(p.local, local)} equivalent={local === 'USD' ? null : { text: `≈ ${formatMoney(p.usd, 'USD')}`, title: 'At the report rate: the shared PO rate, or each transaction’s own in Dubai' }} />;
   return (
     <TableWrap className={compact ? 'mt-2' : undefined}>
       <Table data-testid={compact ? 'drill-sales' : 'item-sales'}>

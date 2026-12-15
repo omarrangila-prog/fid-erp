@@ -13,6 +13,7 @@ import { ReportShareButton } from '@/components/share/report-share-button';
 import { exportHref } from '@/components/shared/excel-link';
 import { ExportLinks } from '@/components/shared/export-links';
 import { PrintHeader } from '@/components/shared/print-header';
+import { SharedRateNote } from '@/components/shared/shared-rate-note';
 
 export const metadata: Metadata = { title: 'Cash Flow' };
 export const dynamic = 'force-dynamic';
@@ -28,7 +29,7 @@ export default async function CashFlowPage({ searchParams }: { searchParams: Pro
   const flow = await getCashFlow({ companyId: user.activeCompany.id, from: fromDate, to: toDate });
   // The company's currency first, as the cash book has it; USD underneath.
   const local = user.activeCompany.localCurrency;
-  // Morocco and Pakistan: dollars at the purchase orders' average rate.
+  // Morocco and Pakistan: dollars at the shared PO rate.
   const usdRate = await getReportUsdRate(user.activeCompany.id);
   const usd = (amountLocal: Decimal, amount: Decimal) => (local !== 'USD' ? <span className="block text-[11px] font-normal text-ink-subtle">≈ {formatMoney(reportUsd(amountLocal, amount, usdRate), 'USD')}</span> : null);
 
@@ -141,6 +142,7 @@ export default async function CashFlowPage({ searchParams }: { searchParams: Pro
           </TableWrap>
         </CardContent>
       </Card>
+      <SharedRateNote rate={usdRate} currency={local} />
     </div>
   );
 }

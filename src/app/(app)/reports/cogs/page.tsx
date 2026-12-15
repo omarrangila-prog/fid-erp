@@ -15,6 +15,8 @@ import { ReportShareButton } from '@/components/share/report-share-button';
 import { exportHref } from '@/components/shared/excel-link';
 import { ExportLinks } from '@/components/shared/export-links';
 import { PrintHeader } from '@/components/shared/print-header';
+import { SharedRateNote } from '@/components/shared/shared-rate-note';
+import { getReportUsdRate } from '@/lib/services/management-fx';
 import { dec } from '@/lib/money';
 
 export const metadata: Metadata = { title: 'Cost of Goods Sold' };
@@ -41,6 +43,8 @@ export default async function CogsReportPage({
     to: toDate,
   });
 
+  const usdRate = await getReportUsdRate(user.activeCompany.id);
+
   const qty = rows.reduce((sum, row) => sum.plus(row.quantityKg), dec(0));
   const revenue = rows.reduce((sum, row) => sum.plus(row.revenueUsd), dec(0));
   const cogs = rows.reduce((sum, row) => sum.plus(row.cogsUsd), dec(0));
@@ -52,10 +56,9 @@ export default async function CogsReportPage({
   const cogsLocal = rows.reduce((sum, row) => sum.plus(row.cogsLocal), dec(0));
   const gpLocal = revenueLocal.minus(cogsLocal);
   /*
-   * Under each dirham figure, its dollars at the rate of the order the coffee
-   * came from — sales and their cost at the same rate, so the dollar margin
-   * is the dirham margin restated. A line with no order behind it keeps the
-   * dollars its invoice stored.
+   * Under each dirham figure, its dollars at the rate its line carries — the
+   * shared PO rate, or the order's own in Dubai — sales and their cost at the
+   * same rate, so the dollar margin is the dirham margin restated.
    */
   const mgmt = (row: (typeof rows)[number], local: ReturnType<typeof dec>, stored: ReturnType<typeof dec>) =>
     showLocal && row.rateLocalPerUsd ? local.dividedBy(row.rateLocalPerUsd) : stored;
@@ -126,7 +129,7 @@ export default async function CogsReportPage({
             <CardDescription>
               In {showLocal ? local : 'USD'}: revenue as invoiced, cost at each batch&rsquo;s landed cost — the coffee at
               its order&rsquo;s rate, the rate actually paid once confirmed — the same figures as Shipment Profitability.
-              {showLocal ? ' The USD beneath each is its equivalent at the USD/MAD rate of the order the coffee came from.' : ''}
+              {showLocal ? (usdRate ? ' The USD beneath each is at the shared PO rate.' : ' The USD beneath each is its equivalent at the rate of the order the coffee came from.') : ''}
             </CardDescription>
           </CardHeader>
           <CardContent className="px-0 pb-0">
@@ -200,6 +203,7 @@ export default async function CogsReportPage({
           </CardContent>
         </Card>
       )}
+      <SharedRateNote rate={usdRate} currency={local} />
     </div>
   );
 }

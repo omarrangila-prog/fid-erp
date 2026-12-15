@@ -3,20 +3,21 @@ import { Decimal, dec, toMoney } from '@/lib/money';
 import { effectiveLocalRate } from '@/lib/purchase-fx';
 
 /**
- * The one USD rate the dashboard states its figures in.
+ * The shared PO dollar rate: the one USD rate every report states its figures
+ * in — P&L, shipment profitability, dashboard, statements and exports.
  *
- * The client's rule: the dashboard works its figures out in the company's
- * own currency first — sales as invoiced, the cost of the coffee, the
- * expenses — and only then shows a dollar equivalent, at one rate taken from
- * the purchase orders, which it names. Not each transaction at its own day's
- * rate (the dollar books, which answer a different question), not a market
- * rate, not a default.
+ * Every figure is worked out in the company's own currency first and only
+ * then shown in dollars, at one rate taken from the purchase orders: the
+ * arithmetic mean of the approved orders' current rates, each order once
+ * however many lines, containers or shipments it has (client, 15 Dec; it
+ * replaces the average weighted by dollars of 30 Nov). Two orders at 10.20
+ * and 10.40 give 10.30; a third at 10.50 gives 10.3666…, kept unrounded —
+ * only what is displayed is rounded. Report filters never change it.
  *
- * The rate is the purchase orders' current rates weighted by their dollar
- * value: Σ(USD value × rate) ÷ Σ USD value, every approved order of the
- * company counted once however many containers it has. A USD 1,000 order
- * does not move it as much as a USD 500,000 one. The simple average of the
- * rates is shown beside it for comparison; it is never used.
+ * The rate is local currency per USD, so dollars = local ÷ rate. It restates
+ * reports only: an order keeps its own rate (locked or not), an invoice the
+ * KG-weighted rate of its orders (lib/calc/invoice-rate.ts), and a voucher
+ * posts at `postingRate`.
  */
 export type PoRateOrder = {
   contractId: string;
@@ -31,14 +32,18 @@ export type PoRateOrder = {
 
 export type ConsolidatedPoRate = {
   localCurrency: string;
-  /** Local currency per USD, or null when no approved order carries one. */
+  /** Local currency per USD, unrounded, or null when no approved order carries one. */
   rate: Decimal | null;
-  method: 'USD purchase-value weighted average of the approved purchase orders';
+  method: 'Arithmetic mean of the approved purchase orders, each counted once';
   orders: PoRateOrder[];
   totalUsd: Decimal;
   totalLocal: Decimal;
-  /** The plain average of the rates, for comparison only. */
-  simpleAverage: Decimal | null;
+  /**
+   * The orders' rate weighted by their dollars, four decimals: what a local
+   * voucher with no order of its own is booked at (exchange-rate.ts). Never a
+   * report rate.
+   */
+  postingRate: Decimal | null;
   /** Approved orders left out, and why — never silently. */
   excluded: Array<{ reference: string; reason: string }>;
 };
@@ -87,34 +92,28 @@ export async function getConsolidatedPoRate(companyId: string): Promise<Consolid
     });
   }
   const totalUsd = orders.reduce((t, o) => t.plus(o.usdValue), new Decimal(0));
-  const totalLocal = orders.reduce((t, o) => t.plus(usd(o)), new Decimal(0));
+  const totalLocal = orders.reduce((t, o) => t.plus(o.usdValue.times(o.rate)), new Decimal(0));
   return {
     localCurrency: company.localCurrency,
-    rate: totalUsd.greaterThan(0) ? totalLocal.dividedBy(totalUsd).toDecimalPlaces(4) : null,
-    method: 'USD purchase-value weighted average of the approved purchase orders',
+    rate: orders.length ? orders.reduce((t, o) => t.plus(o.rate), new Decimal(0)).dividedBy(orders.length) : null,
+    method: 'Arithmetic mean of the approved purchase orders, each counted once',
     orders,
     totalUsd: toMoney(totalUsd),
     totalLocal: toMoney(totalLocal),
-    simpleAverage: orders.length ? orders.reduce((t, o) => t.plus(o.rate), new Decimal(0)).dividedBy(orders.length).toDecimalPlaces(4) : null,
+    postingRate: totalUsd.greaterThan(0) ? totalLocal.dividedBy(totalUsd).toDecimalPlaces(4) : null,
     excluded,
   };
 }
 
-/** Unrounded: the weighted sum uses each order's exact dollars × rate. */
-function usd(o: PoRateOrder): Decimal {
-  return o.usdValue.times(o.rate);
-}
-
-/** A company-currency figure in USD at the consolidated rate; null when there is no rate. */
+/** A company-currency figure in USD at the shared rate; null when there is no rate. */
 export function atPoRate(local: Decimal, fx: Pick<ConsolidatedPoRate, 'rate'>): Decimal | null {
   return fx.rate && fx.rate.greaterThan(0) ? toMoney(local.dividedBy(fx.rate)) : null;
 }
 
 /**
- * The rate company-wide reports state their dollars at, or null to keep each
- * transaction's own dollars. Morocco and Pakistan (client, 2 Dec): every
- * company total in USD is its local figure ÷ the purchase orders' weighted
- * average rate, the same rule as the dashboard. Dubai: null.
+ * The shared rate reports state their dollars at, or null to keep each
+ * transaction's own dollars. Morocco and Pakistan: every reported USD figure
+ * is its local figure ÷ this rate. Dubai: null.
  */
 export async function getReportUsdRate(companyId: string): Promise<Decimal | null> {
   const company = await prisma.company.findUniqueOrThrow({ where: { id: companyId }, select: { localCurrency: true } });
@@ -126,4 +125,11 @@ export async function getReportUsdRate(companyId: string): Promise<Decimal | nul
 /** A company figure's dollars: local ÷ the report rate when there is one, else its own dollars. */
 export function reportUsd(local: Decimal, ownUsd: Decimal, rate: Decimal | null): Decimal {
   return rate ? toMoney(local.dividedBy(rate)) : ownUsd;
+}
+
+/** How a report names the rate it used: "Shared PO rate: 1 USD = 10.3667 MAD — …". */
+export function sharedRateNote(rate: Decimal | null, localCurrency: string): string | null {
+  return rate
+    ? `Shared PO rate: 1 USD = ${rate.toFixed(4)} ${localCurrency}, the average of the purchase orders' rates (each order once). USD = ${localCurrency} ÷ that rate, unrounded.`
+    : null;
 }

@@ -59,7 +59,7 @@ test('the dashboard’s Net Profit is in dollars at the average purchase-order r
   const note = page.getByTestId('kpi-fx-note').first();
   await expect(note).toBeVisible({ timeout: 60_000 });
   const noteText = (await note.textContent()) ?? '';
-  expect(noteText).toMatch(/Average PO FX \d+\.\d{4} MAD\/USD/);
+  expect(noteText).toMatch(/Shared PO rate \d+\.\d{4} MAD\/USD/);
   const rate = Number(noteText.match(/(\d+\.\d{4})/)![1]);
 
   // The card above the note: MAD figure, then ≈ USD = MAD ÷ rate.

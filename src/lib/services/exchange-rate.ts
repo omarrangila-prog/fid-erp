@@ -149,8 +149,8 @@ export async function getFormRateDefaults(companyId: string) {
   const rates = await getRateDefaults(companyId);
   if (!sellsInLocalCurrencyOnly(rates.localCurrency)) return { ...rates, fromPurchaseOrders: false };
   const fx = await getConsolidatedPoRate(companyId);
-  if (!fx.rate) return { ...rates, fromPurchaseOrders: false };
-  const rate = fx.rate.toString();
+  if (!fx.postingRate) return { ...rates, fromPurchaseOrders: false };
+  const rate = fx.postingRate.toString();
   return {
     ...rates,
     local: rate,

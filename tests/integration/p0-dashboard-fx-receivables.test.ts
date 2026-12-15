@@ -75,13 +75,13 @@ beforeAll(async () => {
   await postSalesInvoice({ id: inv.id, companyId, userId });
 }, 300_000);
 
-describe('one rate for the dashboard: the purchase orders’ average, weighted by their dollars', () => {
-  it('is Σ(USD × rate) ÷ Σ USD over the approved orders, each once', async () => {
+describe('one rate for every report: the plain average of the purchase orders’ rates', () => {
+  it('is Σ rate ÷ the number of approved orders, each once; vouchers still post at the dollar-weighted rate', async () => {
     const fx = await getConsolidatedPoRate(companyId);
     expect(fx.orders.map((o) => o.reference).sort()).toEqual(['ICUL/FID/P0/A', 'ICUL/FID/P0/B']);
     // (40,000 × 9.60 + 4,000 × 11.00) ÷ 44,000 = 9.7273
-    expect(Number(fx.rate)).toBeCloseTo(9.7273, 4);
-    expect(Number(fx.simpleAverage)).toBeCloseTo(10.3, 4);
+    expect(Number(fx.postingRate)).toBeCloseTo(9.7273, 4);
+    expect(Number(fx.rate)).toBeCloseTo((9.6 + 11) / 2, 10);
     expect(fx.excluded).toEqual([]);
   }, 60_000);
 
@@ -113,7 +113,7 @@ describe('correcting a purchase order’s rate 9.60 → 10.30 → 9.90 → 10.60
       const stock = await getItemProfitability({ companyId } as never);
       expect(Number(stock.total.coffeeCogs.local)).toBeCloseTo(4_000 * 4 * r, 1);
       const fx = await getConsolidatedPoRate(companyId);
-      expect(Number(fx.rate)).toBeCloseTo((40_000 * r + 4_000 * 11) / 44_000, 4);
+      expect(Number(fx.rate)).toBeCloseTo((r + 11) / 2, 10);
     }
 
     // What the customer was invoiced, and the stock in the warehouses, never moved.

@@ -2,11 +2,10 @@ import { getOverheadByShipment } from '@/lib/services/overhead-allocation';
 import { salesProgress, type SalesProgress } from '@/lib/shipment-progress';
 import { getLostKgByOrder } from '@/lib/services/kg-loss';
 import { prisma } from '@/lib/db';
-import { sellsInLocalCurrencyOnly } from '@/lib/company-currencies';
-import { getReportUsdRate } from '@/lib/services/management-fx';
+import { getReportUsdRate, reportUsd } from '@/lib/services/management-fx';
 import { getProfitAndLoss } from '@/lib/services/reports';
 import { LIVE_ENTRY_SQL } from '@/lib/services/journal-visibility';
-import { Decimal, dec, toMoney, toQuantity, toUnitCost, percentage } from '@/lib/money';
+import { Decimal, type DecimalInput, dec, toMoney, toQuantity, toUnitCost, percentage } from '@/lib/money';
 
 /**
  * ProfitabilityService.
@@ -38,7 +37,7 @@ export type ShipmentProfitability = {
   contractId: string;
   contractNumber: string;
   contractReference: string;
-  /** The order's USD/MAD rate: management dollar equivalents are stated at it. */
+  /** The order's own USD/MAD rate, locked or not. Report dollars are at the shared rate instead. */
   rateLocalPerUsd: Decimal;
   status: string;
   itemName: string;
@@ -109,6 +108,12 @@ export type ShipmentProfitability = {
   /** Their landed cost — the KG Loss Expense of this shipment, counted once, outside cost of sales. */
   kgLossUsd: Decimal;
   kgLossLocal: Decimal;
+  /**
+   * Everything deducted between gross and net profit: the costs not added to
+   * the coffee, and the shipment loss. The loss is in here, once.
+   */
+  totalExpensesUsd: Decimal;
+  totalExpensesLocal: Decimal;
   /** Of that, the shipment expenses the lost KG carried — so sold + lost + still in stock = 100% of the expenses. */
   lostExpenseUsd: Decimal;
   lostExpenseLocal: Decimal;
@@ -143,84 +148,137 @@ type RawRow = {
   allocatedLandedCostUsd: string;
   salesRevenueUsd: string;
   otherCostsUsd: string;
-  onHandKg: string;
-  closingStockValueUsd: string;
-  closingStockValueLocal: string;
   goodsCostLocal: string;
   capitalisedCostLocal: string;
-  allocatedLandedCostLocal: string;
   salesRevenueLocal: string;
   otherCostsLocal: string;
   soldGoodsUsd: string;
-  soldGoodsLocal: string;
-  lostKg: string;
-  kgLossUsd: string;
-  kgLossLocal: string;
-  lostGoodsLocal: string;
-  lostGoodsUsd: string;
-  roastedKg: string;
-  roastedUsd: string;
-  roastedLocal: string;
-  roastedGoodsLocal: string;
-  roastedGoodsUsd: string;
 };
 
 /**
- * `poUsd`: Morocco and Pakistan state every dollar figure of a shipment as its
- * local figure at the shipment's own purchase-order rate (client, 1 Dec), so
- * correcting the order's rate moves the dollars of its costs, sales and
- * profit too. The dirham and rupee figures are the transactions' own and
- * never move. Elsewhere the dollars are the transactions' own.
+ * Where a shipment's KG went — sold, lost, roasted, on the shelf — and what
+ * each carried, from the one batch costing (landed-cost.ts) every other screen
+ * reads. A container's expenses follow its KG wherever they go, so sold +
+ * lost + roasted + in stock is 100% of them.
  */
-function shape(row: RawRow, poUsd = false): ShipmentProfitability {
+type KgSplit = {
+  soldLocal: Decimal;
+  soldExpenseLocal: Decimal;
+  lostKg: Decimal;
+  lostLocal: Decimal;
+  lostUsd: Decimal;
+  lostExpenseLocal: Decimal;
+  lostExpenseUsd: Decimal;
+  roastedKg: Decimal;
+  roastedLocal: Decimal;
+  roastedUsd: Decimal;
+  roastedExpenseLocal: Decimal;
+  roastedExpenseUsd: Decimal;
+  onHandKg: Decimal;
+  onHandLocal: Decimal;
+  onHandUsd: Decimal;
+};
+const noKg = (): KgSplit => ({
+  soldLocal: dec(0), soldExpenseLocal: dec(0),
+  lostKg: dec(0), lostLocal: dec(0), lostUsd: dec(0), lostExpenseLocal: dec(0), lostExpenseUsd: dec(0),
+  roastedKg: dec(0), roastedLocal: dec(0), roastedUsd: dec(0), roastedExpenseLocal: dec(0), roastedExpenseUsd: dec(0),
+  onHandKg: dec(0), onHandLocal: dec(0), onHandUsd: dec(0),
+});
+
+async function kgSplitByShipment(companyId: string, shipmentId?: string): Promise<Map<string, KgSplit>> {
+  const batches = await prisma.$queryRaw<Array<{ batchId: string; shipmentId: string; perKgUsd: string; sold: string; lost: string; roasted: string; onHand: string }>>`
+    SELECT b."id" AS "batchId", b."shipmentId", b."landedUnitCostUsd"::text AS "perKgUsd", b."soldQuantityKg"::text AS sold,
+           COALESCE((SELECT SUM(kl."quantityKg") FROM kg_losses kl WHERE kl."batchId" = b."id" AND kl."status" = 'POSTED'), 0)::text AS lost,
+           COALESCE((SELECT SUM(rb."inputKg") FROM roasting_batches rb WHERE rb."greenBatchId" = b."id" AND rb."status" <> 'CANCELLED'), 0)::text AS roasted,
+           COALESCE((SELECT SUM(ib."onHandKg") FROM inventory_balances ib WHERE ib."batchId" = b."id"), 0)::text AS "onHand"
+      FROM batches b
+     WHERE b."companyId" = ${companyId} AND b."shipmentId" IS NOT NULL
+       AND (${shipmentId ?? null}::text IS NULL OR b."shipmentId" = ${shipmentId ?? null})`;
+  const out = new Map<string, KgSplit>();
+  if (batches.length === 0) return out;
+  // Loaded here, not at the top: the costing service reads profitability in turn.
+  const { getBatchCostingIndex } = await import('@/lib/services/landed-cost');
+  const costing = await getBatchCostingIndex({ companyId, batchIds: batches.map((b) => b.batchId) });
+  for (const b of batches) {
+    const c = costing.get(b.batchId);
+    const s = out.get(b.shipmentId) ?? noKg();
+    out.set(b.shipmentId, s);
+    s.lostKg = s.lostKg.plus(b.lost);
+    s.roastedKg = s.roastedKg.plus(b.roasted);
+    s.onHandKg = s.onHandKg.plus(b.onHand);
+    if (!c || !c.orderedKg.greaterThan(0)) continue;
+    const feeLocal = c.allocatedExpenseLocal.dividedBy(c.orderedKg);
+    const feeUsd = c.allocatedExpenseUsd.dividedBy(c.orderedKg);
+    s.soldLocal = s.soldLocal.plus(dec(b.sold).times(c.landedPerKgLocal));
+    s.soldExpenseLocal = s.soldExpenseLocal.plus(dec(b.sold).times(feeLocal));
+    // A KG lost is worth the shipment's average landed cost (shipment-loss.ts).
+    s.lostLocal = s.lostLocal.plus(dec(b.lost).times(c.lossPerKgLocal));
+    s.lostUsd = s.lostUsd.plus(dec(b.lost).times(b.perKgUsd));
+    s.lostExpenseLocal = s.lostExpenseLocal.plus(dec(b.lost).times(feeLocal));
+    s.lostExpenseUsd = s.lostExpenseUsd.plus(dec(b.lost).times(feeUsd));
+    s.roastedLocal = s.roastedLocal.plus(dec(b.roasted).times(c.landedPerKgLocal));
+    s.roastedUsd = s.roastedUsd.plus(dec(b.roasted).times(b.perKgUsd));
+    s.roastedExpenseLocal = s.roastedExpenseLocal.plus(dec(b.roasted).times(feeLocal));
+    s.roastedExpenseUsd = s.roastedExpenseUsd.plus(dec(b.roasted).times(feeUsd));
+    s.onHandLocal = s.onHandLocal.plus(dec(b.onHand).times(c.landedPerKgLocal));
+    s.onHandUsd = s.onHandUsd.plus(dec(b.onHand).times(b.perKgUsd));
+  }
+  return out;
+}
+
+/**
+ * `usdRate`: Morocco and Pakistan state every dollar figure of a shipment as
+ * its local figure ÷ the shared PO rate (management-fx.ts), the one rate every
+ * report uses, so a shipment reads the same here, on the P&L and in the
+ * exports. Only the purchase keeps its own dollars: that is what the supplier
+ * was paid. The order's own rate stays on the row (`rateLocalPerUsd`). With no
+ * shared rate (Dubai) the dollars are the transactions' own.
+ */
+function shape(row: RawRow, kg: KgSplit, usdRate: Decimal | null): ShipmentProfitability {
   const purchaseQuantityKg = toQuantity(row.orderedKg);
   const soldQuantityKg = toQuantity(row.soldKg);
-  const orderRate = dec(row.rateLocalPerUsd);
-  const usdOf = (stored: string, local: string) =>
-    poUsd && orderRate.greaterThan(0) ? toMoney(dec(local).dividedBy(orderRate)) : toMoney(stored);
-  const goodsCostUsd = toMoney(row.goodsCostUsd);
-  const capitalisedCostUsd = usdOf(row.capitalisedCostUsd, row.capitalisedCostLocal);
-  const totalLandedCostUsd = toMoney(goodsCostUsd.plus(capitalisedCostUsd));
-  const allocatedLandedCostUsd = usdOf(row.allocatedLandedCostUsd, row.allocatedLandedCostLocal);
-  const salesRevenueUsd = usdOf(row.salesRevenueUsd, row.salesRevenueLocal);
-  const onHandQuantityKg = toQuantity(row.onHandKg);
-  const closingStockValueUsd = usdOf(row.closingStockValueUsd, row.closingStockValueLocal);
-  const otherCostsUsd = usdOf(row.otherCostsUsd, row.otherCostsLocal);
-  const grossProfitUsd = toMoney(salesRevenueUsd.minus(allocatedLandedCostUsd));
-  const lostQuantityKg = toQuantity(row.lostKg);
-  const kgLossUsd = usdOf(row.kgLossUsd, row.kgLossLocal);
-  // Net = Sales − COGS − shipment expenses − KG loss, each cost once.
-  const netProfitUsd = toMoney(grossProfitUsd.minus(otherCostsUsd).minus(kgLossUsd));
+  const usdOf = (stored: DecimalInput, local: DecimalInput) => (usdRate ? toMoney(dec(local).dividedBy(usdRate)) : toMoney(stored));
   const goodsCostLocal = toMoney(row.goodsCostLocal);
   const capitalisedCostLocal = toMoney(row.capitalisedCostLocal);
   const totalLandedCostLocal = toMoney(goodsCostLocal.plus(capitalisedCostLocal));
-  const allocatedLandedCostLocal = toMoney(row.allocatedLandedCostLocal);
+  const allocatedLandedCostLocal = toMoney(kg.soldLocal);
   const salesRevenueLocal = toMoney(row.salesRevenueLocal);
   const otherCostsLocal = toMoney(row.otherCostsLocal);
   const grossProfitLocal = toMoney(salesRevenueLocal.minus(allocatedLandedCostLocal));
-  const kgLossLocal = toMoney(row.kgLossLocal);
-  const netProfitLocal = toMoney(grossProfitLocal.minus(otherCostsLocal).minus(kgLossLocal));
-  const soldPurchaseCostLocal = toMoney(row.soldGoodsLocal);
-  const soldPurchaseCostUsd = poUsd && orderRate.greaterThan(0) ? toMoney(soldPurchaseCostLocal.dividedBy(orderRate)) : toMoney(row.soldGoodsUsd);
-  const soldExpenseLocal = toMoney(allocatedLandedCostLocal.minus(soldPurchaseCostLocal));
+  const lostQuantityKg = toQuantity(kg.lostKg);
+  const kgLossLocal = toMoney(kg.lostLocal);
+  // Net = Sales − COGS − other shipment costs − shipment loss, each cost once.
+  const totalExpensesLocal = toMoney(otherCostsLocal.plus(kgLossLocal));
+  const netProfitLocal = toMoney(grossProfitLocal.minus(totalExpensesLocal));
+
+  const goodsCostUsd = toMoney(row.goodsCostUsd);
+  const capitalisedCostUsd = usdOf(row.capitalisedCostUsd, capitalisedCostLocal);
+  const totalLandedCostUsd = usdOf(goodsCostUsd.plus(capitalisedCostUsd), totalLandedCostLocal);
+  const allocatedLandedCostUsd = usdOf(row.allocatedLandedCostUsd, allocatedLandedCostLocal);
+  const salesRevenueUsd = usdOf(row.salesRevenueUsd, salesRevenueLocal);
+  const otherCostsUsd = usdOf(row.otherCostsUsd, otherCostsLocal);
+  const kgLossUsd = usdOf(kg.lostUsd, kgLossLocal);
+  // Each total converted from its own local total, so no view is a cent of rounding from another.
+  const grossProfitUsd = usdOf(salesRevenueUsd.minus(allocatedLandedCostUsd), grossProfitLocal);
+  const totalExpensesUsd = usdOf(otherCostsUsd.plus(kgLossUsd), totalExpensesLocal);
+  const netProfitUsd = usdOf(grossProfitUsd.minus(totalExpensesUsd), netProfitLocal);
+  const onHandQuantityKg = toQuantity(kg.onHandKg);
+  const closingStockValueLocal = toMoney(kg.onHandLocal);
+  const closingStockValueUsd = usdOf(kg.onHandUsd, closingStockValueLocal);
+
+  const soldExpenseLocal = toMoney(kg.soldExpenseLocal);
+  const soldPurchaseCostLocal = toMoney(allocatedLandedCostLocal.minus(soldExpenseLocal));
+  const soldPurchaseCostUsd = usdOf(row.soldGoodsUsd, soldPurchaseCostLocal);
   const soldExpenseUsd = toMoney(allocatedLandedCostUsd.minus(soldPurchaseCostUsd));
   // The shipment expenses the lost KG carried: gone with them, not still on the shelf.
-  const lostGoodsLocal = toMoney(row.lostGoodsLocal);
-  const lostExpenseLocal = toMoney(kgLossLocal.minus(lostGoodsLocal));
-  const lostExpenseUsd =
-    poUsd && orderRate.greaterThan(0)
-      ? toMoney(lostExpenseLocal.dividedBy(orderRate))
-      : toMoney(kgLossUsd.minus(toMoney(row.lostGoodsUsd)));
-
+  const lostExpenseLocal = toMoney(kg.lostExpenseLocal);
+  const lostExpenseUsd = usdOf(kg.lostExpenseUsd, lostExpenseLocal);
   // The KG roasted, the same way: their goods and the expenses they carried into the roasted coffee.
-  const roastedQuantityKg = toQuantity(row.roastedKg ?? 0);
-  const roastedCostLocal = toMoney(row.roastedLocal ?? 0);
-  const roastedCostUsd = usdOf(row.roastedUsd ?? '0', row.roastedLocal ?? '0');
-  const roastedExpenseLocal = toMoney(roastedCostLocal.minus(toMoney(row.roastedGoodsLocal ?? 0)));
-  const roastedExpenseUsd =
-    poUsd && orderRate.greaterThan(0)
-      ? toMoney(roastedExpenseLocal.dividedBy(orderRate))
-      : toMoney(roastedCostUsd.minus(toMoney(row.roastedGoodsUsd ?? 0)));
+  const roastedQuantityKg = toQuantity(kg.roastedKg);
+  const roastedCostLocal = toMoney(kg.roastedLocal);
+  const roastedCostUsd = usdOf(kg.roastedUsd, roastedCostLocal);
+  const roastedExpenseLocal = toMoney(kg.roastedExpenseLocal);
+  const roastedExpenseUsd = usdOf(kg.roastedExpenseUsd, roastedExpenseLocal);
 
   return {
     soldPurchaseCostUsd,
@@ -237,6 +295,8 @@ function shape(row: RawRow, poUsd = false): ShipmentProfitability {
     lostQuantityKg,
     kgLossUsd,
     kgLossLocal,
+    totalExpensesUsd,
+    totalExpensesLocal,
     lostExpenseUsd,
     lostExpenseLocal,
     shipmentId: row.shipmentId,
@@ -297,7 +357,7 @@ function shape(row: RawRow, poUsd = false): ShipmentProfitability {
     averageSellingPriceLocal: soldQuantityKg.greaterThan(0)
       ? toUnitCost(salesRevenueLocal.dividedBy(soldQuantityKg))
       : new Decimal(0),
-    closingStockValueLocal: toMoney(row.closingStockValueLocal),
+    closingStockValueLocal,
     otherCostsLocal,
     grossProfitLocal,
     netProfitLocal,
@@ -339,8 +399,6 @@ export async function getShipmentProfitability(params: {
       -- The supplier's price of the KG sold — the coffee part of the cost of sales.
       COALESCE((SELECT SUM(b."soldQuantityKg" * b."purchaseCostUsd" / NULLIF(b."orderedQuantityKg", 0))
                   FROM batches b WHERE b."shipmentId" = s."id"), 0)::text AS "soldGoodsUsd",
-      COALESCE((SELECT SUM(b."soldQuantityKg" * b."purchaseCostUsd" * COALESCE(pc."actualRateLocalPerUsd", pc."rateLocalPerUsd") / NULLIF(b."orderedQuantityKg", 0))
-                  FROM batches b WHERE b."shipmentId" = s."id"), 0)::text AS "soldGoodsLocal",
       /*
        * Revenue follows the coffee, not the invoice header.
        *
@@ -379,15 +437,6 @@ export async function getShipmentProfitability(params: {
       COALESCE((SELECT SUM(e."amountUsd") FROM expenses e
                  WHERE e."shipmentId" = s."id" AND e."status" = 'POSTED'
                    AND e."capitaliseToLandedCost" = false), 0)::text AS "otherCostsUsd",
-      -- What is still on the shelf, and what it is carried at. The same
-      -- basis as the inventory valuation, so a shipment's remaining stock and
-      -- the company's inventory asset are one figure read two ways.
-      COALESCE((SELECT SUM(ib."onHandKg") FROM batches b
-                  JOIN inventory_balances ib ON ib."batchId" = b."id"
-                 WHERE b."shipmentId" = s."id"), 0)::text AS "onHandKg",
-      COALESCE((SELECT SUM(ib."onHandKg" * b."landedUnitCostUsd") FROM batches b
-                  JOIN inventory_balances ib ON ib."batchId" = b."id"
-                 WHERE b."shipmentId" = s."id"), 0)::text AS "closingStockValueUsd",
       COALESCE((SELECT SUM(b."purchaseCostUsd" * COALESCE(pc."actualRateLocalPerUsd", pc."rateLocalPerUsd"))
                   FROM batches b WHERE b."shipmentId" = s."id"), 0)::text AS "goodsCostLocal",
       /*
@@ -399,50 +448,6 @@ export async function getShipmentProfitability(params: {
        */
       COALESCE((SELECT SUM(b."capitalisedCostUsd") * COALESCE(cr."rate", COALESCE(pc."actualRateLocalPerUsd", pc."rateLocalPerUsd"))
                   FROM batches b WHERE b."shipmentId" = s."id"), 0)::text AS "capitalisedCostLocal",
-      COALESCE((SELECT SUM(b."soldQuantityKg"
-                           * (b."purchaseCostUsd" * COALESCE(pc."actualRateLocalPerUsd", pc."rateLocalPerUsd") + b."capitalisedCostUsd" * COALESCE(cr."rate", COALESCE(pc."actualRateLocalPerUsd", pc."rateLocalPerUsd")))
-                           / NULLIF(b."orderedQuantityKg", 0))
-                  FROM batches b WHERE b."shipmentId" = s."id"), 0)::text AS "allocatedLandedCostLocal",
-      -- KG written off as lost, at the same landed cost per KG as what sold:
-      -- a cost of the shipment, never a sale and never cost of sales.
-      COALESCE((SELECT SUM(kl."quantityKg") FROM kg_losses kl JOIN batches b ON b."id" = kl."batchId"
-                 WHERE b."shipmentId" = s."id" AND kl."status" = 'POSTED'), 0)::text AS "lostKg",
-      COALESCE((SELECT SUM(kl."quantityKg" * b."landedUnitCostUsd") FROM kg_losses kl JOIN batches b ON b."id" = kl."batchId"
-                 WHERE b."shipmentId" = s."id" AND kl."status" = 'POSTED'), 0)::text AS "kgLossUsd",
-      COALESCE((SELECT SUM(kl."quantityKg"
-                           * (b."purchaseCostUsd" * COALESCE(pc."actualRateLocalPerUsd", pc."rateLocalPerUsd") + b."capitalisedCostUsd" * COALESCE(cr."rate", COALESCE(pc."actualRateLocalPerUsd", pc."rateLocalPerUsd")))
-                           / NULLIF(b."orderedQuantityKg", 0))
-                  FROM kg_losses kl JOIN batches b ON b."id" = kl."batchId"
-                 WHERE b."shipmentId" = s."id" AND kl."status" = 'POSTED'), 0)::text AS "kgLossLocal",
-      COALESCE((SELECT SUM(kl."quantityKg" * b."purchaseCostUsd" * COALESCE(pc."actualRateLocalPerUsd", pc."rateLocalPerUsd") / NULLIF(b."orderedQuantityKg", 0))
-                  FROM kg_losses kl JOIN batches b ON b."id" = kl."batchId"
-                 WHERE b."shipmentId" = s."id" AND kl."status" = 'POSTED'), 0)::text AS "lostGoodsLocal",
-      COALESCE((SELECT SUM(kl."quantityKg" * b."purchaseCostUsd" / NULLIF(b."orderedQuantityKg", 0))
-                  FROM kg_losses kl JOIN batches b ON b."id" = kl."batchId"
-                 WHERE b."shipmentId" = s."id" AND kl."status" = 'POSTED'), 0)::text AS "lostGoodsUsd",
-      -- KG sent to the roaster (roasting.ts): out of this shipment's stock into
-      -- roasted coffee, at the same landed cost per KG. Neither sold nor lost.
-      COALESCE((SELECT SUM(rb."inputKg") FROM roasting_batches rb JOIN batches b ON b."id" = rb."greenBatchId"
-                 WHERE b."shipmentId" = s."id" AND rb."status" <> 'CANCELLED'), 0)::text AS "roastedKg",
-      COALESCE((SELECT SUM(rb."inputKg" * b."landedUnitCostUsd") FROM roasting_batches rb JOIN batches b ON b."id" = rb."greenBatchId"
-                 WHERE b."shipmentId" = s."id" AND rb."status" <> 'CANCELLED'), 0)::text AS "roastedUsd",
-      COALESCE((SELECT SUM(rb."inputKg"
-                           * (b."purchaseCostUsd" * COALESCE(pc."actualRateLocalPerUsd", pc."rateLocalPerUsd") + b."capitalisedCostUsd" * COALESCE(cr."rate", COALESCE(pc."actualRateLocalPerUsd", pc."rateLocalPerUsd")))
-                           / NULLIF(b."orderedQuantityKg", 0))
-                  FROM roasting_batches rb JOIN batches b ON b."id" = rb."greenBatchId"
-                 WHERE b."shipmentId" = s."id" AND rb."status" <> 'CANCELLED'), 0)::text AS "roastedLocal",
-      COALESCE((SELECT SUM(rb."inputKg" * b."purchaseCostUsd" * COALESCE(pc."actualRateLocalPerUsd", pc."rateLocalPerUsd") / NULLIF(b."orderedQuantityKg", 0))
-                  FROM roasting_batches rb JOIN batches b ON b."id" = rb."greenBatchId"
-                 WHERE b."shipmentId" = s."id" AND rb."status" <> 'CANCELLED'), 0)::text AS "roastedGoodsLocal",
-      COALESCE((SELECT SUM(rb."inputKg" * b."purchaseCostUsd" / NULLIF(b."orderedQuantityKg", 0))
-                  FROM roasting_batches rb JOIN batches b ON b."id" = rb."greenBatchId"
-                 WHERE b."shipmentId" = s."id" AND rb."status" <> 'CANCELLED'), 0)::text AS "roastedGoodsUsd",
-      COALESCE((SELECT SUM(ib."onHandKg"
-                           * (b."purchaseCostUsd" * COALESCE(pc."actualRateLocalPerUsd", pc."rateLocalPerUsd") + b."capitalisedCostUsd" * COALESCE(cr."rate", COALESCE(pc."actualRateLocalPerUsd", pc."rateLocalPerUsd")))
-                           / NULLIF(b."orderedQuantityKg", 0))
-                  FROM batches b
-                  JOIN inventory_balances ib ON ib."batchId" = b."id"
-                 WHERE b."shipmentId" = s."id"), 0)::text AS "closingStockValueLocal",
       -- The same path in the company's own currency, at each invoice's rate.
       -- An invoice already in that currency counts at its own amount, as its
       -- journal did: to dollars at one rate and back at another moved it.
@@ -497,12 +502,12 @@ export async function getShipmentProfitability(params: {
    * its share of the office is counted?", which the accounts alone cannot.
    */
   const overheads = await getOverheadByShipment({ companyId: params.companyId, from: params.from, to: params.to });
-  const company = await prisma.company.findUniqueOrThrow({ where: { id: params.companyId }, select: { localCurrency: true } });
-  const poUsd = sellsInLocalCurrencyOnly(company.localCurrency);
+  const usdRate = await getReportUsdRate(params.companyId);
+  const kgSplit = await kgSplitByShipment(params.companyId, params.shipmentId);
   return rows.map((row) => {
-    const shaped = shape(row, poUsd);
+    const shaped = shape(row, kgSplit.get(row.shipmentId) ?? noKg(), usdRate);
     const overhead = overheads.get(row.shipmentId);
-    const allocatedOverheadUsd = toMoney(overhead?.usd ?? new Decimal(0));
+    const allocatedOverheadUsd = reportUsd(toMoney(overhead?.local ?? 0), toMoney(overhead?.usd ?? 0), usdRate);
     return {
       ...shaped,
       allocatedOverheadUsd,
@@ -653,9 +658,6 @@ export async function getCompanyProfitSummary(params: { companyId: string; from?
                      AND (${params.to ?? null}::date IS NULL OR cn."creditDate" <= ${params.to ?? null}::date)), 0))::text AS "soldKg"
   `;
 
-  const revenue = toMoney(rows[0]?.revenue ?? 0);
-  const cogs = toMoney(rows[0]?.cogs ?? 0);
-  const grossProfit = toMoney(revenue.minus(cogs));
   const soldKg = toQuantity(rows[0]?.soldKg ?? 0);
   const revenueLocal = toMoney(rows[0]?.revenueLocal ?? 0);
 
@@ -671,12 +673,20 @@ export async function getCompanyProfitSummary(params: { companyId: string; from?
     from: params.from ?? new Date(Date.UTC(1970, 0, 1)),
     to: params.to ?? new Date(Date.UTC(9999, 11, 31)),
   });
-  const netProfit = toMoney(pnl.totals.netProfitUsd);
   const netProfitLocal = toMoney(pnl.totals.netProfitLocal);
   // Gross Profit as the P&L states it: sales less the landed cost of the
   // coffee sold — its purchase cost and its shipment fees (client, 9 Dec).
   const statementGrossLocal = toMoney(dec(pnl.totals.grossProfitLocal));
-  const statementGrossUsd = toMoney(dec(pnl.totals.grossProfitUsd));
+  // Dollars: local ÷ the shared PO rate for Morocco and Pakistan, so every
+  // view states one profit; Dubai's are the books' own.
+  const usdRate = await getReportUsdRate(params.companyId);
+  /** The dollars the books hold the cost of sales in: what the ledger check compares. */
+  const bookedCogsUsd = toMoney(rows[0]?.cogs ?? 0);
+  const netProfit = reportUsd(netProfitLocal, toMoney(pnl.totals.netProfitUsd), usdRate);
+  const statementGrossUsd = reportUsd(statementGrossLocal, toMoney(dec(pnl.totals.grossProfitUsd)), usdRate);
+  const revenue = reportUsd(revenueLocal, toMoney(rows[0]?.revenue ?? 0), usdRate);
+  const grossProfit = usdRate ? statementGrossUsd : toMoney(revenue.minus(bookedCogsUsd));
+  const cogs = toMoney(revenue.minus(grossProfit));
   /** Everything between gross and net profit: operating expenses and other items. */
   const expenses = toMoney(grossProfit.minus(netProfit));
 
@@ -685,6 +695,7 @@ export async function getCompanyProfitSummary(params: { companyId: string; from?
     revenueLocal,
     netProfitLocal,
     cogsUsd: cogs,
+    bookedCogsUsd,
     expensesUsd: expenses,
     grossProfitUsd: grossProfit,
     netProfitUsd: netProfit,
@@ -702,6 +713,74 @@ export async function getCompanyProfitSummary(params: { companyId: string; from?
 }
 
 type BreakdownRow = { key: string; label: string; sublabel: string | null; revenue: string; cogs: string; qty: string };
+
+/**
+ * Morocco and Pakistan: the same breakdown from the cost of sales lines, whose
+ * dollars are local ÷ the shared PO rate, so a customer, coffee, batch or
+ * container adds up to the shipments and the P&L. Null for Dubai, which keeps
+ * the dollars its invoices were posted in.
+ */
+async function sharedRateBreakdown(
+  params: { companyId: string; from?: Date; to?: Date },
+  kind: 'customer' | 'product' | 'batch' | 'container',
+): Promise<BreakdownRow[] | null> {
+  const usdRate = await getReportUsdRate(params.companyId);
+  if (!usdRate) return null;
+  // Credits come off the customer they were given to; the other views list what each sale was.
+  const lines = (await getCogsReport(params)).filter((l) => kind === 'customer' || l.source === 'INVOICE');
+  const [customers, batches] = await Promise.all([
+    prisma.customer.findMany({ where: { id: { in: [...new Set(lines.map((l) => l.customerId))] } }, select: { id: true, country: true } }),
+    prisma.batch.findMany({
+      where: { id: { in: [...new Set(lines.map((l) => l.batchId).filter((id): id is string => !!id))] } },
+      select: { id: true, batchNumber: true, lot: { select: { lotNumber: true } }, item: { select: { id: true, itemName: true, originCountry: true } }, container: { select: { id: true, containerNumber: true, containerType: true } } },
+    }),
+  ]);
+  const countryOf = new Map(customers.map((c) => [c.id, c.country]));
+  const batchOf = new Map(batches.map((b) => [b.id, b]));
+  const out = new Map<string, { label: string; sublabel: string | null; revenue: Decimal; cogs: Decimal; qty: Decimal }>();
+  const add = (key: string, label: string, sublabel: string | null, revenueLocal: Decimal, cogsLocal: Decimal, qty: Decimal) => {
+    const row = out.get(key) ?? { label, sublabel, revenue: dec(0), cogs: dec(0), qty: dec(0) };
+    row.revenue = row.revenue.plus(revenueLocal);
+    row.cogs = row.cogs.plus(cogsLocal);
+    row.qty = row.qty.plus(qty);
+    out.set(key, row);
+  };
+  for (const l of lines) {
+    const b = l.batchId ? batchOf.get(l.batchId) : undefined;
+    if (kind === 'customer') add(l.customerId, l.customerName, countryOf.get(l.customerId) ?? null, l.revenueLocal, l.cogsLocal, l.quantityKg);
+    else if (!b) continue;
+    else if (kind === 'product') add(b.item.id, b.item.itemName, b.item.originCountry, l.revenueLocal, l.cogsLocal, l.quantityKg);
+    else if (kind === 'batch') add(b.id, b.batchNumber, b.lot.lotNumber, l.revenueLocal, l.cogsLocal, l.quantityKg);
+    else if (b.container) add(b.container.id, b.container.containerNumber, b.container.containerType, l.revenueLocal, l.cogsLocal, l.quantityKg);
+  }
+  if (kind === 'customer') {
+    // Price-only credits name no coffee, so they are not cost of sales lines.
+    const allowances = await prisma.$queryRaw<Array<{ customerId: string; value: string }>>`
+      SELECT cn."customerId", SUM(CASE WHEN cn."currency" = co."localCurrency" THEN cnl."lineTotal" ELSE cnl."lineTotalUsd" * cn."rateLocalPerUsd" END)::text AS value
+        FROM credit_note_lines cnl
+        JOIN credit_notes cn ON cn."id" = cnl."creditNoteId"
+        JOIN companies co ON co."id" = cn."companyId"
+       WHERE cn."companyId" = ${params.companyId} AND cn."status" = 'POSTED' AND cn."type" = 'CUSTOMER'
+         AND NOT (cnl."quantityKg" > 0 OR cnl."costTotalUsd" > 0)
+         AND (${params.from ?? null}::date IS NULL OR cn."creditDate" >= ${params.from ?? null}::date)
+         AND (${params.to ?? null}::date IS NULL OR cn."creditDate" <= ${params.to ?? null}::date)
+       GROUP BY cn."customerId"`;
+    for (const a of allowances) {
+      const row = out.get(a.customerId);
+      if (row) row.revenue = row.revenue.minus(a.value);
+    }
+  }
+  return [...out.entries()]
+    .sort(([, a], [, b]) => b.revenue.comparedTo(a.revenue))
+    .map(([key, v]) => ({
+      key,
+      label: v.label,
+      sublabel: v.sublabel,
+      revenue: v.revenue.dividedBy(usdRate).toString(),
+      cogs: v.cogs.dividedBy(usdRate).toString(),
+      qty: v.qty.toString(),
+    }));
+}
 
 function shapeBreakdown(rows: BreakdownRow[]) {
   return rows.map((row) => {
@@ -726,6 +805,8 @@ function shapeBreakdown(rows: BreakdownRow[]) {
 }
 
 export async function getCustomerProfitability(params: { companyId: string; from?: Date; to?: Date }) {
+  const shared = await sharedRateBreakdown(params, 'customer');
+  if (shared) return shapeBreakdown(shared);
   const rows = await prisma.$queryRaw<BreakdownRow[]>`
     SELECT c."id" AS key, c."customerName" AS label, c."country" AS sublabel,
            (COALESCE(SUM(sil."lineTotalUsd"), 0)
@@ -757,6 +838,8 @@ export async function getCustomerProfitability(params: { companyId: string; from
 }
 
 export async function getProductProfitability(params: { companyId: string; from?: Date; to?: Date }) {
+  const shared = await sharedRateBreakdown(params, 'product');
+  if (shared) return shapeBreakdown(shared);
   const rows = await prisma.$queryRaw<BreakdownRow[]>`
     SELECT ci."id" AS key, ci."itemName" AS label, ci."originCountry" AS sublabel,
            COALESCE(SUM(sil."lineTotalUsd"), 0)::text AS revenue,
@@ -775,6 +858,8 @@ export async function getProductProfitability(params: { companyId: string; from?
 }
 
 export async function getBatchProfitability(params: { companyId: string; from?: Date; to?: Date }) {
+  const shared = await sharedRateBreakdown(params, 'batch');
+  if (shared) return shapeBreakdown(shared);
   const rows = await prisma.$queryRaw<BreakdownRow[]>`
     SELECT b."id" AS key, b."batchNumber" AS label, l."lotNumber" AS sublabel,
            COALESCE(SUM(sil."lineTotalUsd"), 0)::text AS revenue,
@@ -794,6 +879,8 @@ export async function getBatchProfitability(params: { companyId: string; from?: 
 }
 
 export async function getContainerProfitability(params: { companyId: string; from?: Date; to?: Date }) {
+  const shared = await sharedRateBreakdown(params, 'container');
+  if (shared) return shapeBreakdown(shared);
   const rows = await prisma.$queryRaw<BreakdownRow[]>`
     SELECT ct."id" AS key, ct."containerNumber" AS label, ct."containerType"::text AS sublabel,
            COALESCE(SUM(sil."lineTotalUsd"), 0)::text AS revenue,
@@ -849,7 +936,7 @@ export async function getMonthlyProfitability(params: { companyId: string; month
                        OR (a."type" = 'INCOME' AND a."reportGroup" = 'OTHER_INCOME'))
                   AND date_trunc('month', je."entryDate") = p."month"), 0)::text AS expenses,
       -- The same month in the company's own currency, from the ledger: for
-      -- Morocco and Pakistan the dollars are these ÷ the orders' average rate.
+      -- Morocco and Pakistan the dollars are these ÷ the shared PO rate.
       COALESCE((SELECT SUM(jl."creditLocal" - jl."debitLocal")
                  FROM journal_lines jl
                  JOIN journal_entries je ON je."id" = jl."journalEntryId"
@@ -951,7 +1038,10 @@ export type CogsLine = {
   revenueLocal: Decimal;
   cogsLocal: Decimal;
   grossProfitLocal: Decimal;
-  /** The USD/MAD rate of the order the sold coffee came from: management dollars are stated at it. */
+  /**
+   * The rate this line's dollars are stated at: the shared PO rate every
+   * report uses (Morocco and Pakistan), else its order's own.
+   */
   rateLocalPerUsd: Decimal | null;
   source: 'INVOICE' | 'CREDIT';
   /** Green coffee as bought, or roasted (roasting.ts): the Profit and Loss shows each apart. */
@@ -1038,14 +1128,16 @@ export async function getCogsReport(params: { companyId: string; from?: Date; to
   const batchIds = [...new Set(rows.map((r) => r.batchId).filter((id): id is string => !!id))];
   const costing = batchIds.length ? await getBatchCostingIndex({ companyId: params.companyId, batchIds }) : new Map();
 
+  const usdRate = await getReportUsdRate(params.companyId);
+
   return rows.map((row) => {
-    const revenueUsd = toMoney(row.revenueUsd);
-    const cogsUsd = toMoney(row.cogsUsd);
     const revenueLocal = toMoney(row.revenueLocal);
+    const revenueUsd = reportUsd(revenueLocal, toMoney(row.revenueUsd), usdRate);
     const batchCosting = row.batchId ? costing.get(row.batchId) : undefined;
     const perKgLocal = batchCosting?.landedPerKgLocal;
     // A credit with no coffee behind it carries no cost in either currency.
     const cogsLocal = perKgLocal ? toMoney(toQuantity(row.quantityKg).times(perKgLocal)) : new Decimal(0);
+    const cogsUsd = reportUsd(cogsLocal, toMoney(row.cogsUsd), usdRate);
     return {
       invoiceId: row.invoiceId,
       batchId: row.batchId,
@@ -1065,7 +1157,7 @@ export async function getCogsReport(params: { companyId: string; from?: Date; to
       revenueLocal,
       cogsLocal,
       grossProfitLocal: toMoney(revenueLocal.minus(cogsLocal)),
-      rateLocalPerUsd: batchCosting?.rateLocalPerUsd ?? null,
+      rateLocalPerUsd: usdRate ?? batchCosting?.rateLocalPerUsd ?? null,
       source: row.source === 'CREDIT' ? 'CREDIT' : 'INVOICE',
       itemForm: row.itemForm === 'ROASTED' ? 'ROASTED' : 'GREEN',
     };

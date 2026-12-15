@@ -19,7 +19,7 @@ export default async function NewRoastingPage() {
   const allowed = warehouseScope(user);
   const [stock, vendors] = await Promise.all([
     getRoastableStock(companyId).then((rows) => (allowed ? rows.filter((r) => allowed.includes(r.warehouseId)) : rows)),
-    prisma.vendor.findMany({ where: { companyId, status: 'ACTIVE' }, orderBy: { vendorName: 'asc' }, select: { id: true, vendorName: true, vendorCode: true } }),
+    prisma.vendor.findMany({ where: { companyId, status: 'ACTIVE', isRoaster: true }, orderBy: { vendorName: 'asc' }, select: { id: true, vendorName: true, vendorCode: true } }),
   ]);
 
   return (
@@ -45,6 +45,7 @@ export default async function NewRoastingPage() {
             perKgLocal: showCost ? s.perKgLocal.toString() : null,
             perKgUsd: showCost ? s.perKgUsd.toString() : null,
           }))}
+          canCreateRoaster={can(user, PERMISSIONS.VENDORS_CREATE)}
           vendors={vendors.map((v) => ({ value: v.id, label: v.vendorName, hint: v.vendorCode }))}
         />
       )}

@@ -51,7 +51,7 @@ export default async function SalesReportPage({
 
   /*
    * Morocco and Pakistan: every invoice is in the company's own money, and the
-   * dollars are those figures ÷ the purchase orders' average rate (client,
+   * dollars are those figures ÷ the shared PO rate (client,
    * 2 Dec). Elsewhere each invoice's own dollars, added up.
    */
   const usdRate = await getReportUsdRate(user.activeCompany.id);
@@ -139,7 +139,7 @@ export default async function SalesReportPage({
             <CardDescription>
               Each row opens the invoice it came from. Amounts are in the currency each was raised in; the totals
               above are stated in USD so they can be added together
-              {atAvg ? ` — the ${user.activeCompany.localCurrency} figures ÷ the purchase orders' average rate, ${usdRate!.toFixed(4)}` : ''}.
+              {atAvg ? ` — the ${user.activeCompany.localCurrency} figures ÷ the shared PO rate, ${usdRate!.toFixed(4)}` : ''}.
             </CardDescription>
           </CardHeader>
           <CardContent className="px-0 pb-0">

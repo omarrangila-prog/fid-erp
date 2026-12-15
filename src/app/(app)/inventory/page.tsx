@@ -1,6 +1,7 @@
 import { getOrderSalesProgress } from '@/lib/services/profitability';
 import { SalesProgressBar } from '@/components/shared/sales-progress';
 import type { Metadata } from 'next';
+import { getReportUsdRate } from '@/lib/services/management-fx';
 import { PrintHeader } from '@/components/shared/print-header';
 import Link from 'next/link';
 import { requirePageAccess, can } from '@/lib/auth/guards';
@@ -49,6 +50,7 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
   // so only when nothing narrows the view.
   const checks = !filtered && !scope && showProfit && showSales ? await getItemProfitabilityChecks(companyId, report) : [];
   const local = report.localCurrency;
+  const usdRate = await getReportUsdRate(user.activeCompany.id);
   const itemQuery = new URLSearchParams(
     Object.entries({ warehouse: values.warehouse, shipment: values.shipment, batch: values.batch, container: values.container, from: values.from, to: values.to }).filter(
       (entry): entry is [string, string] => !!entry[1],
@@ -454,7 +456,7 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
         <p className="text-xs text-ink-subtle">
           Sold is what posted invoices sold, less returns. Revenue is each invoice line for the item — never a whole invoice. A payment
           made against a whole invoice is shared over its lines in proportion to their value; agent collections count as collected. Cost
-          of goods sold is the landed cost of the KG sold, as posted. Figures in {local}; ≈ USD is each transaction at its own rate.
+          of goods sold is the landed cost of the KG sold, as posted. Figures in {local}; ≈ USD is {usdRate ? `at the shared PO rate, ${usdRate.toFixed(4)}` : 'each transaction at its own rate'}.
         </p>
       </section>
 

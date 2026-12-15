@@ -6,7 +6,7 @@ import { getCurrentUser } from '@/lib/auth/session';
 import { PERMISSIONS } from '@/lib/constants';
 import { prisma } from '@/lib/db';
 import { dec } from '@/lib/money';
-import { getRoasting } from '@/lib/services/roasting';
+import { getRoasting, roastingBillAmount } from '@/lib/services/roasting';
 import { companyToday, formatDate, formatDateTime, formatMoney, formatPercent, formatQuantityKg, formatRate, toDateInputValue } from '@/lib/format';
 import { PageHeader } from '@/components/shared/page-header';
 import { Metric, MetricGrid, DetailRow } from '@/components/shared/stat-card';
@@ -47,20 +47,20 @@ export default async function RoastingDetailPage({ params }: { params: Promise<{
   if (!r) notFound();
 
   const [vendors, cashAccounts, attachments] = await Promise.all([
-    prisma.vendor.findMany({ where: { companyId, status: 'ACTIVE' }, orderBy: { vendorName: 'asc' }, select: { id: true, vendorName: true, vendorCode: true } }),
+    prisma.vendor.findMany({ where: { companyId, status: 'ACTIVE', OR: [{ isRoaster: true }, ...(r.vendorId ? [{ id: r.vendorId }] : [])] }, orderBy: { vendorName: 'asc' }, select: { id: true, vendorName: true, vendorCode: true } }),
     prisma.cashBankAccount.findMany({ where: { companyId, status: 'ACTIVE' }, orderBy: [{ accountType: 'asc' }, { name: 'asc' }], select: { id: true, name: true, currency: true } }),
     can(user, PERMISSIONS.ATTACHMENTS_VIEW) ? loadAttachments(companyId, 'RoastingBatch', id) : Promise.resolve([]),
   ]);
   // The green order's own dollar rate, recorded on the batch when it left stock: the rate a bill in the other currency is entered at by default.
   const orderRate = r.greenCostUsd.greaterThan(0) ? r.greenCostLocal.dividedBy(r.greenCostUsd) : dec(1);
   const status = ROASTING_STATUS[r.status];
-  const vendor = r.vendorName ? vendors.find((v) => v.vendorName === r.vendorName) : undefined;
+  const bill = r.roastRatePerKg ? roastingBillAmount(r.roastRatePerKg, r.inputKg) : null;
 
   return (
     <div className="space-y-6">
       <PageHeader
         title={`${r.roastingNumber} — ${r.greenItemName}`}
-        description={`Sent ${formatDate(r.sentDate)} · green batch ${r.greenBatchNumber} · ${r.orderReference}`}
+        description={`Dispatched ${formatDate(r.sentDate)}${r.completedDate ? ` · received ${formatDate(r.completedDate)}` : ''} · ${r.vendorName ?? 'roaster not chosen'} · ${r.orderReference}`}
         breadcrumbs={[{ label: 'Inventory', href: '/inventory' }, { label: 'Coffee Roasting', href: '/roasting' }, { label: r.roastingNumber }]}
         meta={
           <>
@@ -90,10 +90,18 @@ export default async function RoastingDetailPage({ params }: { params: Promise<{
         </CardHeader>
         <CardContent>
           <MetricGrid data-testid="roasting-figures">
-            <Metric label="Batch quantity (green)" value={formatQuantityKg(r.inputKg)} />
-            <Metric label="Weight loss" value={r.lossKg ? formatQuantityKg(r.lossKg) : '—'} hint={r.lossPct ? `${formatPercent(r.lossPct)} loss` : undefined} />
+            <Metric label="Dispatched to the roaster" value={formatDate(r.sentDate)} hint={r.vendorName ?? undefined} />
+            <Metric label="Received back" value={r.completedDate ? formatDate(r.completedDate) : 'At the roaster'} />
+            <Metric label="Green coffee sent" value={formatQuantityKg(r.inputKg)} />
+            <Metric label="Roast loss" value={r.lossKg ? formatQuantityKg(r.lossKg) : '—'} hint={r.lossPct ? `${formatPercent(r.lossPct)} loss` : undefined} />
             {r.abnormalLossKg.greaterThan(0) ? <Metric label="Abnormal loss (expensed)" value={formatQuantityKg(r.abnormalLossKg)} tone="negative" /> : null}
-            <Metric label="Roasted coffee" value={r.outputKg ? formatQuantityKg(r.outputKg) : 'At the roaster'} />
+            <Metric label="Roasted KG received" value={r.outputKg ? formatQuantityKg(r.outputKg) : 'At the roaster'} />
+            {bill && r.roastRateCurrency ? (
+              <>
+                <Metric label="Roasting rate" value={`${formatMoney(r.roastRatePerKg!, r.roastRateCurrency)} per KG`} hint="On the green KG sent" />
+                <Metric label="Roasting bill" value={formatMoney(bill, r.roastRateCurrency)} hint={`${formatQuantityKg(r.inputKg)} × ${formatMoney(r.roastRatePerKg!, r.roastRateCurrency)}`} />
+              </>
+            ) : null}
             {showCost ? (
               <>
                 <Metric label="Green landed cost / KG" value={formatMoney(r.greenCostPerKgLocal, local)} hint={local !== 'USD' ? `USD ${r.greenCostPerKgUsd.toFixed(4)}` : undefined} />
@@ -124,12 +132,13 @@ export default async function RoastingDetailPage({ params }: { params: Promise<{
           inputKg={r.inputKg.toString()}
           greenCostLocal={showCost ? r.greenCostLocal.toString() : null}
           greenCostPerKgLocal={showCost ? r.greenCostPerKgLocal.toString() : null}
+          canCreateRoaster={can(user, PERMISSIONS.VENDORS_CREATE)}
           today={toDateInputValue(companyToday(user.activeCompany.timezone))}
           sentDate={toDateInputValue(r.sentDate)}
           localCurrency={local}
           orderRate={orderRate.toDecimalPlaces(6).toString()}
           vendors={vendors.map((v) => ({ value: v.id, label: v.vendorName, hint: v.vendorCode }))}
-          defaultVendorId={vendor?.id ?? null}
+          defaultVendorId={r.vendorId}
           cashAccounts={cashAccounts.map((a) => ({ value: a.id, label: a.name, hint: a.currency, currency: a.currency }))}
         />
       ) : null}
@@ -145,7 +154,16 @@ export default async function RoastingDetailPage({ params }: { params: Promise<{
                 <Link href={`/inventory/batches/${r.greenBatchId}`} className="text-gold-700 hover:underline">
                   {r.greenBatchNumber}
                 </Link>{' '}
-                · {r.greenItemName}
+                · {r.greenItemName} · Lot {r.greenLotNumber}
+              </DetailRow>
+              <DetailRow label="Source shipment">
+                {r.shipmentId ? (
+                  <Link href={`/shipments/${r.shipmentId}`} className="text-gold-700 hover:underline">
+                    {r.orderReference}
+                  </Link>
+                ) : (
+                  r.orderReference
+                )}
               </DetailRow>
               <DetailRow label="Purchase order">
                 {r.purchaseContractId ? (
@@ -158,8 +176,8 @@ export default async function RoastingDetailPage({ params }: { params: Promise<{
               </DetailRow>
               <DetailRow label="Warehouse">{r.warehouseName}</DetailRow>
               <DetailRow label="Roaster">{r.vendorName ?? '—'}</DetailRow>
-              <DetailRow label="Sent to roaster">{formatDate(r.sentDate)}</DetailRow>
-              <DetailRow label="Completed">{r.completedDate ? formatDate(r.completedDate) : '—'}</DetailRow>
+              <DetailRow label="Dispatch date">{formatDate(r.sentDate)}</DetailRow>
+              <DetailRow label="Receipt date">{r.completedDate ? formatDate(r.completedDate) : '—'}</DetailRow>
               <DetailRow label="Roasted item">{r.roastedItemName ?? '—'}</DetailRow>
               <DetailRow label="Roasted batch">
                 {r.roastedBatchId ? (
@@ -170,7 +188,9 @@ export default async function RoastingDetailPage({ params }: { params: Promise<{
                   '—'
                 )}
               </DetailRow>
-              <DetailRow label="Entered by">{r.createdBy}</DetailRow>
+              <DetailRow label="Entered by">
+                {r.createdBy} · {formatDateTime(r.createdAt)}
+              </DetailRow>
               {r.notes ? <DetailRow label="Notes">{r.notes}</DetailRow> : null}
             </dl>
           </CardContent>
@@ -189,31 +209,27 @@ export default async function RoastingDetailPage({ params }: { params: Promise<{
                 <Table data-testid="roasting-charges">
                   <THead>
                     <TR>
-                      <TH>Date</TH>
                       <TH>What</TH>
                       <TH className="text-right">Amount</TH>
                       <TH>Paid / owed</TH>
-                      <TH>Status</TH>
                     </TR>
                   </THead>
                   <TBody>
                     {r.charges.map((c) => (
                       <TR key={c.id}>
-                        <TD>
-                          <Link href={`/finance/expenses/${c.id}`} className="text-gold-700 hover:underline">
+                        <TD className="whitespace-normal">
+                          {c.description}
+                          <Link href={`/finance/expenses/${c.id}`} className="block text-xs text-gold-700 hover:underline">
                             {formatDate(c.expenseDate)}
                           </Link>
-                        </TD>
-                        <TD>
-                          {c.description}
                           {c.reference ? <span className="block text-xs text-ink-subtle">Ref. {c.reference}</span> : null}
                         </TD>
                         <TD className="text-right tnum">
                           {formatMoney(c.amount, c.currency)}
                           {c.currency !== local ? <span className="block text-xs text-ink-subtle">{formatMoney(c.amountLocal, local)} at {formatRate(dec(c.amountLocal).dividedBy(dec(c.amount)))}</span> : null}
                         </TD>
-                        <TD>{c.cashBankAccount ? `Paid — ${c.cashBankAccount.name}` : c.vendor ? `Owed to ${c.vendor.vendorName}` : 'Accrued (unpaid)'}</TD>
-                        <TD>
+                        <TD className="whitespace-normal">
+                          <span className="mb-1 block">{c.cashBankAccount ? `Paid — ${c.cashBankAccount.name}` : c.vendor ? `Owed to ${c.vendor.vendorName}` : 'Accrued (unpaid)'}</span>
                           <Badge tone={c.status === 'POSTED' ? 'success' : 'neutral'}>{c.status === 'POSTED' ? 'Posted' : c.status === 'REVERSED' ? 'Reversed' : c.status}</Badge>
                         </TD>
                       </TR>
@@ -259,6 +275,7 @@ export default async function RoastingDetailPage({ params }: { params: Promise<{
       <Card>
         <CardHeader>
           <CardTitle>Batch history</CardTitle>
+          <CardDescription>When each step was entered. The dispatch and receipt dates are above.</CardDescription>
         </CardHeader>
         <CardContent>
           <ol className="space-y-1 text-sm" data-testid="roasting-history">

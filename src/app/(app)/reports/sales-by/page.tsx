@@ -13,6 +13,7 @@ import { FilterChips } from '@/components/shared/filter-bar';
 import { DateRangePicker } from '@/components/shared/date-range';
 import { ReportShareButton } from '@/components/share/report-share-button';
 import { PrintHeader } from '@/components/shared/print-header';
+import { SharedRateNote } from '@/components/shared/shared-rate-note';
 import { Card, CardContent } from '@/components/ui/card';
 import { EmptyState } from '@/components/ui/feedback';
 import { StatementHeader, FavouriteStar } from '@/components/reports/report-statement';
@@ -54,7 +55,7 @@ export default async function SalesByPage({
   // The company's currency first — Morocco invoices in dirhams — with the
   // USD equivalent under each figure.
   const local = user.activeCompany.localCurrency;
-  // Morocco and Pakistan: dollars at the purchase orders' average rate.
+  // Morocco and Pakistan: dollars at the shared PO rate.
   const usdRate = await getReportUsdRate(user.activeCompany.id);
   const revenue = sum((r) => r.revenueLocal);
   const cost = sum((r) => r.costLocal);
@@ -144,6 +145,7 @@ export default async function SalesByPage({
           </CardContent>
         </Card>
       )}
+      <SharedRateNote rate={usdRate} currency={local} />
     </div>
   );
 }

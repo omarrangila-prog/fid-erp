@@ -3,6 +3,7 @@ import { prisma } from '@/lib/db';
 import { dec, toMoney, toQuantity, type Decimal } from '@/lib/money';
 import { getCogsReport } from '@/lib/services/profitability';
 import { getBatchCostingIndex } from '@/lib/services/landed-cost';
+import { getReportUsdRate } from '@/lib/services/management-fx';
 
 /**
  * What the cost of goods sold is made of.
@@ -25,6 +26,8 @@ export type CostOfSalesPart = { key: string; label: string; local: Decimal; usd:
 export type CostOfSalesByOrder = {
   contractId: string | null;
   reference: string;
+  /** Roasted coffee (roasting.ts): the order its green coffee came from. A row of its own, apart from the order's green sales. */
+  roastedFrom: string | null;
   soldKg: Decimal;
   revenue: { local: Decimal; usd: Decimal };
   /** The coffee itself: the Profit and Loss's Cost of Goods Sold. */
@@ -56,6 +59,8 @@ export async function getCostOfSalesBreakdown(params: {
   const lines = (await getCogsReport({ companyId: params.companyId, from: params.from, to: params.to })).filter(
     (l) => (!params.contractId || l.contractId === params.contractId) && (!params.customerId || l.customerId === params.customerId),
   );
+  // Where reports state dollars at the shared PO rate, the lines already are; their charges follow.
+  const usdRate = await getReportUsdRate(params.companyId);
   const batchIds = [...new Set(lines.map((l) => l.batchId).filter((id): id is string => Boolean(id)))];
   const costing = batchIds.length ? await getBatchCostingIndex({ companyId: params.companyId, batchIds }) : new Map();
 
@@ -85,12 +90,25 @@ export async function getCostOfSalesBreakdown(params: {
     parts.set(key, part);
   };
 
-  const orders = new Map<string, { contractId: string | null; reference: string; soldKg: Decimal; revenueLocal: Decimal; revenueUsd: Decimal; cogsLocal: Decimal; cogsUsd: Decimal; expenseLocal: Decimal; expenseUsd: Decimal }>();
+  // Which order each roasted batch's green coffee came from.
+  const roastedIds = [...new Set(lines.filter((l) => l.itemForm === 'ROASTED' && !l.contractId && l.batchId).map((l) => l.batchId!))];
+  const roastedSource = new Map(
+    (roastedIds.length
+      ? await prisma.roastingBatch.findMany({
+          where: { companyId: params.companyId, roastedBatchId: { in: roastedIds } },
+          select: { roastedBatchId: true, purchaseContractId: true, greenBatch: { select: { purchaseContract: { select: { contractReference: true } } } } },
+        })
+      : []
+    ).map((r) => [r.roastedBatchId!, { contractId: r.purchaseContractId, reference: r.greenBatch.purchaseContract?.contractReference ?? null }]),
+  );
+
+  const orders = new Map<string, { contractId: string | null; roastedFrom: string | null; reference: string; soldKg: Decimal; revenueLocal: Decimal; revenueUsd: Decimal; cogsLocal: Decimal; cogsUsd: Decimal; expenseLocal: Decimal; expenseUsd: Decimal }>();
   const orderOf = (line: (typeof lines)[number]) => {
-    // Roasted coffee has no purchase order of its own (roasting.ts): it is one line, not "No purchase order".
+    // Roasted coffee has no purchase order of its own (roasting.ts): it is a line under the order its green coffee came from.
     const roasted = line.itemForm === 'ROASTED' && !line.contractId;
-    const key = roasted ? 'roasted' : (line.contractId ?? 'none');
-    const o = orders.get(key) ?? { contractId: line.contractId, reference: roasted ? 'Roasted coffee' : line.contractReference || 'No purchase order', soldKg: dec(0), revenueLocal: dec(0), revenueUsd: dec(0), cogsLocal: dec(0), cogsUsd: dec(0), expenseLocal: dec(0), expenseUsd: dec(0) };
+    const source = roasted && line.batchId ? roastedSource.get(line.batchId) : undefined;
+    const key = roasted ? `roasted:${source?.contractId ?? ''}` : (line.contractId ?? 'none');
+    const o = orders.get(key) ?? { contractId: line.contractId, roastedFrom: source?.contractId ?? null, reference: roasted ? (source?.reference ? `${source.reference} — Roasted coffee` : 'Roasted coffee') : line.contractReference || 'No purchase order', soldKg: dec(0), revenueLocal: dec(0), revenueUsd: dec(0), cogsLocal: dec(0), cogsUsd: dec(0), expenseLocal: dec(0), expenseUsd: dec(0) };
     orders.set(key, o);
     return o;
   };
@@ -109,7 +127,7 @@ export async function getCostOfSalesBreakdown(params: {
     // The charges' share of this line, per KG as the costing prices it; the
     // coffee is the rest, so the two always make the line's cost exactly.
     const expenseLocal = kg.times(c.allocatedExpenseLocal).dividedBy(c.orderedKg);
-    const expenseUsd = kg.times(c.allocatedExpenseUsd).dividedBy(c.orderedKg);
+    const expenseUsd = usdRate ? expenseLocal.dividedBy(usdRate) : kg.times(c.allocatedExpenseUsd).dividedBy(c.orderedKg);
     order.expenseLocal = order.expenseLocal.plus(expenseLocal);
     order.expenseUsd = order.expenseUsd.plus(expenseUsd);
 
@@ -138,6 +156,7 @@ export async function getCostOfSalesBreakdown(params: {
       const expenses = { local: toMoney(o.expenseLocal), usd: toMoney(o.expenseUsd) };
       return {
         contractId: o.contractId,
+        roastedFrom: o.roastedFrom,
         reference: o.reference,
         soldKg: toQuantity(o.soldKg),
         revenue: { local: toMoney(o.revenueLocal), usd: toMoney(o.revenueUsd) },

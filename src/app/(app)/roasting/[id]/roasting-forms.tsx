@@ -8,6 +8,9 @@ import { Button } from '@/components/ui/button';
 import { Input, Select, Textarea } from '@/components/ui/input';
 import { Field } from '@/components/ui/field';
 import { Combobox, type ComboOption } from '@/components/ui/combobox';
+import { MasterSelect } from '@/components/shared/master-select';
+import { roasterCreateSpec } from '@/components/shared/master-specs';
+import { useClientKey } from '@/lib/use-client-key';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { ConfirmDialog } from '@/components/ui/confirm';
 import { cancelRoastingAction, completeRoastingAction, undoRoastingCompletionAction } from '@/server/actions/roasting-actions';
@@ -18,11 +21,15 @@ const validRate = (v: string) => /^\d+(\.\d{1,8})?$/.test(v.trim()) && Number(v)
 const fmtKg = (v: number) => `${v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 3 })} KG`;
 const fmtMoney = (v: number, currency: string) => `${currency} ${v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
-type Charge = { key: number; description: string; amount: string; currency: string; rate: string; paid: 'UNPAID' | 'PAID'; vendorId: string | null; cashBankAccountId: string | null; reference: string };
+// Whole grams × ten-thousandths of the currency, as the server's decimals work it out.
+const billOf = (kg: string, ratePerKg: string) => (Math.round(Number(kg) * 1000) * Math.round(Number(ratePerKg) * 10000)) / 1e7;
+
+type Charge = { key: number; description: string; perKg: string; amount: string; currency: string; rate: string; paid: 'UNPAID' | 'PAID'; vendorId: string | null; cashBankAccountId: string | null; reference: string };
 
 /**
- * Completing a roasting batch: the actual weight loss and the roasting bill
- * (and any other direct charge), paid or owed. The preview is the
+ * Completing a roasting batch: the day it came back, the actual weight loss
+ * and the roasting bill (and any other direct charge), paid or owed. The bill
+ * is the roaster's price per KG × the green KG sent. The preview is the
  * specification's arithmetic; the server works it out again in decimals.
  */
 export function CompleteRoastingForm({
@@ -37,7 +44,9 @@ export function CompleteRoastingForm({
   vendors,
   defaultVendorId,
   cashAccounts,
+  canCreateRoaster,
 }: {
+  canCreateRoaster: boolean;
   id: string;
   inputKg: string;
   greenCostLocal: string | null;
@@ -51,7 +60,10 @@ export function CompleteRoastingForm({
   cashAccounts: Array<ComboOption & { currency: string }>;
 }) {
   const router = useRouter();
-  const [date, setDate] = React.useState(today);
+  const clientKey = useClientKey();
+  // Empty until it is entered: the day the coffee came back is rarely the day it is typed in.
+  const [date, setDate] = React.useState('');
+  const [roasterId, setRoasterId] = React.useState<string | null>(defaultVendorId);
   const [lossKg, setLossKg] = React.useState('');
   const [abnormalKg, setAbnormalKg] = React.useState('');
   const [notes, setNotes] = React.useState('');
@@ -59,8 +71,10 @@ export function CompleteRoastingForm({
   const blank = (key: number, description: string): Charge => ({
     key,
     description,
+    perKg: '',
     amount: '',
-    currency: 'USD',
+    // Pakistan's roasters bill in rupees.
+    currency: localCurrency === 'PKR' ? 'PKR' : 'USD',
     rate: orderRate,
     paid: 'UNPAID',
     vendorId: defaultVendorId,
@@ -72,17 +86,24 @@ export function CompleteRoastingForm({
   const input = Number(inputKg);
 
   const set = (key: number, patch: Partial<Charge>) => setCharges((all) => all.map((c) => (c.key === key ? { ...c, ...patch } : c)));
-  const filled = charges.filter((c) => c.amount.trim() !== '');
+  // The first charge is the roasting bill: from its rate per KG when one is given.
+  const bill = charges[0];
+  const rated = (c: Charge) => c === bill && c.perKg.trim() !== '';
+  const amountOf = (c: Charge) => (rated(c) ? (validAmount(c.perKg) ? billOf(inputKg, c.perKg).toFixed(4) : '') : c.amount.trim());
+  const filled = charges.filter((c) => rated(c) || c.amount.trim() !== '');
   const lossOk = validKg(lossKg, true);
   const abnormalOk = abnormalKg.trim() === '' || validKg(abnormalKg, true);
   const totalLoss = (lossOk ? Number(lossKg) : 0) + (abnormalOk && abnormalKg.trim() ? Number(abnormalKg) : 0);
   const errors: string[] = [];
+  if (!date) errors.push('Enter the date the roasted coffee came back.');
+  else if (date < sentDate) errors.push(`The receipt date cannot be before the dispatch date (${sentDate}).`);
+  if (!roasterId) errors.push('Choose the roaster: the bill is posted under their name.');
   if (lossKg.trim() !== '' && !lossOk) errors.push('Enter the weight loss in KG (0 or more, up to three decimals).');
   if (!abnormalOk) errors.push('Enter the abnormal loss in KG (0 or more), or leave it empty.');
   if (lossOk && totalLoss >= input) errors.push(`The weight loss must be less than the batch quantity (${fmtKg(input)}).`);
   for (const c of filled) {
     if (!c.description.trim()) errors.push('Say what each charge is.');
-    if (!validAmount(c.amount)) errors.push(`${c.description || 'Charge'}: enter the amount as a number.`);
+    if (!validAmount(amountOf(c))) errors.push(`${c.description || 'Charge'}: enter the ${rated(c) ? 'rate per KG' : 'amount'} as a number.`);
     if (c.currency !== localCurrency && !validRate(c.rate)) errors.push(`${c.description || 'Charge'}: enter the ${localCurrency} per USD rate.`);
     if (c.paid === 'PAID' && !c.cashBankAccountId) errors.push(`${c.description || 'Charge'}: choose the cash or bank account it was paid from.`);
     if (c.paid === 'PAID') {
@@ -90,11 +111,11 @@ export function CompleteRoastingForm({
       if (account && account.currency !== c.currency) errors.push(`${c.description || 'Charge'}: ${account.label} is a ${account.currency} account; the bill is in ${c.currency}.`);
     }
   }
-  if (filled.length === 0) errors.push('Enter the roasting bill amount.');
+  if (filled.length === 0) errors.push('Enter the roasting rate per KG, or the bill amount.');
 
   // Preview, in the company's currency.
   const rateNum = (c: Charge) => (c.currency === localCurrency ? 1 : Number(c.rate));
-  const chargesLocal = filled.reduce((t, c) => t + (validAmount(c.amount) ? Number(c.amount) * rateNum(c) : 0), 0);
+  const chargesLocal = filled.reduce((t, c) => t + (validAmount(amountOf(c)) ? Number(amountOf(c)) * rateNum(c) : 0), 0);
   const output = input - totalLoss;
   const abnormal = abnormalOk && abnormalKg.trim() ? Number(abnormalKg) : 0;
   const total = greenCostLocal !== null && greenCostPerKgLocal !== null ? Number(greenCostLocal) - abnormal * Number(greenCostPerKgLocal) + chargesLocal : null;
@@ -108,15 +129,18 @@ export function CompleteRoastingForm({
         lossKg: lossKg.trim(),
         abnormalLossKg: abnormalKg.trim() || null,
         notes: notes.trim() || null,
+        vendorId: roasterId,
+        clientKey: clientKey(),
         charges: filled.map((c) => ({
           description: c.description.trim(),
-          amount: c.amount.trim(),
+          amount: rated(c) ? null : c.amount.trim(),
+          ratePerKg: rated(c) ? c.perKg.trim() : null,
           currency: c.currency,
           // Units of the currency per USD: 1 for a dollar bill, the rate for one in the company's currency.
           rateToUsd: c.currency === 'USD' ? '1' : c.rate.trim(),
           rateLocalPerUsd: c.currency === 'USD' ? c.rate.trim() : null,
           cashBankAccountId: c.paid === 'PAID' ? c.cashBankAccountId : null,
-          vendorId: c.paid === 'UNPAID' ? c.vendorId : null,
+          vendorId: c.paid === 'UNPAID' ? (c === bill ? roasterId : c.vendorId) : null,
           reference: c.reference.trim() || null,
         })),
       });
@@ -134,21 +158,34 @@ export function CompleteRoastingForm({
   return (
     <Card data-testid="roasting-complete">
       <CardHeader>
-        <CardTitle>Complete roasting</CardTitle>
+        <CardTitle>Receive the roasted coffee</CardTitle>
         <CardDescription>
-          Enter the actual weight loss and the roasting bill. The roasted coffee comes into stock as its own batch at the full cost: green coffee + bill + charges. A loss beyond normal can be entered apart and is
+          Enter the day it came back, the actual weight loss and the roasting bill: the roaster&rsquo;s rate × the green KG sent. The roasted coffee comes into stock as its own batch at the full cost: green coffee + bill + charges. A loss beyond normal can be entered apart and is
           expensed on its own.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
-        <div className="grid gap-3 sm:grid-cols-4">
-          <Field label="Date completed" htmlFor="rc-date" required>
+        <div className="grid gap-3 sm:grid-cols-3">
+          <Field label="Dispatch date" htmlFor="rc-sent">
+            <Input id="rc-sent" type="date" value={sentDate} readOnly />
+          </Field>
+          <Field label="Receipt date" htmlFor="rc-date" required hint="The day the roasted coffee actually came back.">
             <Input id="rc-date" type="date" value={date} min={sentDate} max={today} onChange={(e) => setDate(e.target.value)} />
           </Field>
-          <Field label="Batch quantity" htmlFor="rc-input">
+          <Field label="Roaster" htmlFor="rc-roaster" required>
+            <MasterSelect
+              id="rc-roaster"
+              options={vendors}
+              value={roasterId}
+              onChange={setRoasterId}
+              placeholder="Choose the roaster…"
+              create={canCreateRoaster ? roasterCreateSpec(localCurrency, localCurrency) : undefined}
+            />
+          </Field>
+          <Field label="Green coffee sent" htmlFor="rc-input">
             <Input id="rc-input" value={fmtKg(input)} readOnly />
           </Field>
-          <Field label="Actual weight loss (KG)" htmlFor="rc-loss" required>
+          <Field label="Roast loss (KG)" htmlFor="rc-loss" required>
             <Input id="rc-loss" inputMode="decimal" value={lossKg} onChange={(e) => setLossKg(e.target.value)} placeholder="36" data-testid="rc-loss" />
           </Field>
           <Field label="Abnormal loss (KG)" htmlFor="rc-abnormal" hint="Only a reviewed loss beyond normal.">
@@ -159,13 +196,26 @@ export function CompleteRoastingForm({
         <div className="space-y-3">
           {charges.map((c, index) => (
             <div key={c.key} className="grid gap-3 rounded-md border border-line p-3 sm:grid-cols-12" data-testid="rc-charge">
-              <Field label={index === 0 ? 'Charge' : 'Other direct charge'} htmlFor={`rc-desc-${c.key}`} className="sm:col-span-3">
+              <Field label={index === 0 ? 'Charge' : 'Other direct charge'} htmlFor={`rc-desc-${c.key}`} className={index === 0 ? 'sm:col-span-2' : 'sm:col-span-3'}>
                 <Input id={`rc-desc-${c.key}`} value={c.description} onChange={(e) => set(c.key, { description: e.target.value })} />
               </Field>
-              <Field label="Amount" htmlFor={`rc-amount-${c.key}`} className="sm:col-span-2">
-                <Input id={`rc-amount-${c.key}`} inputMode="decimal" value={c.amount} onChange={(e) => set(c.key, { amount: e.target.value })} placeholder="100" data-testid="rc-amount" />
+              {index === 0 ? (
+                <Field label="Rate per KG" htmlFor="rc-per-kg" className="sm:col-span-2" hint="On the green KG sent">
+                  <Input id="rc-per-kg" inputMode="decimal" value={c.perKg} onChange={(e) => set(c.key, { perKg: e.target.value })} placeholder="930" data-testid="rc-per-kg" />
+                </Field>
+              ) : null}
+              <Field label={index === 0 ? 'Total bill' : 'Amount'} htmlFor={`rc-amount-${c.key}`} className="sm:col-span-2" hint={index === 0 && !rated(c) ? 'Or a rate per KG' : undefined}>
+                <Input
+                  id={`rc-amount-${c.key}`}
+                  inputMode="decimal"
+                  value={rated(c) ? (validAmount(amountOf(c)) ? Number(amountOf(c)).toFixed(2) : '') : c.amount}
+                  readOnly={rated(c)}
+                  onChange={(e) => set(c.key, { amount: e.target.value })}
+                  placeholder="100"
+                  data-testid="rc-amount"
+                />
               </Field>
-              <Field label="Currency" htmlFor={`rc-cur-${c.key}`} className="sm:col-span-1">
+              <Field label="Currency" htmlFor={`rc-cur-${c.key}`} className="sm:col-span-2">
                 <Select id={`rc-cur-${c.key}`} value={c.currency} onChange={(e) => set(c.key, { currency: e.target.value, cashBankAccountId: null })}>
                   {currencies.map((cur) => (
                     <option key={cur} value={cur}>
@@ -179,11 +229,11 @@ export function CompleteRoastingForm({
               </Field>
               <Field label="Payment" htmlFor={`rc-paid-${c.key}`} className="sm:col-span-2">
                 <Select id={`rc-paid-${c.key}`} value={c.paid} onChange={(e) => set(c.key, { paid: e.target.value as Charge['paid'] })} data-testid="rc-paid">
-                  <option value="UNPAID">Unpaid — owed</option>
+                  <option value="UNPAID">Unpaid</option>
                   <option value="PAID">Paid now</option>
                 </Select>
               </Field>
-              <Field label={c.paid === 'PAID' ? 'Paid from' : 'Owed to (vendor)'} htmlFor={`rc-party-${c.key}`} className="sm:col-span-2">
+              <Field label={c.paid === 'PAID' ? 'Paid from' : 'Owed to (vendor)'} htmlFor={`rc-party-${c.key}`} className="sm:col-span-4">
                 {c.paid === 'PAID' ? (
                   <Combobox
                     id={`rc-party-${c.key}`}
@@ -192,6 +242,8 @@ export function CompleteRoastingForm({
                     onChange={(v) => set(c.key, { cashBankAccountId: v })}
                     placeholder="Cash / bank…"
                   />
+                ) : index === 0 ? (
+                  <Input id={`rc-party-${c.key}`} value={vendors.find((v) => v.value === roasterId)?.label ?? (roasterId ? 'The roaster above' : 'Choose the roaster above')} readOnly />
                 ) : (
                   <Combobox id={`rc-party-${c.key}`} options={vendors} value={c.vendorId} onChange={(v) => set(c.key, { vendorId: v })} placeholder="Roaster…" />
                 )}
@@ -224,7 +276,7 @@ export function CompleteRoastingForm({
         {lossOk && totalLoss < input ? (
           <dl className="grid gap-2 rounded-md bg-forest-50 p-3 text-sm sm:grid-cols-4" data-testid="rc-preview">
             <div>
-              <dt className="text-xs text-ink-muted">Loss</dt>
+              <dt className="text-xs text-ink-muted">Roast loss</dt>
               <dd className="tnum font-semibold">{((totalLoss / input) * 100).toFixed(2)}%</dd>
             </div>
             <div>
@@ -257,7 +309,7 @@ export function CompleteRoastingForm({
         <div className="flex justify-end">
           <Button type="button" onClick={submit} disabled={!lossOk || errors.length > 0 || pending} loading={pending} data-testid="rc-submit">
             <CheckCircle2 />
-            Complete roasting
+            Receive and post the bill
           </Button>
         </div>
       </CardContent>

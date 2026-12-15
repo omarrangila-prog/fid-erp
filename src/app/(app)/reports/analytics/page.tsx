@@ -9,6 +9,7 @@ import { PageHeader } from '@/components/shared/page-header';
 import { PrintButton } from '@/components/shared/print-button';
 import { ReportShareButton } from '@/components/share/report-share-button';
 import { PrintHeader } from '@/components/shared/print-header';
+import { getReportUsdRate, sharedRateNote } from '@/lib/services/management-fx';
 import { AnalyticsClient, type Dimension, type Slice } from '@/app/(app)/reports/analytics/analytics-client';
 
 export const metadata: Metadata = { title: 'Analysis' };
@@ -35,7 +36,8 @@ export default async function AnalyticsPage() {
   const user = await requirePageAccess(PERMISSIONS.PROFITS_VIEW);
   const companyId = user.activeCompany.id;
 
-  const [customers, products, batches, containers, shipments] = await Promise.all([
+  const [usdRate, customers, products, batches, containers, shipments] = await Promise.all([
+    getReportUsdRate(companyId),
     getCustomerProfitability({ companyId }),
     getProductProfitability({ companyId }),
     getBatchProfitability({ companyId }),
@@ -106,7 +108,7 @@ export default async function AnalyticsPage() {
       />
       <AnalyticsClient
         dimensions={dimensions}
-        currencyNote="Amounts are in USD, converted at each voucher's own rate."
+        currencyNote={usdRate ? `Amounts are in USD. ${sharedRateNote(usdRate, user.activeCompany.localCurrency)}` : "Amounts are in USD, converted at each voucher's own rate."}
       />
     </div>
   );
