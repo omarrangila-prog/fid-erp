@@ -67,7 +67,8 @@ async function readRow(table: Locator, tr: Locator): Promise<Row> {
   const headers = (await table.locator('thead th').allInnerTexts()).map((h) => h.trim());
   const cells = await tr.locator('> td').allInnerTexts();
   const at = (name: string) => {
-    const i = headers.findIndex((h) => h.toLowerCase().startsWith(name.toLowerCase()));
+    const start = headers.findIndex((h) => h.toLowerCase().startsWith(name.toLowerCase()));
+    const i = start >= 0 ? start : headers.findIndex((h) => h.toLowerCase().includes(name.toLowerCase()));
     return i >= 0 ? amount(cells[i] ?? '') : NaN;
   };
   const link = tr.getByTestId('item-link');
@@ -77,7 +78,7 @@ async function readRow(table: Locator, tr: Locator): Promise<Row> {
     received: at('Received KG'),
     sold: at('Sold KG'),
     available: at('Available KG'),
-    avgCost: at('Avg Cost/KG'),
+    avgCost: at('Current Stock Avg Cost/KG'),
     avgSell: at('Avg Sell/KG'),
     revenue: at('Sales Revenue'),
     collected: at('Collected'),
@@ -94,7 +95,7 @@ test('Stock on Hand lists every coffee with its stock, sales, money and profit, 
   await page.goto('/inventory', { waitUntil: 'domcontentloaded' });
   const table = page.getByTestId('item-stock-table').locator('table').first();
   await expect(table).toBeVisible({ timeout: 45_000 });
-  for (const header of ['Item', 'Received KG', 'Sold KG', 'Available KG', 'Warehouses', 'Avg Cost/KG', 'Avg Sell/KG', 'Sales Revenue', 'Collected', 'Outstanding', 'COGS', 'Gross Profit / Loss', 'Margin', 'Stock Value', 'Actions']) {
+  for (const header of ['Item', 'Received KG', 'Sold KG', 'Available KG', 'Warehouses', 'Current Stock Avg Cost/KG', 'Avg Sell/KG', 'Sales Revenue', 'Collected', 'Outstanding', 'COGS', 'Gross Profit / Loss', 'Margin', 'Stock Value', 'Actions']) {
     await expect(table.locator('thead th', { hasText: header }).first()).toBeVisible();
   }
 
@@ -123,7 +124,7 @@ test('Stock on Hand lists every coffee with its stock, sales, money and profit, 
   const split = table.getByTestId('item-warehouse-split').first();
   await expect(split).toBeVisible();
   const availableCells = await split.locator('tbody tr').evaluateAll((trs) =>
-    trs.map((r) => ({ name: r.querySelector('td')?.textContent ?? '', available: r.querySelector('td:last-child')?.textContent ?? '' })),
+    trs.map((r) => ({ name: r.querySelector('td')?.textContent ?? '', available: r.querySelector('td:nth-child(6)')?.textContent ?? '' })),
   );
   const sites = availableCells.filter((c) => c.name !== 'Total');
   const total = availableCells.find((c) => c.name === 'Total')!;

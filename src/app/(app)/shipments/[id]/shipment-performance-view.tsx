@@ -54,12 +54,15 @@ export function ShipmentPerformanceView({
   showProfit,
   closedAt,
   shipmentId,
+  roastedLocal,
 }: {
   f: PerformanceFigures;
   result: ShipmentResult;
   showProfit: boolean;
   closedAt: Date | null;
   shipmentId: string;
+  /** Landed cost of the green KG sent to the roaster: it went into the roasted coffee. */
+  roastedLocal?: Decimal;
 }) {
   const mad = (value: Decimal) => <DualAmount amount={value} currency={f.local} localCurrency={f.local} rateLocalPerUsd={f.reportRate} rateSource={f.reportRateSource} />;
   const usd = (value: Decimal, localValue: Decimal) => (
@@ -69,7 +72,8 @@ export function ShipmentPerformanceView({
   const netLoss = result.netLocal.isNegative();
   const stage = result.stage;
   // COGS + what is left = the landed cost; anything else is a stock count or write-off.
-  const difference = f.totalLandedLocal.minus(f.cogsLocal).minus(f.remainingLandedLocal);
+  const roasted = roastedLocal ?? f.remainingLandedLocal.times(0);
+  const difference = f.totalLandedLocal.minus(f.cogsLocal).minus(f.remainingLandedLocal).minus(roasted);
 
   return (
     <div className="space-y-4">
@@ -138,9 +142,10 @@ export function ShipmentPerformanceView({
           COGS {formatMoney(f.cogsLocal, f.local)} + remaining inventory {formatMoney(f.remainingLandedLocal, f.local)} = {formatMoney(f.cogsLocal.plus(f.remainingLandedLocal), f.local)} of{' '}
           {formatMoney(f.totalLandedLocal, f.local)} landed
           {result.kgLossLocal.isZero() ? '' : `, with ${formatMoney(result.kgLossLocal, f.local)} shipment loss`}
+          {roasted.isZero() ? '' : `${result.kgLossLocal.isZero() ? ', with' : ' and'} ${formatMoney(roasted, f.local)} sent to the roaster`}
           {difference.minus(result.kgLossLocal).abs().lessThan('0.05')
             ? ' ✓'
-            : ` — ${formatMoney(difference.minus(result.kgLossLocal), f.local)} roasted, written off or adjusted by stock counts`}.
+            : ` — ${formatMoney(difference.minus(result.kgLossLocal), f.local)} written off or adjusted by stock counts`}.
         </p>
       ) : null}
 

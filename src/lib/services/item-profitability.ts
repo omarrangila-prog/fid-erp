@@ -581,12 +581,24 @@ export async function getItemProfitability(filters: ItemProfitFilters): Promise<
           GROUP BY ra."salesInvoiceId", r."paymentMethod"
         `,
         prisma.$queryRaw<Array<{ invoiceId: string; amount: string }>>`
-          SELECT cn."salesInvoiceId" AS "invoiceId", SUM(cn."totalAmount")::text AS amount
-          FROM credit_notes cn
-          WHERE cn."companyId" = ${companyId} AND cn."status" = 'POSTED'
-            AND cn."salesInvoiceId" = ANY(${invoiceIds}::text[])
-            AND (${to}::date IS NULL OR cn."creditDate" <= ${to}::date)
-          GROUP BY cn."salesInvoiceId"
+          SELECT x."invoiceId", SUM(x.amount)::text AS amount FROM (
+            SELECT cn."salesInvoiceId" AS "invoiceId", cn."totalAmount" AS amount
+            FROM credit_notes cn
+            WHERE cn."companyId" = ${companyId} AND cn."status" = 'POSTED'
+              AND cn."salesInvoiceId" = ANY(${invoiceIds}::text[])
+              AND (${to}::date IS NULL OR cn."creditDate" <= ${to}::date)
+            -- A shortfall written off on a receipt: no money, but no longer owed,
+            -- as Outstanding Invoices counts it (receivables.ts).
+            UNION ALL
+            SELECT ra."salesInvoiceId", ra."writeOffAmount"
+            FROM receipt_allocations ra
+            JOIN receipts r ON r."id" = ra."receiptId"
+            WHERE r."companyId" = ${companyId} AND r."status" = 'POSTED' AND ra."writeOffAmount" <> 0
+              AND ra."salesInvoiceId" = ANY(${invoiceIds}::text[])
+              AND (${to}::date IS NULL OR r."receiptDate" <= ${to}::date)
+              AND NOT EXISTS (SELECT 1 FROM cheques ch WHERE ch."receiptId" = r."id" AND ch."status" IN ('BOUNCED', 'CANCELLED'))
+          ) x
+          GROUP BY x."invoiceId"
         `,
       ])
     : [[], [], []];

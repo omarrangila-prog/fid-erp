@@ -157,6 +157,8 @@ export type OrderCostSheet = {
    */
   lostKg: Decimal;
   lossLocal: Decimal;
+  /** Landed cost of the green KG sent to the roaster: it went into the roasted coffee's cost. */
+  roastedValueLocal: Decimal;
   lossUsd: Decimal;
   /** The other shipment costs not added to stock, and the KG loss. */
   totalExpensesLocal: Decimal;
@@ -321,6 +323,9 @@ export async function getOrderCostSheets(companyId: string): Promise<OrderCostSh
     getReportUsdRate(companyId),
     getRoastedBatchResults({ companyId }),
   ]);
+  const roastedInput = new Map(
+    (await prisma.roastingBatch.groupBy({ by: ['greenBatchId'], where: { companyId, status: { in: ['IN_ROASTING', 'COMPLETED'] } }, _sum: { inputKg: true } })).map((r) => [r.greenBatchId, dec(r._sum.inputKg ?? 0)]),
+  );
   const receivableByInvoice = new Map(receivables.map((r) => [r.invoiceId, r]));
 
   const expensesByShipment = new Map<string, typeof expenses>();
@@ -468,6 +473,7 @@ export async function getOrderCostSheets(companyId: string): Promise<OrderCostSh
      * gives a shipment stock nobody can find in a warehouse.
      */
     const remainingKg = toQuantity(sum(lines.map((l) => l.onHandKg)));
+    const roastedValueLocal = toMoney(sum(lines.map((l) => l.landedPerKgLocal.times(roastedInput.get(l.batchId) ?? 0))));
     const remainingValueLocal = toMoney(sum(lines.map((l) => l.landedPerKgLocal.times(l.onHandKg))));
     const remainingValueUsd = reportUsd(remainingValueLocal, toMoney(sum(lines.map((l) => l.landedPerKgUsd.times(l.onHandKg)))), usdRate);
     const orderFx = fx.get(contract.id) ?? { costs: [], sales: [] };
@@ -539,6 +545,7 @@ export async function getOrderCostSheets(companyId: string): Promise<OrderCostSh
       grossProfitLocal,
       lostKg: toQuantity(loss?.quantityKg ?? 0),
       lossLocal,
+      roastedValueLocal,
       lossUsd,
       totalExpensesLocal,
       totalExpensesUsd,

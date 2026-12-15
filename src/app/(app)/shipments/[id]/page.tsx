@@ -786,7 +786,7 @@ export default async function ShipmentDetailPage({ params }: { params: Promise<{
             </CardDescription>
           </CardHeader>
           <CardContent>
-            <ShipmentPerformanceView f={performance.figures} result={performance.result} showProfit={showProfit} closedAt={performance.closedAt} shipmentId={shipment.id} />
+            <ShipmentPerformanceView f={performance.figures} result={performance.result} showProfit={showProfit} closedAt={performance.closedAt} shipmentId={shipment.id} roastedLocal={total((r) => r.roastedCostLocal)} />
           </CardContent>
         </Card>
       ) : null}

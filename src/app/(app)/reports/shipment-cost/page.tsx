@@ -312,7 +312,7 @@ function OrderSection({
   // Bought but not yet received: costed, not yet in a warehouse to be sold.
   const transitKg = sheet.orderedKg.minus(sheet.receivedKg);
   const transitLocal = transitKg.greaterThan(0) ? toMoney(transitKg.times(sheet.costPerKgLocal)) : dec(0);
-  const unexplained = sheet.landedLocal.minus(cogsAndStock).minus(sheet.lossLocal).minus(transitLocal);
+  const unexplained = sheet.landedLocal.minus(cogsAndStock).minus(sheet.lossLocal).minus(sheet.roastedValueLocal).minus(transitLocal);
   // Received = sold + lost + remaining; coffee sent to the roaster or adjusted is the rest, named when there is any.
   const elsewhereKg = sheet.receivedKg.minus(sheet.soldKg).minus(sheet.lostKg).minus(sheet.remainingKg);
   const h3 = 'mb-2 text-[11px] font-semibold uppercase tracking-wider text-ink-muted';
@@ -637,11 +637,12 @@ function OrderSection({
               How the landed cost is used: {money(sheet.cogsLocal)} went with the coffee sold (the coffee and its direct shipment costs, above) and{' '}
               {money(sheet.remainingValueLocal)} is the stock still on hand
               {sheet.lossLocal.greaterThan(0) ? `, ${money(sheet.lossLocal)} is the shipment loss` : ''}
+              {sheet.roastedValueLocal.greaterThan(0) ? `, ${money(sheet.roastedValueLocal)} went to the roaster` : ''}
               {transitLocal.greaterThan(0) ? `, and ${money(transitLocal)} is coffee bought but not yet received` : ''} ={' '}
-              {money(cogsAndStock.plus(sheet.lossLocal).plus(transitLocal))}
+              {money(cogsAndStock.plus(sheet.lossLocal).plus(sheet.roastedValueLocal).plus(transitLocal))}
               {unexplained.abs().lessThan('1')
                 ? `, the whole landed cost of ${money(sheet.landedLocal)}. Each direct expense is in the landed cost once, so it is never deducted a second time.`
-                : `; ${money(unexplained)} of the landed cost of ${money(sheet.landedLocal)} is in neither (coffee roasted, written off or adjusted).`}{' '}
+                : `; ${money(unexplained)} of the landed cost of ${money(sheet.landedLocal)} is in neither (written off or adjusted by a stock count).`}{' '}
               Sold coffee is costed at its container’s landed cost per KG — the policy the client approved; the stock left is
               valued the same way.
             </p>
