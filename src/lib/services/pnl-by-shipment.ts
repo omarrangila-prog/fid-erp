@@ -32,6 +32,8 @@ export type ShipmentProfitRow = {
   purchaseCost: Pair;
   /** The shipment fees on the KG sold — part of COGS, deducted once. */
   shipmentExpenses: Pair;
+  /** The fees on the KG lost, which are inside `kgLoss`; with `shipmentExpenses`, every fee used up. */
+  lostFees: Pair;
   /** Landed cost of the coffee sold: purchase cost + shipment fees. */
   cogs: Pair;
   grossProfit: Pair;
@@ -48,7 +50,7 @@ export type ShipmentProfitRow = {
 
 export type ShipmentProfitList = {
   rows: ShipmentProfitRow[];
-  totals: { soldKg: Decimal; sales: Pair; purchaseCost: Pair; shipmentExpenses: Pair; cogs: Pair; grossProfit: Pair; lostKg: Decimal; kgLoss: Pair; otherCosts: Pair; totalExpenses: Pair; profit: Pair };
+  totals: { soldKg: Decimal; sales: Pair; purchaseCost: Pair; shipmentExpenses: Pair; lostFees: Pair; cogs: Pair; grossProfit: Pair; lostKg: Decimal; kgLoss: Pair; otherCosts: Pair; totalExpenses: Pair; profit: Pair };
   /** Sales on the statement that no shipment's coffee carries (other income accounts). */
   otherSales: Pair;
   /** The ledger's cost of sales and shipment loss less the costing's: a correction not yet restated, shown as it is. */
@@ -150,6 +152,7 @@ export async function getShipmentProfitList(params: { companyId: string; from: D
       sales,
       purchaseCost,
       shipmentExpenses,
+      lostFees: p(loss?.feesLocal ?? dec(0), reportUsd(dec(loss?.feesLocal ?? 0), loss?.feesUsd ?? dec(0), usdRate)),
       cogs,
       grossProfit,
       lostKg: loss?.quantityKg ?? dec(0),
@@ -166,6 +169,7 @@ export async function getShipmentProfitList(params: { companyId: string; from: D
     cogs: sum((r) => r.cogs),
     grossProfit: sum((r) => r.grossProfit),
     shipmentExpenses: sum((r) => r.shipmentExpenses),
+    lostFees: sum((r) => r.lostFees),
     kgLoss: sum((r) => r.kgLoss),
     otherCosts: sum((r) => r.otherCosts),
     totalExpenses: sum((r) => r.totalExpenses),
@@ -190,7 +194,7 @@ export async function getShipmentProfitList(params: { companyId: string; from: D
 
   return {
     rows,
-    totals: { soldKg: rows.reduce((t, r) => t.plus(r.soldKg), dec(0)), sales: p(totals.sales.local, totals.sales.usd), purchaseCost: p(totals.purchaseCost.local, totals.purchaseCost.usd), cogs: p(totals.cogs.local, totals.cogs.usd), grossProfit: p(totals.grossProfit.local, totals.grossProfit.usd), shipmentExpenses: p(totals.shipmentExpenses.local, totals.shipmentExpenses.usd), lostKg: rows.reduce((t, r) => t.plus(r.lostKg), dec(0)), kgLoss: p(totals.kgLoss.local, totals.kgLoss.usd), otherCosts: p(totals.otherCosts.local, totals.otherCosts.usd), totalExpenses: p(totals.totalExpenses.local, totals.totalExpenses.usd), profit: p(totals.profit.local, totals.profit.usd) },
+    totals: { soldKg: rows.reduce((t, r) => t.plus(r.soldKg), dec(0)), sales: p(totals.sales.local, totals.sales.usd), purchaseCost: p(totals.purchaseCost.local, totals.purchaseCost.usd), cogs: p(totals.cogs.local, totals.cogs.usd), grossProfit: p(totals.grossProfit.local, totals.grossProfit.usd), shipmentExpenses: p(totals.shipmentExpenses.local, totals.shipmentExpenses.usd), lostFees: p(totals.lostFees.local, totals.lostFees.usd), lostKg: rows.reduce((t, r) => t.plus(r.lostKg), dec(0)), kgLoss: p(totals.kgLoss.local, totals.kgLoss.usd), otherCosts: p(totals.otherCosts.local, totals.otherCosts.usd), totalExpenses: p(totals.totalExpenses.local, totals.totalExpenses.usd), profit: p(totals.profit.local, totals.profit.usd) },
     otherSales: p(otherSales.local, otherSales.usd),
     booksDifference: p(booksDifference.local, booksDifference.usd),
     generalExpenses: p(generalExpenses.local, generalExpenses.usd),

@@ -362,6 +362,9 @@ export type KgLossRow = {
   amountLocal: Decimal;
   costPerKgUsd: Decimal;
   amountUsd: Decimal;
+  /** Of the amount, the shipment fees those KG carried; the rest is their purchase cost. */
+  feesLocal: Decimal;
+  feesUsd: Decimal;
   reason: KgLossReason;
   remarks: string | null;
   status: string;
@@ -403,6 +406,7 @@ export async function listKgLosses(params: {
     const live = r.status === 'POSTED' && c;
     const costPerKgLocal = live ? dec(c.lossPerKgLocal) : dec(r.costPerKgLocal);
     const costPerKgUsd = live ? dec(c.landedPerKgUsd) : dec(r.costPerKgUsd);
+    const feeShare = (fees: Decimal) => (live && c.orderedKg.greaterThan(0) ? toMoney(dec(r.quantityKg).times(fees).dividedBy(c.orderedKg)) : dec(0));
     return {
       id: r.id,
       lossNumber: r.lossNumber,
@@ -421,6 +425,8 @@ export async function listKgLosses(params: {
       amountLocal: toMoney(dec(r.quantityKg).times(costPerKgLocal)),
       costPerKgUsd,
       amountUsd: toMoney(dec(r.quantityKg).times(costPerKgUsd)),
+      feesLocal: feeShare(c?.allocatedExpenseLocal ?? dec(0)),
+      feesUsd: feeShare(c?.allocatedExpenseUsd ?? dec(0)),
       reason: r.reason,
       remarks: r.remarks,
       status: r.status,
@@ -431,16 +437,18 @@ export async function listKgLosses(params: {
   });
 }
 
-export type ShipmentLossTotal = { contractId: string; reference: string; quantityKg: Decimal; amountLocal: Decimal; amountUsd: Decimal };
+export type ShipmentLossTotal = { contractId: string; reference: string; quantityKg: Decimal; amountLocal: Decimal; amountUsd: Decimal; feesLocal: Decimal; feesUsd: Decimal };
 
 /** The same losses, one total per shipment (its purchase order): what the P&L by shipment and the statements show. */
 export function shipmentLossTotals(rows: KgLossRow[]): Map<string, ShipmentLossTotal> {
   const out = new Map<string, ShipmentLossTotal>();
   for (const r of rows) {
-    const t = out.get(r.purchaseContractId) ?? { contractId: r.purchaseContractId, reference: r.reference, quantityKg: dec(0), amountLocal: dec(0), amountUsd: dec(0) };
+    const t = out.get(r.purchaseContractId) ?? { contractId: r.purchaseContractId, reference: r.reference, quantityKg: dec(0), amountLocal: dec(0), amountUsd: dec(0), feesLocal: dec(0), feesUsd: dec(0) };
     t.quantityKg = t.quantityKg.plus(r.quantityKg);
     t.amountLocal = t.amountLocal.plus(r.amountLocal);
     t.amountUsd = t.amountUsd.plus(r.amountUsd);
+    t.feesLocal = t.feesLocal.plus(r.feesLocal);
+    t.feesUsd = t.feesUsd.plus(r.feesUsd);
     out.set(r.purchaseContractId, t);
   }
   return out;

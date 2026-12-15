@@ -1,5 +1,5 @@
 import type { Decimal } from '@/lib/money';
-import { dec } from '@/lib/money';
+import { dec, sum } from '@/lib/money';
 import { formatMoney, formatPercent, formatQuantityKg } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import type { SalesProgress } from '@/lib/shipment-progress';
@@ -7,6 +7,7 @@ import Link from 'next/link';
 import type { RoastedBatchResult } from '@/lib/services/roasting';
 import type { ShipmentExpenseSplit } from '@/lib/services/profitability';
 import { SalesProgressBar } from '@/components/shared/sales-progress';
+import { GreenRoastedCards } from '@/components/shared/green-roasted-cards';
 import { DualAmount } from '@/components/shared/dual-amount';
 import { Table, TableWrap, TBody, TD, TFoot, TH, THead, TR } from '@/components/ui/table';
 
@@ -343,6 +344,23 @@ export function ShipmentOverview({
       </div>
 
       <Reconciliation stock={stock} warehouses={warehouses} finance={f} />
+      {f && stock.roastedKg && !stock.roastedKg.isZero() ? (
+        <GreenRoastedCards
+          green={{ stockKg: stock.onHandKg, soldKg: stock.soldKg, revenueLocal: f.revenueLocal, cogsLocal: f.cogsLocal, expensesLocal: f.totalExpensesLocal, profitLocal: f.profitLocal }}
+          roasted={{
+            stockKg: sum(roasted.map((r) => r.onHandKg)),
+            soldKg: sum(roasted.map((r) => r.soldKg)),
+            revenueLocal: sum(roasted.map((r) => r.revenueLocal)),
+            cogsLocal: sum(roasted.map((r) => r.cogsLocal)),
+            expensesLocal: sum(roasted.map((r) => r.abnormalLossLocal)),
+            profitLocal: sum(roasted.map((r) => r.profitLocal)),
+          }}
+          atRoasterKg={stock.roastedKg.minus(sum(roasted.map((r) => r.inputKg)))}
+          local={f.local}
+          usdRate={f.reportRate.greaterThan(0) ? f.reportRate : null}
+          profitLabel="Net profit"
+        />
+      ) : null}
       {f && roasted.length ? <RoastedCoffee finance={f} greenSoldKg={stock.soldKg} roasted={roasted} /> : null}
 
       {f ? (

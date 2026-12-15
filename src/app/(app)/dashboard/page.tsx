@@ -32,6 +32,8 @@ import { agentScope, customerScopeWhere } from '@/lib/auth/scope';
 import { getAgentSummaries, agentRelationship } from '@/lib/services/agent-account';
 import { getReceivables } from '@/lib/services/receivables';
 import { prisma } from '@/lib/db';
+import { GreenRoastedCards } from '@/components/shared/green-roasted-cards';
+import { getGreenRoastedSplit } from '@/lib/services/roasting';
 import { getOrderSalesProgress, getShipmentProfitability } from '@/lib/services/profitability';
 import { SalesProgressBar } from '@/components/shared/sales-progress';
 
@@ -301,6 +303,14 @@ export default async function DashboardPage() {
       select: { id: true, contractReference: true, shipments: { select: { id: true }, orderBy: { createdAt: 'asc' }, take: 1 } },
     }),
   ]);
+  // Green and roasted coffee apart, where the company roasts.
+  const coffeeSplit = await getGreenRoastedSplit(companyId);
+  const coffeeSide = (s: NonNullable<typeof coffeeSplit>['green']) => ({
+    stockKg: s.stockKg,
+    soldKg: s.soldKg,
+    ...(showCost ? { stockValueLocal: s.stockValueLocal } : {}),
+    ...(showProfit ? { revenueLocal: s.revenueLocal, cogsLocal: s.cogsLocal, profitLocal: s.profitLocal } : {}),
+  });
   const salesBoard = orderRows
     .map((o) => {
       const rows = profitRows.filter((r) => r.contractId === o.id);
@@ -463,6 +473,17 @@ export default async function DashboardPage() {
           />
         ) : null}
       </section>
+
+      {coffeeSplit ? (
+        <GreenRoastedCards
+          green={coffeeSide(coffeeSplit.green)}
+          roasted={coffeeSide(coffeeSplit.roasted)}
+          atRoasterKg={coffeeSplit.atRoasterKg}
+          local={local}
+          usdRate={fxRate}
+          note="To date. Roasted coffee costs the green coffee in it plus the roasting bill."
+        />
+      ) : null}
 
       {/* --- Cash, by currency. Never one merged number. -------------------- */}
       <div className="grid gap-4 lg:grid-cols-3">

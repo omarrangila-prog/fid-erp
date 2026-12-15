@@ -57,6 +57,8 @@ export default async function ShipmentProfitPage({ searchParams }: { searchParam
       <span className="block text-[11px] text-ink-subtle">≈ {formatMoney(reportUsd(v.local, v.usd, usdRate), 'USD')}</span>
     </>
   );
+  /** Every fee the shipment has used up: on the KG sold and on the KG lost. */
+  const allFees = (r: Pick<(typeof list)['totals'], 'shipmentExpenses' | 'lostFees'>) => ({ local: r.shipmentExpenses.local.plus(r.lostFees.local), usd: r.shipmentExpenses.usd.plus(r.lostFees.usd) });
   const hasLoss = !list.totals.kgLoss.local.isZero();
   const hasOther = !list.totals.otherCosts.local.isZero();
   const hasExpenses = hasLoss || hasOther;
@@ -65,7 +67,7 @@ export default async function ShipmentProfitPage({ searchParams }: { searchParam
     ...(hasLoss ? [[`Less: Shipment Loss — ${formatQuantityKg(list.totals.lostKg)}`, list.totals.kgLoss, `/reports/kg-loss?from=${from}&to=${to}`] as [string, { local: Decimal; usd: Decimal }, string]] : []),
     ...(hasOther ? [['Less: other expenses booked to the shipments', list.totals.otherCosts] as [string, { local: Decimal; usd: Decimal }]] : []),
     ...(list.otherSales.local.isZero() ? [] : [['Add: sales not tied to a shipment', list.otherSales] as [string, { local: Decimal; usd: Decimal }]]),
-    ...(list.booksDifference.local.isZero() ? [] : [['Less: difference between the books and the shipment costing', list.booksDifference] as [string, { local: Decimal; usd: Decimal }]]),
+    ...(list.booksDifference.local.abs().lessThan('0.01') ? [] : [['Less: difference between the books and the shipment costing', list.booksDifference] as [string, { local: Decimal; usd: Decimal }]]),
     ['Less: General Expenses (no shipment)', list.generalExpenses, `/reports/profit-loss?from=${from}&to=${to}`],
     ...(list.otherIncome.local.isZero() ? [] : [['Add: Other income / expenses (exchange differences)', list.otherIncome] as [string, { local: Decimal; usd: Decimal }]]),
   ];
@@ -102,7 +104,8 @@ export default async function ShipmentProfitPage({ searchParams }: { searchParam
                   <TH numeric>KG sold</TH>
                   <TH numeric>Sales</TH>
                   <TH numeric>Purchase cost</TH>
-                  <TH numeric>Shipment fees</TH>
+                  <TH numeric>{hasLoss ? 'Shipment fees (sold + lost KG)' : 'Shipment fees'}</TH>
+                  {hasLoss ? <TH numeric>Less: fees in Shipment Loss</TH> : null}
                   <TH numeric>COGS</TH>
                   <TH numeric>Gross profit</TH>
                   {hasLoss ? <TH numeric>Lost KG</TH> : null}
@@ -128,7 +131,8 @@ export default async function ShipmentProfitPage({ searchParams }: { searchParam
                     <TD numeric>{formatQuantityKg(r.soldKg)}</TD>
                     <TD numeric>{money(r.sales)}</TD>
                     <TD numeric>{money(r.purchaseCost)}</TD>
-                    <TD numeric>{money(r.shipmentExpenses)}</TD>
+                    <TD numeric>{money(allFees(r))}</TD>
+                    {hasLoss ? <TD numeric>{r.lostFees.local.isZero() ? '—' : money(r.lostFees)}</TD> : null}
                     <TD numeric>{money(r.cogs)}</TD>
                     <TD numeric>{money(r.grossProfit, true)}</TD>
                     {hasLoss ? <TD numeric>{r.lostKg.isZero() ? '—' : formatQuantityKg(r.lostKg)}</TD> : null}
@@ -150,7 +154,7 @@ export default async function ShipmentProfitPage({ searchParams }: { searchParam
                       )}
                     </TD>
                     <TD>{progressByOrder.get(o.id) ? <SalesProgressBar progress={progressByOrder.get(o.id)!} size="sm" className="w-40" /> : null}</TD>
-                    <TD colSpan={6 + (hasLoss ? 2 : 0) + (hasOther ? 1 : 0) + (hasExpenses ? 2 : 0)} className="text-xs text-ink-subtle">No Sales Yet — its costs stay in stock</TD>
+                    <TD colSpan={6 + (hasLoss ? 3 : 0) + (hasOther ? 1 : 0) + (hasExpenses ? 2 : 0)} className="text-xs text-ink-subtle">No Sales Yet — its costs stay in stock</TD>
                   </TR>
                 ))}
               </TBody>
@@ -161,7 +165,8 @@ export default async function ShipmentProfitPage({ searchParams }: { searchParam
                   <TD numeric>{formatQuantityKg(list.totals.soldKg)}</TD>
                   <TD numeric>{money(list.totals.sales)}</TD>
                   <TD numeric>{money(list.totals.purchaseCost)}</TD>
-                  <TD numeric>{money(list.totals.shipmentExpenses)}</TD>
+                  <TD numeric>{money(allFees(list.totals))}</TD>
+                  {hasLoss ? <TD numeric>{money(list.totals.lostFees)}</TD> : null}
                   <TD numeric>{money(list.totals.cogs)}</TD>
                   <TD numeric>{money(list.totals.grossProfit, true)}</TD>
                   {hasLoss ? <TD numeric>{formatQuantityKg(list.totals.lostKg)}</TD> : null}

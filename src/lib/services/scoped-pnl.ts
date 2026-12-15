@@ -30,6 +30,8 @@ export type ScopedPnl = {
   grossProfit: ScopedPair;
   /** Of the COGS, the shipment fees on the coffee sold — deducted once, there. */
   shipmentExpenses: ScopedPair;
+  /** The fees on the KG lost: inside the Shipment Loss, not in COGS. */
+  lostFees?: ScopedPair | null;
   grossMarginPct: Decimal | null;
   /** Period costs booked to the shipment, not capitalised into stock. */
   periodCosts: ScopedPair | null;
@@ -80,6 +82,7 @@ export async function getShipmentPnl(params: { companyId: string; contractId: st
   const period = sum((r) => r.otherCostsLocal);
   const overhead = sum((r) => r.allocatedOverheadLocal);
   const kgLoss = sum((r) => r.kgLossLocal);
+  const lostFees = sum((r) => r.lostExpenseLocal);
   const totalExpenses = period.plus(kgLoss);
   const net = gross.minus(totalExpenses);
   const company = await getProfitAndLoss({ companyId: params.companyId, from: params.from, to: params.to });
@@ -96,6 +99,7 @@ export async function getShipmentPnl(params: { companyId: string; contractId: st
     cogs: pair(cogs, usd(cogs)),
     grossProfit: pair(gross, usd(gross)),
     shipmentExpenses: pair(shipping, usd(shipping)),
+    lostFees: lostFees.isZero() ? null : pair(lostFees, usd(lostFees)),
     grossMarginPct: revenue.isZero() ? null : percentage(gross, revenue),
     periodCosts: pair(period, usd(period)),
     kgLoss: kgLoss.isZero() ? null : pair(kgLoss, usd(kgLoss)),

@@ -114,8 +114,27 @@ test('dispatch, receipt, bill, stock and sale of a roasted batch', async ({ page
   await expect(section.getByTestId('roasted-batch-row')).toContainText('PKR 3,492.05');
   await expect(section.getByTestId('roasted-shipment-total')).toContainText('PKR 3,492.05');
   await expect(page.getByTestId('kg-reconciliation-equation')).toContainText(/Roaster 12\.35 KG/);
+  await expect(page.getByTestId('roasted-card')).toContainText('PKR 3,492.05');
+  await expect(page.getByTestId('green-card')).toContainText(/In stock987\.65 KG/);
   await shot(page, 'pk-shipment');
   await page.goto('/reports/shipment-cost', { waitUntil: 'domcontentloaded' });
   await expect(page.getByTestId('shipment-overview')).toContainText('Roasted coffee profit', { timeout: 60_000 });
   await shot(page, 'pk-shipment-report');
+
+  // Green coffee beans and roasted coffee beans, a card each, on every screen that carries both.
+  const orderUrl = async () => {
+    await page.goto('/reports/profit-loss', { waitUntil: 'domcontentloaded' });
+    return `/reports/profit-loss?shipment=${await page.locator('select[name="shipment"] option', { hasText: 'E2E-PO-PK-1' }).first().getAttribute('value', { timeout: 60_000 })}`;
+  };
+  for (const [name, path] of [['dashboard', '/dashboard'], ['stock-on-hand', '/inventory'], ['pnl', '/reports/profit-loss?from=2026-01-01'], ['shipment-report', '/reports/shipment-cost'], ['pnl-shipment', await orderUrl()]] as const) {
+    await page.goto(path, { waitUntil: 'domcontentloaded' });
+    await expect(page.getByTestId('green-card').first(), name).toContainText('Green coffee beans', { timeout: 60_000 });
+    const card = page.getByTestId('roasted-card').first();
+    await expect(card, name).toContainText(/Sold5(\.00)? KG/);
+    await expect(card, name).toContainText('PKR 15,000.00');
+    await expect(card, name).toContainText('PKR 3,492.05');
+    if (['dashboard', 'stock-on-hand', 'shipment-report'].includes(name)) await expect(card, name).toContainText(/In stock6(\.00)? KG/);
+    if (name === 'stock-on-hand') await expect(page.getByTestId('green-card')).toContainText(/In stock987\.65 KG/);
+    await shot(page, `cards-${name}`);
+  }
 });

@@ -11,6 +11,7 @@ import { getBatchCostings, getBatchCostingIndex } from '@/lib/services/landed-co
 import { ensureChartOfAccounts } from '@/lib/services/chart-of-accounts';
 import { createExpenseIn, postExpenseIn, reverseExpenseIn } from '@/lib/services/expense';
 import { writeAudit } from '@/lib/services/audit';
+import type { ItemProfitReport } from '@/lib/services/item-profitability';
 
 /**
  * Coffee roasting and batch costing (client spec "Coffee Roasting & Batch
@@ -986,6 +987,37 @@ export async function getGreenRoastedGrossProfit(params: { companyId: string; fr
     t.grossProfitLocal = toMoney(t.revenueLocal.minus(t.cogsLocal));
   }
   return { green: out.GREEN, roasted: out.ROASTED };
+}
+
+/**
+ * Green and roasted coffee apart — stock, sales, cost and gross profit — from
+ * the Stock on Hand report's own rows, so the two always add up to its totals.
+ * Null for a company that has never roasted: it has nothing to tell apart.
+ */
+export async function getGreenRoastedSplit(companyId: string, report?: ItemProfitReport) {
+  const batches = await prisma.roastingBatch.findMany({
+    where: { companyId, status: { in: ['IN_ROASTING', 'COMPLETED'] } },
+    select: { status: true, inputKg: true },
+  });
+  if (batches.length === 0) return null;
+  const { getItemProfitability } = await import('@/lib/services/item-profitability');
+  const [items, roastedItems] = await Promise.all([
+    report ? report.items : getItemProfitability({ companyId }).then((r) => r.items),
+    prisma.coffeeItem.findMany({ where: { companyId, form: 'ROASTED' }, select: { id: true } }),
+  ]);
+  const roastedIds = new Set(roastedItems.map((i) => i.id));
+  const side = (roasted: boolean) => {
+    const mine = items.filter((i) => roastedIds.has(i.itemId) === roasted);
+    return {
+      stockKg: sum(mine.map((i) => i.onHandKg)),
+      stockValueLocal: toMoney(sum(mine.map((i) => i.stockValue.local))),
+      soldKg: sum(mine.map((i) => i.soldKg)),
+      revenueLocal: toMoney(sum(mine.map((i) => i.revenue.local))),
+      cogsLocal: toMoney(sum(mine.map((i) => i.cogs.local))),
+      profitLocal: toMoney(sum(mine.map((i) => i.grossProfit.local))),
+    };
+  };
+  return { green: side(false), roasted: side(true), atRoasterKg: sum(batches.filter((b) => b.status === 'IN_ROASTING').map((b) => dec(b.inputKg))) };
 }
 
 /**

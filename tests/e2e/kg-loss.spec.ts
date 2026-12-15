@@ -152,6 +152,20 @@ test('a partly sold, then fully cleared shipment reads the same on its page, the
   await expect(page.getByTestId('overview-remaining-kg')).toContainText(/Remaining\s*0(\.00)? KG/);
   await compare('cleared');
 
+  // Cleared: the P&L shows the shipment's whole fees, sold + lost KG, and no "difference" line.
+  await page.goto(shipmentUrl, { waitUntil: 'domcontentloaded' });
+  const used = ((await page.getByTestId('overview-used-expense').textContent()) ?? '').match(/MAD [\d,]+\.\d\d/)![0];
+  await page.goto('/reports/profit-loss?from=2000-01-01', { waitUntil: 'domcontentloaded' });
+  const fees = page.getByRole('button', { name: /^Shipment fees — coffee sold and lost$/ });
+  await fees.click({ timeout: 60_000 });
+  await expect(page.locator('main table tr', { hasText: 'E2E-PO-MA-1' }).first()).toContainText(used);
+  await expect(page.getByRole('main')).not.toContainText(/difference between the books/i);
+  await page.screenshot({ path: 'test-results/evidence/cleared-company-pnl.png', fullPage: true });
+  await page.goto('/reports/profit-loss/shipments?from=2000-01-01', { waitUntil: 'domcontentloaded' });
+  await expect(page.locator('main table tr', { hasText: 'E2E-PO-MA-1' }).first()).toContainText(used, { timeout: 60_000 });
+  await expect(page.getByRole('main')).not.toContainText(/difference between the books/i);
+  console.log(`cleared: fees on the P&L = ${used}, the shipment's whole fees`);
+
   // Put back as it was for the specs after this one.
   await page.goto(shipmentUrl, { waitUntil: 'domcontentloaded' });
   for (let i = 0; i < 2; i++) {

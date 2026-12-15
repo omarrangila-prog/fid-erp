@@ -2,6 +2,8 @@ import { getOrderSalesProgress } from '@/lib/services/profitability';
 import { SalesProgressBar } from '@/components/shared/sales-progress';
 import type { Metadata } from 'next';
 import { getReportUsdRate } from '@/lib/services/management-fx';
+import { GreenRoastedCards } from '@/components/shared/green-roasted-cards';
+import { getGreenRoastedSplit } from '@/lib/services/roasting';
 import { PrintHeader } from '@/components/shared/print-header';
 import Link from 'next/link';
 import { requirePageAccess, can } from '@/lib/auth/guards';
@@ -51,6 +53,15 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
   const checks = !filtered && !scope && showProfit && showSales ? await getItemProfitabilityChecks(companyId, report) : [];
   const local = report.localCurrency;
   const usdRate = await getReportUsdRate(user.activeCompany.id);
+  // Green and roasted apart. A shipment, batch or container is one or the other, so not under those filters.
+  const coffeeSplit = values.shipment || values.batch || values.container ? null : await getGreenRoastedSplit(companyId, report);
+  const coffeeSide = (s: NonNullable<typeof coffeeSplit>['green']) => ({
+    stockKg: s.stockKg,
+    soldKg: s.soldKg,
+    ...(showValue ? { stockValueLocal: s.stockValueLocal } : {}),
+    ...(showSales ? { revenueLocal: s.revenueLocal } : {}),
+    ...(showSales && showProfit ? { cogsLocal: s.cogsLocal, profitLocal: s.profitLocal } : {}),
+  });
   const itemQuery = new URLSearchParams(
     Object.entries({ warehouse: values.warehouse, shipment: values.shipment, batch: values.batch, container: values.container, from: values.from, to: values.to }).filter(
       (entry): entry is [string, string] => !!entry[1],
@@ -302,6 +313,17 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
             ))}
           </ul>
         </section>
+      ) : null}
+
+      {coffeeSplit ? (
+        <GreenRoastedCards
+          green={coffeeSide(coffeeSplit.green)}
+          roasted={coffeeSide(coffeeSplit.roasted)}
+          atRoasterKg={coffeeSplit.atRoasterKg}
+          local={local}
+          usdRate={usdRate}
+          note="The two add up to the totals below."
+        />
       ) : null}
 
       <section aria-labelledby="stock-summary" className="space-y-2">

@@ -8,11 +8,11 @@ import { Decimal, dec } from '@/lib/money';
 import { PageHeader } from '@/components/shared/page-header';
 import { FilterApply, FilterBar, FilterCell, FilterSelect } from '@/components/shared/filter-bar';
 import { getCostOfSalesBreakdown } from '@/lib/services/cost-of-sales-breakdown';
-import { listKgLosses } from '@/lib/services/kg-loss';
+import { listKgLosses, shipmentLossTotals } from '@/lib/services/kg-loss';
 import { getGreenRoastedGrossProfit } from '@/lib/services/roasting';
+import { GreenRoastedCards } from '@/components/shared/green-roasted-cards';
 import { DateRangePicker } from '@/components/shared/date-range';
 import { Card, CardContent } from '@/components/ui/card';
-import { Table, TableWrap, TBody, TD, TH, THead, TR } from '@/components/ui/table';
 import { ReportShareButton } from '@/components/share/report-share-button';
 import { exportHref } from '@/components/shared/excel-link';
 import { ExportLinks } from '@/components/shared/export-links';
@@ -100,10 +100,12 @@ export default async function ProfitLossPage({
     // The shipments' own losses, the one calculation their pages show (kg-loss.ts).
     single ? listKgLosses({ companyId, from: fromDate, to: toDate }) : Promise.resolve([]),
   ]);
-  // Green coffee and roasted coffee apart (roasting.ts), shown once anything roasted has sold.
-  const productSplit = single ? await getGreenRoastedGrossProfit({ companyId, from: fromDate, to: toDate }) : null;
+  const lostToDate = single ? await listKgLosses({ companyId, to: toDate }) : [];
+  // Green coffee and roasted coffee apart (roasting.ts), where the company roasts.
+  const productSplit = single && (await prisma.roastingBatch.count({ where: { companyId, status: { in: ['IN_ROASTING', 'COMPLETED'] } } })) > 0 ? await getGreenRoastedGrossProfit({ companyId, from: fromDate, to: toDate }) : null;
+  const pnlSide = (t: NonNullable<typeof productSplit>['green']) => ({ soldKg: t.kg, revenueLocal: t.revenueLocal, cogsLocal: t.cogsLocal, profitLocal: t.grossProfitLocal });
   const shipmentExpensesRecorded = recorded && soldToDate
-    ? { recorded: dec(recorded._sum.amountLocal ?? 0), inStock: dec(recorded._sum.amountLocal ?? 0).minus(soldToDate.expensesTotal.local) }
+    ? { recorded: dec(recorded._sum.amountLocal ?? 0), inStock: dec(recorded._sum.amountLocal ?? 0).minus(soldToDate.expensesTotal.local).minus(lostToDate.reduce((t, l) => t.plus(l.feesLocal), dec(0))) }
     : null;
   const { total, before, previous } = report;
   const from = fromDate.toISOString().slice(0, 10);
@@ -189,10 +191,12 @@ export default async function ProfitLossPage({
    * ledger's. Expenses are the company's general expenses. Each shipment fee
    * is deducted once, in COGS; the fees on coffee not sold yet stay in stock.
    */
-  const pdfView = Boolean(breakdown && cogsAccount);
   const zeroPair: Pair = { local: dec(0), usd: dec(0) };
   const plusPair = (x: Pair, y: Pair): Pair => ({ local: x.local.plus(y.local), usd: x.usd.plus(y.usd) });
   const minusPair = (x: Pair, y: Pair): Pair => ({ local: x.local.minus(y.local), usd: x.usd.minus(y.usd) });
+
+  const pdfView = Boolean(breakdown && cogsAccount);
+  const lostFees: Pair = losses.reduce((t, l) => plusPair(t, { local: l.feesLocal, usd: reportUsd(l.feesLocal, l.feesUsd, usdRate) }), zeroPair);
 
   const salesSection = section('income', 'Sales', (p) => p.revenue, (p) => ({ local: p.totals.revenueLocal, usd: p.totals.revenueUsd }), 'Total Sales');
   // Sales opens the sales list — never an invoice.
@@ -202,10 +206,12 @@ export default async function ProfitLossPage({
   /*
    * Shipment Loss: its own line, with the KG, and part of the Expenses total —
    * so it reduces net profit once. The KG and the value are the shipments' own
-   * (kg-loss.ts). Where the ledger's line for the dates differs (a shipment
-   * cost posted later, or the value not yet restated) that difference is a
-   * line of its own, so the total is still the ledger's. It opens every loss.
+   * (kg-loss.ts). Where the ledger's line for the dates differs (the value not
+   * yet restated), the rest of it is cost of the coffee sold, as the next
+   * posting will book it: it goes to COGS (client, 15 Dec), never to a line
+   * here, and net profit is the ledger's either way. It opens every loss.
    */
+  let lossGap: Pair = zeroPair;
   const lossHref = `/reports/kg-loss?from=${from}&to=${to}`;
   const lostKg = losses.reduce((t, l) => t.plus(l.quantityKg), dec(0));
   const lossValue: Pair = { local: losses.reduce((t, l) => t.plus(l.amountLocal), dec(0)), usd: losses.reduce((t, l) => t.plus(l.amountUsd), dec(0)) };
@@ -216,16 +222,26 @@ export default async function ProfitLossPage({
     if (!single) return [{ ...l, label: 'Shipment Loss', href: lossHref }];
     const ledgerLine = total.operatingExpenses.find((x) => x.accountId === kgLossAccount.id);
     const gap: Pair = { local: dec(ledgerLine?.amountLocal ?? 0).minus(lossValue.local), usd: dec(ledgerLine?.amountUsd ?? 0).minus(lossValue.usd) };
-    return [
-      { ...l, label: `Shipment Loss — ${formatQuantityKg(lostKg)}`, href: lossHref, cells: [money(lossValue)] },
-      ...(gap.local.abs().greaterThanOrEqualTo('0.01') ? [{ ...l, key: 'loss-timing', label: 'Shipment loss: difference between the books and the shipment costing', cells: [money(gap)] }] : []),
-    ];
+    lossGap = gap;
+    return [{ ...l, label: `Shipment Loss — ${formatQuantityKg(lostKg)}`, href: lossHref, cells: [money(lossValue)] }];
   });
 
   let shipmentExpenses: Pair = zeroPair;
   let shipmentSection: StatementSectionData | null = null;
   if (pdfView && breakdown && cogsAccount) {
-    const orders = breakdown.byOrder.filter((o) => !o.expenses.local.isZero() || !o.expenses.usd.isZero());
+    // Every fee a shipment has used up, on the KG sold and on the KG lost: its
+    // whole fees once it is cleared (client, 15 Dec). The share on the lost KG
+    // is counted in Shipment Loss, so it comes off again in the cost above.
+    const lossOf = shipmentLossTotals(losses);
+    const withLoss = breakdown.byOrder.map((o) => {
+      const lost = o.contractId ? lossOf.get(o.contractId) : undefined;
+      return lost ? { ...o, expenses: plusPair(o.expenses, { local: lost.feesLocal, usd: reportUsd(lost.feesLocal, lost.feesUsd, usdRate) }) } : o;
+    });
+    const lossOnly = [...lossOf.values()]
+      .filter((l) => !breakdown.byOrder.some((o) => o.contractId === l.contractId))
+      .map((l) => ({ contractId: l.contractId, reference: l.reference, expenses: { local: l.feesLocal, usd: reportUsd(l.feesLocal, l.feesUsd, usdRate) } }));
+    const orders = [...withLoss, ...lossOnly].filter((o) => !o.expenses.local.isZero() || !o.expenses.usd.isZero());
+    const hasLostFees = !lostFees.local.isZero();
     const progressByOrder = await getOrderSalesProgress(companyId);
     shipmentExpenses = orders.reduce((t, o) => plusPair(t, o.expenses), zeroPair);
     const firstShipment = new Map(
@@ -243,7 +259,7 @@ export default async function ProfitLossPage({
     // half of Cost of Goods Sold. Gross Profit follows it.
     shipmentSection = {
       key: 'cogs',
-      title: 'Shipment fees on the coffee sold',
+      title: hasLostFees ? 'Shipment fees — coffee sold and lost' : 'Shipment fees on the coffee sold',
       nested: true,
       defaultOpen: false,
       lines: orders.map((o) => ({
@@ -253,33 +269,36 @@ export default async function ProfitLossPage({
         href: o.contractId && firstShipment.get(o.contractId) ? `/shipments/${firstShipment.get(o.contractId)}#expenses` : undefined,
         cells: [money(o.expenses)],
       })),
-      total: { label: 'Total shipment fees on the coffee sold', cells: [money(shipmentExpenses)] },
+      total: { label: hasLostFees ? 'Total shipment fees — coffee sold and lost' : 'Total shipment fees on the coffee sold', cells: [money(shipmentExpenses)] },
     };
 
     // The first half: the coffee's purchase cost of the KG sold. A difference
     // between the ledger and the costing (a correction dated in another
     // period, or a restatement not yet posted) is its own line, never folded in.
     const ledgerLine = total.costOfSales.find((l) => l.accountId === cogsAccount.id);
-    const ledger: Pair = { local: dec(ledgerLine?.amountLocal ?? 0), usd: dec(ledgerLine?.amountUsd ?? 0) };
+    const ledger: Pair = plusPair({ local: dec(ledgerLine?.amountLocal ?? 0), usd: dec(ledgerLine?.amountUsd ?? 0) }, lossGap);
     const costing: Pair = { local: breakdown.totalLocal, usd: breakdown.totalUsd };
     const timing = minusPair(ledger, costing);
-    const coffee = minusPair(costing, shipmentExpenses);
+    const coffee = plusPair(minusPair(costing, shipmentExpenses), lostFees);
     const parts: StatementLine[] = [
       { key: 'cos-coffee', label: 'Purchase cost of the coffee sold', href: `/reports/cogs?from=${from}&to=${to}`, cells: [money(coffee)] },
+      ...(hasLostFees
+        ? [{ key: 'cos-lost-fees', label: `Less: shipment fees on the ${formatQuantityKg(lostKg)} lost — counted in Shipment Loss below`, href: lossHref, cells: [money(minusPair(zeroPair, lostFees))] }]
+        : []),
       ...(timing.local.abs().greaterThanOrEqualTo('0.01')
         ? [{ key: 'cos-timing', label: 'Difference between the books and the shipment costing', href: `/reports/general-ledger?account=${cogsAccount.id}&from=${from}&to=${to}`, cells: [money(timing)] }]
         : []),
     ];
     const at = cogsSection.lines.findIndex((l) => l.key === cogsAccount.id);
     if (at >= 0) cogsSection.lines.splice(at, 1, ...parts);
-    const cogsTotal: Pair = { local: total.totals.costOfSalesLocal, usd: total.totals.costOfSalesUsd };
+    const cogsTotal = plusPair({ local: total.totals.costOfSalesLocal, usd: total.totals.costOfSalesUsd }, lossGap);
     cogsSection.key = 'cogs-purchase';
     cogsSection.title = 'Purchase cost of the coffee sold';
     cogsSection.nested = true;
     cogsSection.groupHeader = { label: 'Cost of Goods Sold (COGS)', cells: [money(cogsTotal)], testId: 'pnl-cogs-total' };
-    cogsSection.total = { label: 'Total purchase cost of the coffee sold', cells: [money(minusPair(cogsTotal, shipmentExpenses))] };
+    cogsSection.total = { label: hasLostFees ? 'Total purchase cost, less the fees in Shipment Loss' : 'Total purchase cost of the coffee sold', cells: [money(minusPair(cogsTotal, shipmentExpenses))] };
   }
-  const generalTotal: Pair = { local: total.totals.operatingExpensesLocal, usd: total.totals.operatingExpensesUsd };
+  const generalTotal = minusPair({ local: total.totals.operatingExpensesLocal, usd: total.totals.operatingExpensesUsd }, lossGap);
   if (pdfView) {
     generalSection.groupHeader = { label: lostKg.isZero() ? 'Expenses' : 'Total Expenses (shipment loss included)', cells: [money(generalTotal)], testId: 'pnl-expenses-total' };
     generalSection.nested = true;
@@ -310,7 +329,8 @@ export default async function ProfitLossPage({
     ],
   });
   // Sales less the landed cost of the coffee sold: the ledger's own figure.
-  const grossOf = (p: ProfitAndLoss): Pair => ({ local: p.totals.grossProfitLocal, usd: p.totals.grossProfitUsd });
+  // (Less, on the one-column statement, what the Shipment Loss line left to COGS above.)
+  const grossOf = (p: ProfitAndLoss): Pair => minusPair({ local: p.totals.grossProfitLocal, usd: p.totals.grossProfitUsd }, lossGap);
   const grossTotal = grossOf(total);
   const periodLabel = `${formatDate(fromDate)} – ${formatDate(toDate)}`;
 
@@ -426,45 +446,14 @@ export default async function ProfitLossPage({
           ) : null}
         </CardContent>
       </Card>
-      {productSplit && !productSplit.roasted.revenueLocal.isZero() ? (
-        <Card data-testid="pnl-green-roasted">
-          <CardContent className="px-4 pb-4 pt-4">
-            <p className="text-sm font-semibold">Green coffee and roasted coffee</p>
-            <p className="mb-2 text-xs text-ink-subtle">
-              Each sale at its own batch&apos;s cost: roasted coffee at its roasting batch&apos;s cost, which already holds the normal weight loss and the roasting charges — they are not expensed again. Together they are the
-              Sales and Cost of Goods Sold above.
-            </p>
-            <TableWrap>
-              <Table>
-                <THead>
-                  <TR>
-                    <TH />
-                    <TH className="text-right">KG sold</TH>
-                    <TH className="text-right">Sales</TH>
-                    <TH className="text-right">Cost of Goods Sold</TH>
-                    <TH className="text-right">Gross Profit</TH>
-                  </TR>
-                </THead>
-                <TBody>
-                  {(
-                    [
-                      ['Green coffee', productSplit.green],
-                      ['Roasted coffee', productSplit.roasted],
-                    ] as const
-                  ).map(([label, t]) => (
-                    <TR key={label}>
-                      <TD className="font-medium">{label}</TD>
-                      <TD className="text-right tnum">{formatQuantityKg(t.kg)}</TD>
-                      <TD className="text-right tnum">{formatMoney(t.revenueLocal, local)}</TD>
-                      <TD className="text-right tnum">{formatMoney(t.cogsLocal, local)}</TD>
-                      <TD className="text-right tnum font-medium">{formatMoney(t.grossProfitLocal, local)}</TD>
-                    </TR>
-                  ))}
-                </TBody>
-              </Table>
-            </TableWrap>
-          </CardContent>
-        </Card>
+      {productSplit ? (
+        <GreenRoastedCards
+          green={pnlSide(productSplit.green)}
+          roasted={pnlSide(productSplit.roasted)}
+          local={local}
+          usdRate={usdRate}
+          note="Each sale at its own batch's cost: a roasted batch's cost already holds the green coffee, the normal weight loss and the roasting bill, so none is expensed again. Together they are the Sales and Cost of Goods Sold above."
+        />
       ) : null}
       </>
       )}
@@ -490,13 +479,31 @@ function ScopedStatement({ p, local, company, period, usdRate }: { p: ScopedPnl;
     <Card>
       <CardContent className="px-2 pb-4 pt-2 sm:px-4">
         <StatementHeader company={company} title={`Profit and Loss — ${p.scope === 'shipment' ? 'Shipment' : 'Customer'}: ${p.label}`} period={p.scope === 'customer' ? period : 'Shipment to date'} />
+        {p.roasted ? (
+          <div className="mb-4">
+            <GreenRoastedCards
+              green={{ soldKg: p.soldKg, revenueLocal: p.revenue.local, cogsLocal: p.cogs.local, ...(p.totalExpenses ? { expensesLocal: p.totalExpenses.local } : {}), ...(p.netProfit ? { profitLocal: p.netProfit.local } : {}) }}
+              roasted={{ soldKg: p.roasted.soldKg, revenueLocal: p.roasted.revenue.local, cogsLocal: p.roasted.cogs.local, profitLocal: p.roasted.profit.local }}
+              local={local}
+              usdRate={usdRate}
+              profitLabel="Net profit"
+            />
+          </div>
+        ) : null}
         <div className="overflow-x-auto" data-wide-sheet>
           <table className="data-grid grid-framed w-full min-w-[22rem] text-sm" data-testid="scoped-pnl">
             <tbody>
               {row(p.roasted ? 'Sales / Revenue — green coffee' : 'Sales / Revenue', p.revenue, { testId: 'scoped-revenue' })}
               {row('Cost of Goods Sold', p.cogs, { less: true, testId: 'scoped-cogs' })}
               {row('of which purchase cost of the coffee sold', { local: p.cogs.local.minus(p.shipmentExpenses.local), usd: p.cogs.usd && p.shipmentExpenses.usd ? p.cogs.usd.minus(p.shipmentExpenses.usd) : null }, { part: true })}
-              {row('of which shipment fees on the coffee sold', p.shipmentExpenses, { part: true, testId: 'scoped-shipment-expenses' })}
+              {p.lostFees ? (
+                <>
+                  {row('of which shipment fees — sold and lost KG', { local: p.shipmentExpenses.local.plus(p.lostFees.local), usd: p.shipmentExpenses.usd && p.lostFees.usd ? p.shipmentExpenses.usd.plus(p.lostFees.usd) : null }, { part: true, testId: 'scoped-shipment-expenses' })}
+                  {row('fees on the KG lost, counted in Shipment Loss below', p.lostFees, { part: true, less: true, testId: 'scoped-lost-fees' })}
+                </>
+              ) : (
+                row('of which shipment fees on the coffee sold', p.shipmentExpenses, { part: true, testId: 'scoped-shipment-expenses' })
+              )}
               {row('Gross Profit', p.grossProfit, { strong: true, testId: 'scoped-gross' })}
               <tr>
                 <td className="px-3 py-1.5 text-left text-ink-muted">Gross margin</td>

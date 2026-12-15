@@ -19,6 +19,7 @@ import { ReportShareButton } from '@/components/share/report-share-button';
 import { exportHref } from '@/components/shared/excel-link';
 import { ExportLinks } from '@/components/shared/export-links';
 import { FavouriteStar } from '@/components/reports/report-statement';
+import { GreenRoastedCards } from '@/components/shared/green-roasted-cards';
 import { PrintHeader } from '@/components/shared/print-header';
 import { MemoCell } from '@/components/shared/memo-cell';
 import { businessNumber } from '@/lib/short-number';
@@ -112,6 +113,25 @@ export default async function ShipmentCostPage({
             <p className="text-xs text-ink-subtle" data-testid="shared-rate-note">
               {sharedRateNote(sheets[0].sharedRate, local)} What a supplier was paid keeps its order&rsquo;s own dollars.
             </p>
+          ) : null}
+          {showProfit && sheets.some((s) => s.roasted.length) ? (
+            <GreenRoastedCards
+              green={{
+                stockKg: sum(sheets.map((s) => s.remainingKg)),
+                soldKg: sum(sheets.map((s) => s.soldKg)),
+                revenueLocal: sum(sheets.map((s) => s.revenueLocal)),
+                profitLocal: sum(sheets.map((s) => s.netProfitLocal)),
+              }}
+              roasted={{
+                stockKg: sum(sheets.flatMap((s) => s.roasted.map((r) => r.onHandKg))),
+                soldKg: sum(sheets.flatMap((s) => s.roasted.map((r) => r.soldKg))),
+                revenueLocal: sum(sheets.flatMap((s) => s.roasted.map((r) => r.revenueLocal))),
+                profitLocal: sum(sheets.map((s) => s.roastedProfitLocal)),
+              }}
+              local={local}
+              usdRate={sheets[0]?.sharedRate ?? null}
+              profitLabel="Net profit"
+            />
           ) : null}
           <Overview sheets={sheets} local={local} showProfit={showProfit} progressByOrder={progressByOrder} />
 

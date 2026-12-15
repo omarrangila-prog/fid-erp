@@ -55,7 +55,7 @@ import { getShipmentCostSheet } from '@/lib/services/landed-cost';
 import { getTaxReturn } from '@/lib/services/tax-return';
 import { reconcile } from '@/lib/services/reconciliation';
 import { getShipmentProfitList } from '@/lib/services/pnl-by-shipment';
-import { listKgLosses } from '@/lib/services/kg-loss';
+import { listKgLosses, shipmentLossTotals } from '@/lib/services/kg-loss';
 import { getCustomerLedger, getVendorLedger, ledgerKindToSourceType, resolvePartyLedgerQuery } from '@/lib/services/ledger';
 import {
   getShipmentProfitability,
@@ -1165,11 +1165,11 @@ const REPORTS: Record<string, Report> = {
       const local = user.activeCompany.localCurrency;
       const list = await getShipmentProfitList({ companyId: user.activeCompany.id, from, to });
       const usdRate = await getReportUsdRate(user.activeCompany.id);
-      type Row = { label: string; kg?: Decimal; sales?: Decimal; purchase?: Decimal; fees?: Decimal; cogs?: Decimal; gross?: Decimal; lostKg?: Decimal; loss?: Decimal; other?: Decimal; expenses?: Decimal; profit: Decimal; profitUsd: Decimal };
+      type Row = { label: string; kg?: Decimal; sales?: Decimal; purchase?: Decimal; fees?: Decimal; lostFees?: Decimal; cogs?: Decimal; gross?: Decimal; lostKg?: Decimal; loss?: Decimal; other?: Decimal; expenses?: Decimal; profit: Decimal; profitUsd: Decimal };
       type Measures = Omit<(typeof list.rows)[number], 'contractId' | 'reference' | 'shipmentId' | 'roastedFrom'>;
       const usdOf = (v: { local: Decimal; usd: Decimal }) => reportUsd(v.local, v.usd, usdRate);
       const full = (label: string, m: Measures): Row => ({
-        label, kg: m.soldKg, sales: m.sales.local, purchase: m.purchaseCost.local, fees: m.shipmentExpenses.local, cogs: m.cogs.local, gross: m.grossProfit.local,
+        label, kg: m.soldKg, sales: m.sales.local, purchase: m.purchaseCost.local, fees: m.shipmentExpenses.local.plus(m.lostFees.local), lostFees: m.lostFees.local, cogs: m.cogs.local, gross: m.grossProfit.local,
         lostKg: m.lostKg, loss: m.kgLoss.local, other: m.otherCosts.local, expenses: m.totalExpenses.local, profit: m.profit.local, profitUsd: usdOf(m.profit),
       });
       const step = (label: string, v: { local: Decimal; usd: Decimal }, less = false): Row => ({ label, profit: less ? v.local.negated() : v.local, profitUsd: less ? usdOf(v).negated() : usdOf(v) });
@@ -1184,7 +1184,7 @@ const REPORTS: Record<string, Report> = {
           ...list.rows.map((r) => full(r.reference, r)),
           full('All shipments', list.totals),
           ...(list.otherSales.local.isZero() ? [] : [step('Add: sales not tied to a shipment', list.otherSales)]),
-          ...(list.booksDifference.local.isZero() ? [] : [step('Less: difference between the books and the shipment costing', list.booksDifference, true)]),
+          ...(list.booksDifference.local.abs().lessThan('0.01') ? [] : [step('Less: difference between the books and the shipment costing', list.booksDifference, true)]),
           step('Less: General Expenses (no shipment)', list.generalExpenses, true),
           ...(list.otherIncome.local.isZero() ? [] : [step('Add: Other income / expenses', list.otherIncome)]),
           step('Net Profit', list.netProfit),
@@ -1194,7 +1194,8 @@ const REPORTS: Record<string, Report> = {
           { header: 'KG sold', value: (r) => num(r.kg), type: 'quantity' },
           { header: `Sales ${local}`, value: (r) => num(r.sales), type: 'money' },
           { header: `Purchase cost ${local}`, value: (r) => num(r.purchase), type: 'money' },
-          { header: `Shipment fees ${local}`, value: (r) => num(r.fees), type: 'money' },
+          { header: `Shipment fees, sold + lost KG ${local}`, value: (r) => num(r.fees), type: 'money' },
+          { header: `Less: fees in Shipment Loss ${local}`, value: (r) => num(r.lostFees), type: 'money' },
           { header: `COGS (landed) ${local}`, value: (r) => num(r.cogs), type: 'money' },
           { header: `Gross profit ${local}`, value: (r) => num(r.gross), type: 'money' },
           { header: 'Lost KG', value: (r) => num(r.lostKg), type: 'quantity' },
@@ -1277,21 +1278,40 @@ const REPORTS: Record<string, Report> = {
         prisma.account.findFirst({ where: { companyId: user.activeCompany.id, systemKey: 'COST_OF_GOODS_SOLD' }, select: { id: true } }),
       ]);
       const ledgerCogs = pnl.costOfSales.find((l) => l.accountId === cogsAccount?.id);
-      const orders = ledgerCogs ? breakdown.byOrder.filter((o) => !o.expenses.local.isZero() || !o.expenses.usd.isZero()) : [];
+      const kgLossAccount = await prisma.account.findFirst({ where: { companyId: user.activeCompany.id, systemKey: 'KG_LOSS_EXPENSE' }, select: { id: true } });
+      const kgLossLine = pnl.operatingExpenses.find((l) => l.accountId === kgLossAccount?.id);
+      // The shipment loss as on screen: its KG and the shipments' own value, inside the
+      // expenses total once. Whatever the ledger's line differs by is cost of the coffee sold.
+      const losses = await listKgLosses({ companyId: user.activeCompany.id, from, to });
+      const lossOf = (pick: (r: (typeof losses)[number]) => Decimal) => losses.reduce((sum, r) => sum.plus(pick(r)), dec(0));
+      const gap = kgLossLine
+        ? { local: dec(kgLossLine.amountLocal).minus(lossOf((l) => l.amountLocal)), usd: dec(kgLossLine.amountUsd).minus(lossOf((l) => l.amountUsd)) }
+        : { local: dec(0), usd: dec(0) };
+      const lostFees = { local: lossOf((l) => l.feesLocal), usd: lossOf((l) => l.feesUsd) };
+      const lostByOrder = shipmentLossTotals(losses);
+      const everyFee = [
+        ...breakdown.byOrder.map((o) => {
+          const lost = o.contractId ? lostByOrder.get(o.contractId) : undefined;
+          return { reference: o.reference, expenses: { local: o.expenses.local.plus(lost?.feesLocal ?? 0), usd: o.expenses.usd.plus(lost?.feesUsd ?? 0) } };
+        }),
+        ...[...lostByOrder.values()].filter((l) => !breakdown.byOrder.some((o) => o.contractId === l.contractId)).map((l) => ({ reference: l.reference, expenses: { local: l.feesLocal, usd: l.feesUsd } })),
+      ];
+      const orders = ledgerCogs ? everyFee.filter((o) => !o.expenses.local.isZero() || !o.expenses.usd.isZero()) : [];
       const fees = orders.reduce((m, o) => ({ local: m.local.plus(o.expenses.local), usd: m.usd.plus(o.expenses.usd) }), { local: dec(0), usd: dec(0) });
-      const cogsLocal = t.costOfSalesLocal;
-      const cogsUsd = t.costOfSalesUsd;
-      const grossLocal = t.grossProfitLocal;
-      const grossUsd = t.grossProfitUsd;
-      const expensesLocal = t.operatingExpensesLocal;
-      const expensesUsd = t.operatingExpensesUsd;
+      const cogsLocal = t.costOfSalesLocal.plus(gap.local);
+      const cogsUsd = t.costOfSalesUsd.plus(gap.usd);
+      const grossLocal = t.grossProfitLocal.minus(gap.local);
+      const grossUsd = t.grossProfitUsd.minus(gap.usd);
+      const expensesLocal = t.operatingExpensesLocal.minus(gap.local);
+      const expensesUsd = t.operatingExpensesUsd.minus(gap.usd);
       const cogsRows = pnlSection('Cost of Goods Sold (COGS)', pnl.costOfSales, { usd: cogsUsd, local: cogsLocal }, 'Total Cost of Goods Sold');
       if (ledgerCogs) {
-        const timingLocal = dec(ledgerCogs.amountLocal).minus(breakdown.totalLocal);
-        const timingUsd = dec(ledgerCogs.amountUsd).minus(breakdown.totalUsd);
+        const timingLocal = dec(ledgerCogs.amountLocal).plus(gap.local).minus(breakdown.totalLocal);
+        const timingUsd = dec(ledgerCogs.amountUsd).plus(gap.usd).minus(breakdown.totalUsd);
         const parts: StatementRow[] = [
-          { kind: 'line', label: 'Purchase cost of the coffee sold', values: [Number(breakdown.totalLocal.minus(fees.local)), Number(breakdown.totalUsd.minus(fees.usd))] },
-          { kind: 'line', label: 'Shipment fees on the coffee sold', values: [Number(fees.local), Number(fees.usd)] },
+          { kind: 'line', label: 'Purchase cost of the coffee sold', values: [Number(breakdown.totalLocal.minus(fees.local).plus(lostFees.local)), Number(breakdown.totalUsd.minus(fees.usd).plus(lostFees.usd))] },
+          ...(lostFees.local.isZero() ? [] : [{ kind: 'line', label: 'Less: shipment fees on the KG lost — counted in Shipment Loss', values: [Number(lostFees.local.negated()), Number(lostFees.usd.negated())] } as StatementRow]),
+          { kind: 'line', label: lostFees.local.isZero() ? 'Shipment fees on the coffee sold' : 'Shipment fees — coffee sold and lost', values: [Number(fees.local), Number(fees.usd)] },
           ...orders.map((o): StatementRow => ({ kind: 'line', label: `    ${o.reference}`, values: [Number(o.expenses.local), Number(o.expenses.usd)] })),
           ...(timingLocal.abs().greaterThanOrEqualTo('0.01')
             ? [{ kind: 'line', label: 'Difference between the books and the shipment costing', values: [Number(timingLocal), Number(timingUsd)] } as StatementRow]
@@ -1300,21 +1320,9 @@ const REPORTS: Record<string, Report> = {
         const at = cogsRows.findIndex((r) => r.kind === 'line' && r.label === ledgerCogs.name);
         if (at >= 0) cogsRows.splice(at, 1, ...parts);
       }
-      const kgLossAccount = await prisma.account.findFirst({ where: { companyId: user.activeCompany.id, systemKey: 'KG_LOSS_EXPENSE' }, select: { id: true } });
-      const kgLossLine = pnl.operatingExpenses.find((l) => l.accountId === kgLossAccount?.id);
-      // The shipment loss as on screen: its KG and the shipments' own value, inside the
-      // expenses total once; a ledger line that differs for the dates shows the difference.
-      const losses = await listKgLosses({ companyId: user.activeCompany.id, from, to });
-      const lossOf = (pick: (r: (typeof losses)[number]) => Decimal) => losses.reduce((sum, r) => sum.plus(pick(r)), dec(0));
-      const generalRows = pnlSection('Expenses', pnl.operatingExpenses, { usd: t.operatingExpensesUsd, local: t.operatingExpensesLocal }, 'Total Expenses').flatMap((r): StatementRow[] => {
+      const generalRows = pnlSection('Expenses', pnl.operatingExpenses, { usd: expensesUsd, local: expensesLocal }, 'Total Expenses').flatMap((r): StatementRow[] => {
         if (!kgLossLine || r.kind !== 'line' || r.code !== kgLossLine.code) return [r];
-        const gap = dec(kgLossLine.amountLocal).minus(lossOf((l) => l.amountLocal));
-        return [
-          { ...r, label: `Shipment Loss — ${lossOf((l) => l.quantityKg).toFixed(2)} KG`, values: [Number(lossOf((l) => l.amountLocal)), Number(lossOf((l) => l.amountUsd))] },
-          ...(gap.abs().greaterThanOrEqualTo('0.01')
-            ? [{ kind: 'line', label: 'Shipment loss: difference between the books and the shipment costing', values: [Number(gap), Number(dec(kgLossLine.amountUsd).minus(lossOf((l) => l.amountUsd)))] } as StatementRow]
-            : []),
-        ];
+        return [{ ...r, label: `Shipment Loss — ${lossOf((l) => l.quantityKg).toFixed(2)} KG`, values: [Number(lossOf((l) => l.amountLocal)), Number(lossOf((l) => l.amountUsd))] }];
       });
 
       const usdAt = await usdAtShared(user.activeCompany.id, local, [[0, 1]]);
