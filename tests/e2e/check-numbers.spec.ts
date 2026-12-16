@@ -19,6 +19,16 @@ async function signIn(page: Page) {
   if (page.url().includes('select-company')) {
     await chooseCompany(page, /FID Trading International SARL/);
     await page.waitForURL(/\/dashboard/, { waitUntil: 'domcontentloaded' });
+    return;
+  }
+  const switcher = page.getByRole('button', { name: /FID Trading/ }).first();
+  if (await switcher.count()) {
+    const label = (await switcher.textContent()) ?? '';
+    if (!/International SARL/.test(label)) {
+      await switcher.click();
+      await page.getByRole('menuitem', { name: /FID Trading International SARL/ }).click();
+      await expect(page.getByRole('button', { name: /International SARL/ })).toBeVisible({ timeout: 30_000 });
+    }
   }
 }
 
