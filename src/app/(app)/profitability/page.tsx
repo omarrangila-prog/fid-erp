@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import { PoRateBox } from '@/components/shared/po-rate-box';
 import Link from 'next/link';
 import { requirePageAccess } from '@/lib/auth/guards';
 import { PERMISSIONS, SHIPMENT_STATUS_META } from '@/lib/constants';
@@ -78,6 +79,7 @@ export default async function ProfitabilityPage({ searchParams }: { searchParams
         country={user.activeCompany.country}
         period={VIEWS.find((v) => v.key === active)?.label}
       />
+      <PoRateBox companyId={user.activeCompany.id} />
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
         <StatCard label="Sales revenue" value={formatMoney(summary.revenueUsd, 'USD')} />
@@ -205,6 +207,8 @@ async function ShipmentTable({
             : null;
           const netLocal = result.netLocal;
           const items = [...new Set(children.map((r) => r.itemName))];
+          // Containers, not shipment records: one record can carry several (client, 16 Dec).
+          const containerCount = children.reduce((t, r) => t + r.containers, 0);
           // Dollars at the shared PO rate, as on every report (Dubai: the order's own).
           const orderRate = first.rateLocalPerUsd;
           const rate = sharedRate ?? orderRate;
@@ -218,7 +222,7 @@ async function ShipmentTable({
                 <span className="col-span-2">
                   <span className="block font-semibold text-forest-800">{first.contractReference}</span>
                   <span className="block text-xs text-ink-subtle">
-                    {children.length} {children.length === 1 ? 'container' : 'containers'} · {items.join(', ')}
+                    {containerCount} {containerCount === 1 ? 'container' : 'containers'} · {items.join(', ')}
                   </span>
                   <span className="mt-1 flex flex-wrap items-center gap-1.5">
                     <Badge tone={stage === 'CLOSED' ? 'neutral' : stage === 'SOLD_OUT_PENDING' ? 'warning' : 'success'}>{SHIPMENT_STAGE_LABELS[stage]}</Badge>

@@ -14,6 +14,7 @@ function hrefFor(entityType: string | null, entityId: string | null): string | n
   if (entityType === 'Shipment') return `/shipments/${entityId}`;
   if (entityType === 'SalesInvoice') return `/sales/${entityId}`;
   if (entityType === 'PurchaseContract') return `/purchases/${entityId}`;
+  if (entityType === 'FigureCheck') return `/reports/check-numbers#${entityId}`;
   return null;
 }
 

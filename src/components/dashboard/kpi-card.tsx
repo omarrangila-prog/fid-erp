@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { ArrowRight, TrendingUp, TrendingDown } from 'lucide-react';
+import { ArrowRight, Info, TrendingUp, TrendingDown } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
 /**
@@ -36,6 +36,7 @@ export function KpiCard({
   linkLabel,
   equivalent,
   fxNote,
+  howHref,
 }: {
   label: string;
   /** Shown small before the figure, because a bare number is ambiguous here. */
@@ -53,6 +54,8 @@ export function KpiCard({
   equivalent?: { text: string; title: string } | null;
   /** The rate the equivalent was worked out at, and where it comes from. */
   fxNote?: { text: string; href: string } | null;
+  /** "How is this worked out?": the sum behind the figure, with the real numbers (Check the Numbers). */
+  howHref?: string;
 }) {
   const rising = (deltaPct ?? 0) >= 0;
 
@@ -75,7 +78,20 @@ export function KpiCard({
         ) : null}
       </div>
 
-      <p className="mt-3 text-xs font-medium text-ink-muted">{label}</p>
+      <p className="mt-3 flex items-center gap-1 text-xs font-medium text-ink-muted">
+        {label}
+        {howHref ? (
+          <Link
+            href={howHref}
+            title="How is this worked out?"
+            aria-label={`How is ${label} worked out?`}
+            className="inline-grid size-5 place-items-center rounded-full text-ink-subtle hover:bg-forest-50 hover:text-forest-700 print:hidden"
+            data-testid="kpi-how"
+          >
+            <Info className="size-3.5" />
+          </Link>
+        ) : null}
+      </p>
       {/* A full figure (to the dirham) is longer than a compact one: smaller, so it stays inside the card. */}
       <p className={cn('tnum mt-0.5 font-semibold tracking-tight text-ink', value.length > 9 ? 'text-base' : 'text-xl')}>
         {currency ? <span className="mr-1 text-sm font-medium text-ink-muted">{currency}</span> : null}

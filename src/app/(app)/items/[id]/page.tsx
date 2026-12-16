@@ -53,9 +53,10 @@ export default async function ItemDetailPage({ params }: { params: Promise<{ id:
   const item = await prisma.coffeeItem.findFirst({
     where: { id, companyId },
     include: {
-      _count: { select: { shipments: true } },
+      _count: { select: { shipments: { where: { purchaseContract: { status: 'POSTED' } } } } },
       lots: { orderBy: { createdAt: 'desc' }, select: { id: true, lotNumber: true, cropYear: true, originCountry: true } },
       shipments: {
+        where: { purchaseContract: { status: 'POSTED' } },
         orderBy: { createdAt: 'desc' },
         take: 20,
         include: {

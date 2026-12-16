@@ -33,6 +33,8 @@ import { Decimal, type DecimalInput, dec, toMoney, toQuantity, toUnitCost, perce
 export type ShipmentProfitability = {
   shipmentId: string;
   shipmentNumber: string;
+  /** Containers on this shipment record (one record can carry several). */
+  containers: number;
   jobNumber: string;
   contractId: string;
   contractNumber: string;
@@ -130,6 +132,7 @@ export type ShipmentProfitability = {
 type RawRow = {
   shipmentId: string;
   shipmentNumber: string;
+  containers: number;
   jobNumber: string;
   contractId: string;
   contractNumber: string;
@@ -301,6 +304,7 @@ function shape(row: RawRow, kg: KgSplit, usdRate: Decimal | null): ShipmentProfi
     lostExpenseLocal,
     shipmentId: row.shipmentId,
     shipmentNumber: row.shipmentNumber,
+    containers: Number(row.containers),
     jobNumber: row.jobNumber,
     contractId: row.contractId,
     contractNumber: row.contractNumber,
@@ -375,7 +379,7 @@ export async function getShipmentProfitability(params: {
 }): Promise<ShipmentProfitability[]> {
   const rows = await prisma.$queryRaw<RawRow[]>`
     SELECT
-      s."id" AS "shipmentId", s."shipmentNumber", s."jobNumber", s."status"::text AS status,
+      s."id" AS "shipmentId", s."shipmentNumber", s."jobNumber", s."status"::text AS status, s."containers",
       pc."id" AS "contractId", pc."contractNumber", pc."contractReference",
       COALESCE(pc."actualRateLocalPerUsd", pc."rateLocalPerUsd")::text AS "rateLocalPerUsd",
       ci."itemName", v."vendorName",

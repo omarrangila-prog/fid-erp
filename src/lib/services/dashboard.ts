@@ -1,4 +1,5 @@
 import { prisma } from '@/lib/db';
+import { getShipmentCountsByOrder } from '@/lib/services/shipment-counts';
 import { VISIBLE_DOCUMENT_STATUSES } from '@/lib/constants';
 import { Decimal, dec, toMoney, toQuantity } from '@/lib/money';
 import { getFinancialPosition } from '@/lib/services/reports';
@@ -179,6 +180,8 @@ export async function getDashboard(params: { companyId: string; from?: Date; to?
       dueTodayUsd: toMoney(dueToday.reduce((a, r) => a.plus(r.outstandingAmountUsd), new Decimal(0))),
       dueSoonUsd: toMoney(dueSoon.reduce((a, r) => a.plus(r.outstandingAmountUsd), new Decimal(0))),
       overdueCount: overdue.length,
+      /** Every customer with something overdue; `topOverdue` lists only the five largest. */
+      overdueCustomerCount: overdueByCustomer.size,
       ageing: summariseAgeing(receivables),
       topOverdue: [...overdueByCustomer.values()]
         .sort((a, b) => (b.amountUsd.greaterThan(a.amountUsd) ? 1 : -1))
@@ -194,17 +197,11 @@ export async function getDashboard(params: { companyId: string; from?: Date; to?
 }
 
 async function getShipmentCounts(companyId: string) {
-  const rows = await prisma.$queryRaw<Array<{ status: string; count: bigint; quantityKg: string; containers: string }>>`
-    SELECT s."status"::text AS status, COUNT(*) AS count,
-           COALESCE(SUM(s."quantityKg"), 0)::text AS "quantityKg",
-           COALESCE(SUM(s."containers"), 0)::text AS containers
-    FROM shipments s
-    JOIN purchase_contracts pc ON pc."id" = s."purchaseContractId"
-    WHERE s."companyId" = ${companyId} AND pc."status" = 'POSTED'
-    GROUP BY s."status"
-  `;
+  // Shipments are purchase orders, containers are containers (shipment-counts.ts).
+  const counts = await getShipmentCountsByOrder(companyId);
 
-  const upcoming = await prisma.shipment.findMany({
+  // What is on the water, one line per order: its earliest ETA and its containers.
+  const inTransit = await prisma.shipment.findMany({
     where: {
       companyId,
       purchaseContract: { status: 'POSTED' },
@@ -213,39 +210,39 @@ async function getShipmentCounts(companyId: string) {
     },
     select: {
       id: true,
-      shipmentNumber: true,
-      jobNumber: true,
+      purchaseContractId: true,
       etaDate: true,
       status: true,
       quantityKg: true,
       containers: true,
+      purchaseContract: { select: { contractReference: true } },
       item: { select: { itemName: true } },
       vendor: { select: { vendorName: true } },
     },
-    orderBy: { etaDate: 'asc' },
-    take: 8,
+    orderBy: [{ etaDate: 'asc' }, { createdAt: 'asc' }],
   });
-
-  const byStatus = Object.fromEntries(
-    rows.map((r) => [r.status, { count: Number(r.count), quantityKg: toQuantity(r.quantityKg), containers: Number(r.containers) }]),
-  );
-
-  const active = rows
-    .filter((r) => r.status !== 'CLOSED' && r.status !== 'DELIVERED')
-    .reduce((a, r) => a + Number(r.count), 0);
+  const upcomingByOrder = new Map<string, (typeof inTransit)[number] & { containerTotal: number; kgTotal: ReturnType<typeof toQuantity> }>();
+  for (const s of inTransit) {
+    const o = upcomingByOrder.get(s.purchaseContractId);
+    if (o) {
+      o.containerTotal += s.containers;
+      o.kgTotal = toQuantity(o.kgTotal.plus(s.quantityKg));
+    } else upcomingByOrder.set(s.purchaseContractId, { ...s, containerTotal: s.containers, kgTotal: toQuantity(s.quantityKg) });
+  }
 
   return {
-    byStatus,
-    activeCount: active,
-    totalContainers: rows.reduce((a, r) => a + Number(r.containers), 0),
-    upcoming: upcoming.map((s) => ({
+    containersByStatus: counts.containersByStatus,
+    shipmentCount: counts.shipments,
+    activeCount: counts.activeShipments,
+    activeContainers: counts.activeContainers,
+    totalContainers: counts.containers,
+    upcoming: [...upcomingByOrder.values()].slice(0, 8).map((s) => ({
       id: s.id,
-      shipmentNumber: s.shipmentNumber,
-      jobNumber: s.jobNumber,
+      reference: s.purchaseContract.contractReference,
       etaDate: s.etaDate,
       status: s.status,
-      quantityKg: toQuantity(s.quantityKg),
-      containers: s.containers,
+      quantityKg: s.kgTotal,
+      containers: s.containerTotal,
       itemName: s.item.itemName,
       vendorName: s.vendor.vendorName,
     })),

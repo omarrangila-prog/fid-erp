@@ -15,6 +15,9 @@ import { getBatchStock, getInventoryValuation } from '@/lib/services/stock';
 import { getConsolidatedPoRate, getReportUsdRate } from '@/lib/services/management-fx';
 import { getInvoicePoRates } from '@/lib/services/invoice-po-rate';
 import { getReceivables } from '@/lib/services/receivables';
+import { getShipmentCountsByOrder } from '@/lib/services/shipment-counts';
+import { getFigureCheck } from '@/lib/services/figure-check';
+import { buildAuditWorkbook } from '@/lib/services/audit-workbook';
 import { ACCOUNT_KEYS } from '@/lib/constants';
 import { dec, toMoney, type Decimal } from '@/lib/money';
 
@@ -251,6 +254,16 @@ describe('the shared PO rate', () => {
     expect(rate.toFixed(4)).toBe('10.2600');
   });
 
+  it('counts shipments as orders and containers as containers: 3 orders, 5 containers, not one per record (client, 16 Dec)', async () => {
+    // R-1020 with three containers, R-1040 and R-1050 with one each.
+    const counts = await getShipmentCountsByOrder(companyId);
+    expect(counts.shipments).toBe(3);
+    expect(counts.containers).toBe(5);
+    expect(counts.activeShipments).toBe(3);
+    expect(counts.activeContainers).toBe(5);
+    expect(Object.values(counts.containersByStatus).reduce((a, b) => a + b, 0)).toBe(5);
+  });
+
   it('what the customer owes reads the same dollars as the dashboard and reports, not the invoice’s 10.26 (client, 16 Dec)', async () => {
     const rate = (await getReportUsdRate(companyId))!;
     const [shown] = await getReceivables({ companyId, onlyOutstanding: true, usd: 'report' });
@@ -261,6 +274,34 @@ describe('the shared PO rate', () => {
     // The books keep the invoice's own dollars; receipts and the reconciliation work in those.
     expect(books.outstandingAmountUsd.toFixed(2)).toBe(toMoney(dec(50000).dividedBy('10.26')).toFixed(2));
   });
+
+  it('Check the Numbers: every screen states sales, COGS, profit, owed and stock alike; the audit workbook carries the formulas (client, 16 Dec)', async () => {
+    const check = await getFigureCheck(companyId);
+    expect(check.figures.map((f) => f.key)).toEqual(['sales', 'cogs', 'gross', 'net', 'receivables', 'stock']);
+    for (const f of check.figures) expect({ key: f.key, agrees: f.agrees }).toEqual({ key: f.key, agrees: true });
+    expect(check.figures.find((f) => f.key === 'receivables')!.local.toFixed(2)).toBe('50000.00');
+
+    const ExcelJS = (await import('exceljs')).default;
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load((await buildAuditWorkbook({ companyId, companyName: 'Test' })) as unknown as ArrayBuffer);
+    expect(wb.worksheets.map((w) => w.name)).toEqual(['Rate', 'Sales and COGS', 'Still owed', 'Stock', 'Screens']);
+    const rate = wb.getWorksheet('Rate')!;
+    const formulas: string[] = [];
+    rate.eachRow((r) => r.eachCell((c) => { if (c.formula) formulas.push(c.formula); }));
+    expect(formulas).toEqual(['SUM(C5:C7)', 'COUNT(C5:C7)', 'AVERAGE(C5:C7)']);
+    const owed = wb.getWorksheet('Still owed')!;
+    expect(owed.getCell('H5').formula).toMatch(/^IFERROR\(G5\/Rate!\$C\$\d+,0\)$/);
+  });
+
+  it('the daily alert refuses a caller without the cron secret, and leaves no alert when every screen agrees', async () => {
+    const { GET } = await import('@/app/api/cron/figure-check/route');
+    process.env.CRON_SECRET = 'test-secret';
+    expect((await GET(new Request('http://x/api/cron/figure-check'))).status).toBe(401);
+    const ok = await GET(new Request('http://x/api/cron/figure-check', { headers: { authorization: 'Bearer test-secret' } }));
+    expect(ok.status).toBe(200);
+    expect(await prisma.notification.count({ where: { type: 'FIGURE_MISMATCH' } })).toBe(0);
+    delete process.env.CRON_SECRET;
+  }, 120_000);
 
   it('correcting an unlocked order’s rate recalculates the average', async () => {
     await editOrderRate({ companyId, contractId: second.id, userId, rateLocalPerUsd: '10.80' });

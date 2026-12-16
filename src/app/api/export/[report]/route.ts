@@ -54,6 +54,7 @@ import { getAgentCommissionRegister } from '@/lib/services/agent-commission';
 import { getShipmentCostSheet } from '@/lib/services/landed-cost';
 import { getTaxReturn } from '@/lib/services/tax-return';
 import { reconcile } from '@/lib/services/reconciliation';
+import { buildAuditWorkbook } from '@/lib/services/audit-workbook';
 import { getShipmentProfitList } from '@/lib/services/pnl-by-shipment';
 import { listKgLosses, shipmentLossTotals } from '@/lib/services/kg-loss';
 import { getCustomerLedger, getVendorLedger, ledgerKindToSourceType, resolvePartyLedgerQuery } from '@/lib/services/ledger';
@@ -1809,6 +1810,11 @@ const REPORTS: Record<string, Report> = {
     },
   },
 
+  'audit-workbook': {
+    title: 'Audit Workbook',
+    permission: PERMISSIONS.ACCOUNTING_VIEW,
+    build: (user) => buildAuditWorkbook({ companyId: user.activeCompany.id, companyName: user.activeCompany.name }),
+  },
   reconciliation: {
     title: 'Reconciliation',
     permission: PERMISSIONS.ACCOUNTING_VIEW,

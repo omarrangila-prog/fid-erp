@@ -3,6 +3,7 @@ import { redirect } from 'next/navigation';
 import { Building2, ArrowRight } from 'lucide-react';
 import { getCurrentUser } from '@/lib/auth/session';
 import { prisma } from '@/lib/db';
+import { getShipmentCountsByOrder } from '@/lib/services/shipment-counts';
 import { CompanyChoice } from '@/app/select-company/company-choice';
 
 export const metadata: Metadata = { title: 'Choose a company' };
@@ -23,9 +24,8 @@ export default async function SelectCompanyPage() {
   const summaries = await Promise.all(
     user.companies.map(async (company) => {
       const [shipments, customers, openInvoices] = await Promise.all([
-        prisma.shipment.count({
-          where: { companyId: company.id, purchaseContract: { status: 'POSTED' }, status: { notIn: ['CLOSED'] } },
-        }),
+        // Shipments as the Shipments list counts them: one per order (shipment-counts.ts).
+        getShipmentCountsByOrder(company.id).then((c) => c.shipments),
         prisma.customer.count({ where: { companyId: company.id, status: 'ACTIVE' } }),
         prisma.salesInvoice.count({ where: { companyId: company.id, status: 'POSTED' } }),
       ]);

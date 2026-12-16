@@ -284,9 +284,10 @@ export default async function DashboardPage() {
   const receivableAgeing = data.receivables.ageing.map((a) => ({ label: a.label, amount: Number(a.amountUsd) }));
   const payableAgeing = data.payables.ageing.map((a) => ({ label: a.label, amount: Number(a.amountUsd) }));
   const stockByItem = data.itemStock.map((i) => ({ label: i.itemName, kg: Number(i.availableKg) }));
-  const shipmentStatus = Object.entries(data.shipments.byStatus).map(([status, v]) => ({
+  // Containers at each stage: they add up to the Containers figure.
+  const shipmentStatus = Object.entries(data.shipments.containersByStatus).map(([status, containers]) => ({
     label: SHIPMENT_STATUS_META[status]?.label ?? status,
-    value: v.count,
+    value: containers,
   }));
 
   /*
@@ -352,6 +353,7 @@ export default async function DashboardPage() {
         {showProfit ? (
           <KpiCard
             label="Sales"
+            howHref="/reports/check-numbers#sales"
             currency={local}
             value={formatMoneyCompact(data.profit.revenueLocal, local).replace(new RegExp(`^${local}\\s*`), '')}
             equivalent={atPo(data.profit.revenueLocal)}
@@ -367,6 +369,7 @@ export default async function DashboardPage() {
 
         <KpiCard
           label="Customer Receivables"
+          howHref="/reports/check-numbers#receivables"
           currency={local}
           value={formatMoneyCompact(data.customerReceivables.totalLocal, local).replace(new RegExp(`^${local}\\s*`), '')}
           equivalent={atPo(data.customerReceivables.totalLocal)}
@@ -432,6 +435,7 @@ export default async function DashboardPage() {
 
         <KpiCard
           label="Inventory Value"
+          howHref="/reports/check-numbers#stock"
           currency={showCost ? local : undefined}
           value={
             showCost
@@ -461,6 +465,7 @@ export default async function DashboardPage() {
         {showProfit ? (
           <KpiCard
             label="Net Profit"
+            howHref="/reports/check-numbers#net"
             currency={local}
             value={formatMoney(data.profit.netProfitLocal, local).replace(new RegExp(`^${local}\\s*`), '')}
             equivalent={atPo(data.profit.netProfitLocal, false)}
@@ -558,7 +563,7 @@ export default async function DashboardPage() {
                   data.receivables.topOverdue.length > 0 ? 'text-red-600' : 'text-ink-subtle'
                 }`}
               >
-                {data.receivables.topOverdue.length}
+                {data.receivables.overdueCustomerCount}
               </span>
             </Link>
             ) : null}
@@ -571,7 +576,8 @@ export default async function DashboardPage() {
               <span className="min-w-0">
                 <span className="block text-sm font-medium text-ink">Active shipments</span>
                 <span className="block text-xs text-ink-subtle">
-                  {data.shipments.totalContainers} container{data.shipments.totalContainers === 1 ? '' : 's'}
+                  {data.shipments.activeContainers} container{data.shipments.activeContainers === 1 ? '' : 's'} · not sold out yet ·{' '}
+                  {data.shipments.shipmentCount} in all
                 </span>
               </span>
               <span className="tnum shrink-0 text-lg font-semibold text-ink">{data.shipments.activeCount}</span>
@@ -733,7 +739,10 @@ export default async function DashboardPage() {
         <Card>
           <CardHeader>
             <CardTitle>Shipment status</CardTitle>
-            <CardDescription>Where the jobs currently stand.</CardDescription>
+            <CardDescription>
+              Where the {data.shipments.totalContainers} container{data.shipments.totalContainers === 1 ? '' : 's'} on {data.shipments.shipmentCount} shipment
+              {data.shipments.shipmentCount === 1 ? '' : 's'} stand.
+            </CardDescription>
           </CardHeader>
           <CardContent>
             {shipmentStatus.length === 0 ? (
@@ -901,9 +910,9 @@ export default async function DashboardPage() {
                     className="-mx-2 flex items-center justify-between gap-3 rounded-lg border-b border-line px-2 py-2.5 transition-colors last:border-0 hover:bg-forest-50/60"
                   >
                     <div className="min-w-0">
-                      <p className="truncate text-sm font-medium text-forest-800">{s.vendorName}</p>
+                      <p className="truncate text-sm font-medium text-forest-800">{s.reference}</p>
                       <p className="truncate text-xs text-ink-subtle">
-                        {s.itemName} · {s.vendorName}
+                        {s.containers} container{s.containers === 1 ? '' : 's'} · {s.itemName} · {s.vendorName}
                       </p>
                     </div>
                     <div className="shrink-0 space-y-1 text-right">

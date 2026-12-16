@@ -41,7 +41,7 @@ export async function traceReference(companyId: string, reference: string, optio
       prisma.shipment.findMany({
         where: { purchaseContractId: order.id },
         orderBy: { createdAt: 'asc' },
-        select: { id: true, status: true, etaDate: true, containerList: { select: { containerNumber: true } } },
+        select: { id: true, status: true, etaDate: true, containers: true, containerList: { select: { containerNumber: true } } },
       }),
       prisma.batch.findMany({
         where: { purchaseContractId: order.id },

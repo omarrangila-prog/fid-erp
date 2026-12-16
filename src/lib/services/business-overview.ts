@@ -5,6 +5,8 @@ import { getFinancialPosition } from '@/lib/services/reports';
 import { getCompanyProfitSummary } from '@/lib/services/profitability';
 import { getReceivables, getPayables } from '@/lib/services/receivables';
 import { getReportUsdRate } from '@/lib/services/management-fx';
+import { getShipmentCountsByOrder } from '@/lib/services/shipment-counts';
+import { getInventoryValuation } from '@/lib/services/stock';
 
 /**
  * The whole business on one screen.
@@ -52,13 +54,14 @@ export async function getBusinessOverview(params: {
         WHERE w."companyId" = ${companyId} AND w."status" = 'ACTIVE'
         GROUP BY w."id", w."code", w."name"
         ORDER BY w."name"`,
+      // Containers on approved orders only: a reversed order's containers are not the company's.
       prisma.$queryRaw<Array<{ landed: bigint; transit: bigint }>>`
         SELECT
-          COUNT(*) FILTER (WHERE s."status" = ANY(${['ARRIVED', 'CUSTOMS_CLEARING', 'CLEARED', 'DELIVERED']}))::bigint AS landed,
-          COUNT(*) FILTER (WHERE s."status" = ANY(${SHIPMENT_STATUSES_IN_TRANSIT}))::bigint AS transit
-        FROM containers c
-        JOIN shipments s ON s."id" = c."shipmentId"
-        WHERE c."companyId" = ${companyId}`,
+          COALESCE(SUM(s."containers") FILTER (WHERE s."status" = ANY(${['ARRIVED', 'CUSTOMS_CLEARING', 'CLEARED', 'DELIVERED', 'CLOSED']})), 0)::bigint AS landed,
+          COALESCE(SUM(s."containers") FILTER (WHERE s."status" = ANY(${SHIPMENT_STATUSES_IN_TRANSIT})), 0)::bigint AS transit
+        FROM shipments s
+        JOIN purchase_contracts pc ON pc."id" = s."purchaseContractId"
+        WHERE s."companyId" = ${companyId} AND pc."status" = 'POSTED'`,
       prisma.$queryRaw<Array<{ c: bigint }>>`
         SELECT COUNT(DISTINCT pc."id")::bigint AS c
         FROM purchase_contracts pc
@@ -66,11 +69,12 @@ export async function getBusinessOverview(params: {
         WHERE pc."companyId" = ${companyId} AND pc."status" = 'POSTED'
           AND b."receivedQuantityKg" < b."orderedQuantityKg"`,
       prisma.shipment.findMany({
-        where: { companyId, status: { in: SHIPMENT_STATUSES_IN_TRANSIT as never[] } },
-        select: { id: true, shipmentNumber: true, etaDate: true },
+        where: { companyId, purchaseContract: { status: 'POSTED' }, status: { in: SHIPMENT_STATUSES_IN_TRANSIT as never[] } },
+        select: { id: true, purchaseContractId: true, etaDate: true },
         orderBy: { etaDate: 'asc' },
       }),
     ]);
+  const [shipmentCounts, valuation] = await Promise.all([getShipmentCountsByOrder(companyId), getInventoryValuation(companyId)]);
 
   /*
    * Morocco and Pakistan: what customers owe in the company's own money ÷ the
@@ -91,9 +95,10 @@ export async function getBusinessOverview(params: {
   const overdueTotal = owedUsd(overdue);
   const openInvoices = receivables.length;
 
-  const soon = shipments.filter(
-    (s) => s.etaDate && s.etaDate.getTime() - Date.now() < 30 * 86_400_000,
-  ).length;
+  // Shipments are orders: one arriving order counts once, however many containers it has.
+  const soon = new Set(
+    shipments.filter((s) => s.etaDate && s.etaDate.getTime() - Date.now() < 30 * 86_400_000).map((s) => s.purchaseContractId),
+  ).size;
 
   const money = (v: Decimal | string | number, currency: string) => ({
     value: toMoney(v).toFixed(2),
@@ -150,7 +155,12 @@ export async function getBusinessOverview(params: {
       // /inventory is the valuation view: valued stock on hand, per warehouse.
       // It pointed at /reports/inventory-valuation, which does not exist — so
       // the figure was a dead link, and Next prefetched the 404 on every visit.
-      { label: 'Inventory value', ...money(position.inventoryValueUsd, 'USD'), href: '/inventory' },
+      // Stock on Hand's value; Morocco and Pakistan at the shared PO rate, as the dashboard.
+      {
+        label: 'Inventory value',
+        ...money(usdRate ? valuation.reduce((t, l) => t.plus(l.valueLocal), new Decimal(0)).dividedBy(usdRate) : position.inventoryValueUsd, 'USD'),
+        href: '/inventory',
+      },
       { label: 'In-transit value', ...money(position.inTransitValueUsd, 'USD'), href: '/shipments' },
     );
   }
@@ -170,9 +180,15 @@ export async function getBusinessOverview(params: {
     figures: [
       { label: 'Containers landed', value: String(Number(containers[0]?.landed ?? 0)), href: '/shipments' },
       { label: 'Containers in transit', value: String(Number(containers[0]?.transit ?? 0)), href: '/shipments' },
-      { label: 'Active shipments', value: String(shipments.length), href: '/shipments' },
+      {
+        label: 'Active shipments',
+        value: String(shipmentCounts.activeShipments),
+        hint: `${shipmentCounts.activeContainers} container${shipmentCounts.activeContainers === 1 ? '' : 's'} · not sold out yet · ${shipmentCounts.shipments} in all`,
+        href: '/shipments',
+      },
       { label: 'Arriving within 30 days', value: String(soon), href: '/shipments' },
-      { label: 'Open purchase orders', value: String(Number(openPurchases[0]?.c ?? 0)), href: '/purchases' },
+      // Not "open": orders with coffee still to arrive. Unpaid orders are under Vendor payable.
+      { label: 'Orders still to arrive', value: String(Number(openPurchases[0]?.c ?? 0)), href: '/purchases' },
     ],
   });
 

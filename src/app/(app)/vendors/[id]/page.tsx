@@ -58,7 +58,9 @@ export default async function VendorDetailPage({ params }: { params: Promise<{ i
           ledgerAgent: { select: { agentName: true } },
         },
       },
+      // Approved orders only: a reversed order's shipments are not the supplier's.
       shipments: {
+        where: { purchaseContract: { status: 'POSTED' } },
         orderBy: { createdAt: 'desc' },
         include: {
           item: { select: { itemName: true } },

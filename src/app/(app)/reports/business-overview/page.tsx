@@ -78,9 +78,10 @@ export default async function BusinessOverviewPage() {
                       {figure.currency && figure.currency !== 'KG' ? (
                         <span className="mr-1 text-xs font-medium text-ink-subtle">{figure.currency}</span>
                       ) : null}
+                      {/* Money to the cent; KG as weighed (up to 2 decimals, as Stock on Hand shows them); a count bare. */}
                       {Number(figure.value).toLocaleString('en-US', {
-                        minimumFractionDigits: figure.currency === 'KG' ? 0 : 2,
-                        maximumFractionDigits: figure.currency === 'KG' ? 0 : 2,
+                        minimumFractionDigits: !figure.currency || figure.currency === 'KG' ? 0 : 2,
+                        maximumFractionDigits: !figure.currency ? 0 : 2,
                       })}
                       {figure.currency === 'KG' ? <span className="ml-1 text-xs text-ink-subtle">KG</span> : null}
                     </dd>

@@ -72,6 +72,7 @@ export default async function CustomerDetailPage({ params }: { params: Promise<{
         },
       },
       shipments: {
+        where: { purchaseContract: { status: 'POSTED' } },
         orderBy: { createdAt: 'desc' },
         include: {
         item: { select: { itemName: true } },

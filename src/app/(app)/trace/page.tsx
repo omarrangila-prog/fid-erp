@@ -73,8 +73,8 @@ export default async function TracePage({ searchParams }: { searchParams: Promis
                     {t.order.contractReference}
                   </Link>
                   <p className="text-sm text-ink-muted">
-                    {t.order.vendor.vendorName} · {formatDate(t.order.contractDate)} · {t.shipments.length}{' '}
-                    {t.shipments.length === 1 ? 'container' : 'containers'}
+                    {t.order.vendor.vendorName} · {formatDate(t.order.contractDate)} · {t.shipments.reduce((n, s) => n + s.containers, 0)}{' '}
+                    {t.shipments.reduce((n, s) => n + s.containers, 0) === 1 ? 'container' : 'containers'}
                   </p>
                 </div>
                 <div className="grid grid-cols-2 gap-x-6 gap-y-1 text-sm sm:grid-cols-4">

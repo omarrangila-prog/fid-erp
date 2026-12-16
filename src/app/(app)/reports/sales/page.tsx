@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import { PoRateBox } from '@/components/shared/po-rate-box';
 import { getReportUsdRate } from '@/lib/services/management-fx';
 import Link from 'next/link';
 import { requirePageAccess, can } from '@/lib/auth/guards';
@@ -83,6 +84,7 @@ export default async function SalesReportPage({
         }
       />
       <PrintHeader title="Sales Report" companyName={user.activeCompany.name} currency={user.activeCompany.localCurrency} country={user.activeCompany.country} />
+      <PoRateBox companyId={user.activeCompany.id} />
 
       <div className="space-y-3 print:hidden">
         <DateRangePicker defaultFrom={from ?? ''} defaultTo={to ?? ''} />

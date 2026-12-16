@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import { PoRateBox } from '@/components/shared/po-rate-box';
 import { getReportUsdRate, reportUsd, sharedRateNote } from '@/lib/services/management-fx';
 import { requirePageAccess } from '@/lib/auth/guards';
 import { PERMISSIONS } from '@/lib/constants';
@@ -350,6 +351,7 @@ export default async function ProfitLossPage({
         }
       />
       <PrintHeader title="Profit and Loss" companyName={user.activeCompany.name} currency={user.activeCompany.localCurrency} country={user.activeCompany.country} />
+      <PoRateBox companyId={user.activeCompany.id} />
 
       <div className="flex flex-wrap items-start gap-3 print:hidden">
         <DateRangePicker defaultFrom={from} defaultTo={to} />

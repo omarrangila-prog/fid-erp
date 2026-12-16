@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import { PoRateBox } from '@/components/shared/po-rate-box';
 import Link from 'next/link';
 import { requirePageAccess, can } from '@/lib/auth/guards';
 import { getInventoryValuation } from '@/lib/services/stock';
@@ -91,6 +92,7 @@ export default async function CogsReportPage({
         companyName={user.activeCompany.name} currency={user.activeCompany.localCurrency}
         country={user.activeCompany.country}
       />
+      <PoRateBox companyId={user.activeCompany.id} />
 
       <DateRangePicker defaultFrom={fromDate.toISOString().slice(0, 10)} defaultTo={toDate.toISOString().slice(0, 10)} />
 
