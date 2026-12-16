@@ -39,7 +39,7 @@ export async function getBusinessOverview(params: {
     await Promise.all([
       getFinancialPosition({ companyId }),
       getCompanyProfitSummary({ companyId, from: params.from, to: params.to }),
-      getReceivables({ companyId, onlyOutstanding: true }),
+      getReceivables({ companyId, onlyOutstanding: true, usd: 'report' }),
       getPayables({ companyId, onlyOutstanding: true }),
       prisma.$queryRaw<Array<{ id: string; code: string; name: string; kg: string; value: string }>>`
         SELECT w."id", w."code", w."name",

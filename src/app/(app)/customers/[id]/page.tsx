@@ -84,7 +84,7 @@ export default async function CustomerDetailPage({ params }: { params: Promise<{
   if (!customer) notFound();
 
   const [receivables, ordinals, agents] = await Promise.all([
-    getReceivables({ companyId, customerId: id, onlyOutstanding: true }),
+    getReceivables({ companyId, customerId: id, onlyOutstanding: true, usd: 'report' }),
     getShipmentOrdinals(companyId),
     prisma.agent.findMany({
       // An agent's own customers are his: he can only name himself.

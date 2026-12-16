@@ -3,6 +3,7 @@ import { Decimal, dec, toMoney } from '@/lib/money';
 import { supplierGrossPayable } from '@/lib/services/tax';
 import { getCompanyDay } from '@/lib/services/company';
 import { getInvoicePaymentStatus, SETTLED_TOLERANCE } from '@/lib/invoice-payment';
+import { getReportUsdRate } from '@/lib/services/management-fx';
 
 /**
  * Receivables and payables with ageing.
@@ -127,6 +128,14 @@ export async function getReceivables(params: {
   customerId?: string;
   shipmentId?: string;
   onlyOutstanding?: boolean;
+  /**
+   * 'report': the dollars a screen shows. Morocco and Pakistan state a
+   * receivable in the company's own money ÷ the shared PO rate, as the
+   * dashboard, reports and ledgers do, so one invoice reads the same dollars
+   * everywhere (client, 16 Dec). Default: the dollars the books hold, which
+   * receipts and the reconciliation work in.
+   */
+  usd?: 'books' | 'report';
 }): Promise<ReceivableRow[]> {
   const today = await getCompanyDay(prisma, params.companyId);
   const rows = await prisma.$queryRaw<
@@ -263,7 +272,23 @@ export async function getReceivables(params: {
         };
       });
 
-  const all = [...openings, ...shaped];
+  const booked = [...openings, ...shaped];
+  const usdRate = params.usd === 'report' ? await getReportUsdRate(params.companyId) : null;
+  const localCurrency = usdRate
+    ? (await prisma.company.findUniqueOrThrow({ where: { id: params.companyId }, select: { localCurrency: true } })).localCurrency
+    : null;
+  const all = usdRate
+    ? booked.map((r) =>
+        r.currency === localCurrency
+          ? {
+              ...r,
+              originalAmountUsd: toMoney(r.originalAmount.dividedBy(usdRate)),
+              paidAmountUsd: toMoney(r.paidAmount.dividedBy(usdRate)),
+              outstandingAmountUsd: toMoney(r.outstandingAmount.dividedBy(usdRate)),
+            }
+          : r,
+      )
+    : booked;
 
   // Non-zero, not positive. A customer who has been credited more than they
   // still owe carries a credit balance — money the business owes them — and
@@ -657,7 +682,7 @@ function daysOverdue(dueDate: Date | null, today: Date): number {
  * receivables, not another calculation of them.
  */
 export async function getReceivablesAgeing(companyId: string): Promise<AgeingSummaryRow[]> {
-  const [rows, today] = await Promise.all([getReceivables({ companyId, onlyOutstanding: true }), getCompanyDay(prisma, companyId)]);
+  const [rows, today] = await Promise.all([getReceivables({ companyId, onlyOutstanding: true, usd: 'report' }), getCompanyDay(prisma, companyId)]);
   return summarise(
     rows.map((r) => ({
       partyId: r.customerId,

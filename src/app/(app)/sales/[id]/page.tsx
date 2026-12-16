@@ -130,8 +130,13 @@ export default async function SaleDetailPage({ params }: { params: Promise<{ id:
           return invoice.lines.map((line) => {
             const c = byBatch.get(line.batchId);
             const kg = dec(line.quantityKg);
+            // The line's cost exactly as the Cost of Goods Sold report and the
+            // P&L state it: the KG at the batch's landed cost per KG (which
+            // carries any shipment-loss spread). The coffee is its purchase
+            // cost; the shipment fees are the rest of that cost.
+            const cost = c ? toMoney(kg.times(c.landedPerKgLocal)) : dec(0);
             const purchase = c ? toMoney(kg.times(c.purchasePerKgUsd).times(c.rateLocalPerUsd)) : dec(0);
-            const fees = c && c.orderedKg.greaterThan(0) ? toMoney(kg.times(c.allocatedExpenseLocal).dividedBy(c.orderedKg)) : dec(0);
+            const fees = toMoney(cost.minus(purchase));
             const sales = dec(line.lineTotal);
             return {
               id: line.id,

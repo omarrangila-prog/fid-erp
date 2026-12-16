@@ -6,7 +6,7 @@ import { dec } from '@/lib/money';
 import { equivalentText } from '@/lib/dual-currency';
 import { formatMoney, formatQuantityKg, formatDate, daysUntil, companyToday } from '@/lib/format';
 import { getReceivables } from '@/lib/services/receivables';
-import { getInvoicePoRates } from '@/lib/services/invoice-po-rate';
+import { getReportUsdRate } from '@/lib/services/management-fx';
 import { isInvoiceOutstanding, parsePaymentFilter } from '@/lib/invoice-payment';
 import { getWarehouseLabels } from '@/lib/services/stock';
 import { PageHeader } from '@/components/shared/page-header';
@@ -61,9 +61,10 @@ export default async function SalesPage({ searchParams }: { searchParams: Promis
     getReceivables({ companyId }),
     getWarehouseLabels(companyId),
   ]);
-  // An invoice in the company's own money reads its dollars at the rate of the
-  // purchase orders whose coffee it sold — following each order as it is edited.
-  const poRates = await getInvoicePoRates({ companyId, invoiceIds: invoices.map((i) => i.id) });
+  // An invoice in the company's own money reads its dollars at the shared PO
+  // rate, as the dashboard and every report do, so the list's totals are the
+  // dashboard's and the reports' to the cent (client, 16 Dec).
+  const usdRate = await getReportUsdRate(companyId);
 
   const receivableByInvoice = new Map(receivables.map((r) => [r.invoiceId, r]));
   const local = user.activeCompany.localCurrency;
@@ -74,8 +75,8 @@ export default async function SalesPage({ searchParams }: { searchParams: Promis
     const quantity = inv.lines.reduce((a, l) => a.plus(dec(l.quantityKg)), dec(0));
     const receivable = receivableByInvoice.get(inv.id);
     const days = daysUntil(inv.dueDate, companyDay);
-    const poRate = inv.currency === local ? (poRates.get(inv.id) ?? null) : null;
-    // The invoice's dollars: at its orders' rate when sold in local money, else as stored.
+    const poRate = inv.currency === local ? usdRate : null;
+    // The invoice's dollars: at the shared PO rate when sold in local money, else as stored.
     const usdOf = (amount: ReturnType<typeof dec>, stored: ReturnType<typeof dec>) => (poRate ? amount.dividedBy(poRate) : stored);
     const equivalent = (amount: ReturnType<typeof dec>) =>
       poRate
@@ -105,7 +106,7 @@ export default async function SalesPage({ searchParams }: { searchParams: Promis
       totalAmountSort,
       totalLocalSort: localOf(dec(inv.totalAmount), totalAmountSort),
       totalAmountUsd: formatMoney(usdOf(dec(inv.totalAmount), dec(inv.totalAmountUsd)), 'USD'),
-      // The other currency: at the orders' USD/MAD rate for a local invoice, else at its own rate.
+      // The other currency: at the shared PO rate for a local invoice, else at its own rate.
       totalEquivalent: equivalent(dec(inv.totalAmount)),
       paidEquivalent: receivable ? equivalent(receivable.paidAmount.minus(receivable.creditedAmount)) : null,
       outstandingEquivalent: receivable ? equivalent(receivable.outstandingAmount) : null,

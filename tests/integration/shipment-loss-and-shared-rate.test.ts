@@ -14,6 +14,7 @@ import { getProfitAndLoss } from '@/lib/services/reports';
 import { getBatchStock, getInventoryValuation } from '@/lib/services/stock';
 import { getConsolidatedPoRate, getReportUsdRate } from '@/lib/services/management-fx';
 import { getInvoicePoRates } from '@/lib/services/invoice-po-rate';
+import { getReceivables } from '@/lib/services/receivables';
 import { ACCOUNT_KEYS } from '@/lib/constants';
 import { dec, toMoney, type Decimal } from '@/lib/money';
 
@@ -248,6 +249,17 @@ describe('the shared PO rate', () => {
   it('the invoice keeps its KG-weighted rate, 70% at 10.20 and 30% at 10.40', async () => {
     const [rate] = [...(await getInvoicePoRates({ companyId })).values()];
     expect(rate.toFixed(4)).toBe('10.2600');
+  });
+
+  it('what the customer owes reads the same dollars as the dashboard and reports, not the invoice’s 10.26 (client, 16 Dec)', async () => {
+    const rate = (await getReportUsdRate(companyId))!;
+    const [shown] = await getReceivables({ companyId, onlyOutstanding: true, usd: 'report' });
+    const [books] = await getReceivables({ companyId, onlyOutstanding: true });
+    expect(shown.outstandingAmount.toFixed(2)).toBe('50000.00');
+    expect(shown.outstandingAmountUsd.toFixed(2)).toBe(toMoney(dec(50000).dividedBy(rate)).toFixed(2));
+    expect(shown.originalAmountUsd.toFixed(2)).toBe(shown.outstandingAmountUsd.toFixed(2));
+    // The books keep the invoice's own dollars; receipts and the reconciliation work in those.
+    expect(books.outstandingAmountUsd.toFixed(2)).toBe(toMoney(dec(50000).dividedBy('10.26')).toFixed(2));
   });
 
   it('correcting an unlocked order’s rate recalculates the average', async () => {

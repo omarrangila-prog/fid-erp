@@ -72,7 +72,7 @@ export async function getOutstandingSummary(companyId: string): Promise<Outstand
     currency === local ? amount : toMoney(usd.times(rate));
 
   const [receivables, payables, owedExpenses, agents, loans] = await Promise.all([
-    getReceivables({ companyId, onlyOutstanding: true }),
+    getReceivables({ companyId, onlyOutstanding: true, usd: 'report' }),
     getPayables({ companyId, onlyOutstanding: true }),
     // Only costs booked as owed can be unpaid; those paid on the spot never are.
     prisma.expense.findMany({

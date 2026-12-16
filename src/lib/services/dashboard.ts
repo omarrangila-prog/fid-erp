@@ -88,7 +88,7 @@ export async function getDashboard(params: { companyId: string; from?: Date; to?
     await Promise.all([
       getFinancialPosition({ companyId: params.companyId }),
       getCompanyProfitSummary({ companyId: params.companyId, from: params.from, to: params.to }),
-      getReceivables({ companyId: params.companyId, onlyOutstanding: true }),
+      getReceivables({ companyId: params.companyId, onlyOutstanding: true, usd: 'report' }),
       getPayables({ companyId: params.companyId, onlyOutstanding: true }),
       getMonthlyProfitability({ companyId: params.companyId, months: 12 }),
       getShipmentCounts(params.companyId),

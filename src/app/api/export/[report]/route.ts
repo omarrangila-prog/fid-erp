@@ -395,7 +395,7 @@ const REPORTS: Record<string, Report> = {
     title: 'Customer Receivables',
     permission: PERMISSIONS.RECEIVABLES_VIEW,
     build: async (user) => {
-      const rows = await getReceivables({ companyId: user.activeCompany.id, onlyOutstanding: true });
+      const rows = await getReceivables({ companyId: user.activeCompany.id, onlyOutstanding: true, usd: 'report' });
       return buildWorkbook({
         companyName: user.activeCompany.name,
         timeZone: user.activeCompany.timezone,

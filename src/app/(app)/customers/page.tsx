@@ -35,7 +35,7 @@ export default async function CustomersPage({
       orderBy: { agentName: 'asc' },
       select: { id: true, agentName: true },
     }),
-    getReceivables({ companyId, onlyOutstanding: true }),
+    getReceivables({ companyId, onlyOutstanding: true, usd: 'report' }),
     // What each customer has actually bought and paid, and when they last
     // did anything — the three figures the client wants without opening a
     // ledger, read from the posted invoices and the receipts against them.

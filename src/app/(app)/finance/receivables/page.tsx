@@ -2,7 +2,6 @@ import type { Metadata } from 'next';
 import { requirePageAccess, can } from '@/lib/auth/guards';
 import { PERMISSIONS } from '@/lib/constants';
 import { getReceivables, summariseAgeing, AGEING_LABELS } from '@/lib/services/receivables';
-import { getInvoicePoRates } from '@/lib/services/invoice-po-rate';
 import { toMoney } from '@/lib/money';
 import { getWarehouseLabels } from '@/lib/services/stock';
 import { formatMoney, formatDate, daysUntil, companyToday } from '@/lib/format';
@@ -16,21 +15,15 @@ export const dynamic = 'force-dynamic';
 export default async function ReceivablesPage() {
   const user = await requirePageAccess(PERMISSIONS.RECEIVABLES_VIEW);
   const companyDay = companyToday(user.activeCompany.timezone);
-  const [owed, warehouses] = await Promise.all([
-    getReceivables({ companyId: user.activeCompany.id, onlyOutstanding: true }),
+  /*
+   * An invoice in the company's own money states its dollars at the shared PO
+   * rate, as the dashboard and the Customer Ledger do (client, 16 Dec). The
+   * amount owed — in the invoice's own money — never moves.
+   */
+  const [receivables, warehouses] = await Promise.all([
+    getReceivables({ companyId: user.activeCompany.id, onlyOutstanding: true, usd: 'report' }),
     getWarehouseLabels(user.activeCompany.id),
   ]);
-  /*
-   * An invoice in the company's own money states its dollars at the rate of
-   * the purchase orders whose coffee it sold, so what a customer owes in
-   * dollars follows those orders as their rate is edited. The amount owed —
-   * in the invoice's own money — never moves.
-   */
-  const poRates = await getInvoicePoRates({ companyId: user.activeCompany.id, invoiceIds: owed.map((r) => r.invoiceId) });
-  const receivables = owed.map((r) => {
-    const rate = poRates.get(r.invoiceId);
-    return rate ? { ...r, outstandingAmountUsd: toMoney(r.outstandingAmount.dividedBy(rate)) } : r;
-  });
   const ageing = summariseAgeing(receivables);
 
   const rows: AgeingRow[] = receivables.map((r) => {
@@ -64,11 +57,11 @@ export default async function ReceivablesPage() {
   // dashboard show — each invoice at its own amount (a foreign-currency
   // invoice at its own rate). Never a dollar total.
   const local = user.activeCompany.localCurrency;
-  const localOf = (r: (typeof owed)[number]) => (r.currency === local ? r.outstandingAmount : r.outstandingAmountUsd.times(r.rateLocalPerUsd));
+  const localOf = (r: (typeof receivables)[number]) => (r.currency === local ? r.outstandingAmount : r.outstandingAmountUsd.times(r.rateLocalPerUsd));
   const bucketLocal = new Map<string, ReturnType<typeof toMoney>>();
-  for (const r of owed) bucketLocal.set(r.bucket, toMoney((bucketLocal.get(r.bucket) ?? toMoney(0)).plus(localOf(r))));
-  const total = toMoney(owed.reduce((a, r) => a.plus(localOf(r)), toMoney(0)));
-  const overdue = toMoney(owed.filter((r) => r.bucket !== 'CURRENT').reduce((a, r) => a.plus(localOf(r)), toMoney(0)));
+  for (const r of receivables) bucketLocal.set(r.bucket, toMoney((bucketLocal.get(r.bucket) ?? toMoney(0)).plus(localOf(r))));
+  const total = toMoney(receivables.reduce((a, r) => a.plus(localOf(r)), toMoney(0)));
+  const overdue = toMoney(receivables.filter((r) => r.bucket !== 'CURRENT').reduce((a, r) => a.plus(localOf(r)), toMoney(0)));
 
   return (
     <div className="space-y-6">
