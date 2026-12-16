@@ -118,6 +118,15 @@ export default async function ExpenseReportPage({
           usd={formatMoney(split.generalUsd, 'USD')}
           note="Meals, rent, utilities, travel. Nothing to do with any consignment."
         />
+        {split.roastingLocal.isZero() ? null : (
+          <SplitTile
+            label="Roasting bills"
+            amount={split.roastingLocal}
+            value={formatMoney(split.roastingLocal, local)}
+            usd={formatMoney(split.roastingUsd, 'USD')}
+            note="What the roaster charged. Part of the roasted coffee's cost per KG, so it reaches the profit and loss as cost of sales when the roasted coffee is sold."
+          />
+        )}
         <SplitTile
           label="Expenses entered as journal entries"
           amount={split.journalLocal}

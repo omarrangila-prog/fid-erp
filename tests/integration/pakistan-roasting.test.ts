@@ -9,7 +9,8 @@ import { getOrderCostSheets } from '@/lib/services/order-cost';
 import { getShipmentPnl } from '@/lib/services/scoped-pnl';
 import { getShipmentProfitList } from '@/lib/services/pnl-by-shipment';
 import { getShipmentProfitability } from '@/lib/services/profitability';
-import { getProfitAndLoss } from '@/lib/services/reports';
+import { getProfitAndLoss, getExpenseSplit } from '@/lib/services/reports';
+import { reconcile } from '@/lib/services/reconciliation';
 import { onceForKey } from '@/lib/services/idempotency';
 import { completeRoasting, getRoastedBatchResults, getRoasting, listRoastings, sendToRoaster } from '@/lib/services/roasting';
 import { dec } from '@/lib/money';
@@ -141,6 +142,14 @@ describe('Pakistan roasting, dispatch to sale (12.35 KG at PKR 930)', () => {
     expect(await stockOf(greenBatch)).toEqual({ onHand: '987.650', available: '987.650' });
     const split = await computeInventorySplit(companyId);
     expect(split.totalGap.abs().lessThan('0.05')).toBe(true);
+  });
+
+  it('the roasting bill is part of the roasted coffee, not a period expense: the Expense Report agrees with the ledger (live audit, 16 Dec)', async () => {
+    const split = await getExpenseSplit({ companyId });
+    expect(split.periodChargeLocal.toFixed(2)).toBe('0.00');
+    expect(split.roastingLocal.toFixed(2)).toBe('11485.50');
+    const check = (await reconcile(companyId)).checks.find((c) => c.id === 'expense-report-ledger');
+    expect(check?.passed ?? true).toBe(true);
   });
 
   it('lists the roasted batch in stock, apart from the green', async () => {
