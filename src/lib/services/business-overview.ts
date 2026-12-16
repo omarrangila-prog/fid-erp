@@ -4,6 +4,7 @@ import { SHIPMENT_STATUSES_IN_TRANSIT } from '@/lib/constants';
 import { getFinancialPosition } from '@/lib/services/reports';
 import { getCompanyProfitSummary } from '@/lib/services/profitability';
 import { getReceivables, getPayables } from '@/lib/services/receivables';
+import { getReportUsdRate } from '@/lib/services/management-fx';
 
 /**
  * The whole business on one screen.
@@ -71,8 +72,23 @@ export async function getBusinessOverview(params: {
       }),
     ]);
 
+  /*
+   * Morocco and Pakistan: what customers owe in the company's own money ÷ the
+   * shared PO rate, the Customer Ledger's and the dashboard's dollars to the
+   * cent (client, 16 Dec). Dubai: the books' own dollars.
+   */
+  const usdRate = await getReportUsdRate(companyId);
+  const owedUsd = (rows: typeof receivables) => {
+    if (!usdRate) return rows.reduce((sum, r) => sum.plus(r.outstandingAmountUsd), new Decimal(0));
+    const local = rows.filter((r) => r.currency === localCurrency);
+    const other = rows.filter((r) => r.currency !== localCurrency);
+    return toMoney(
+      local.reduce((sum, r) => sum.plus(r.outstandingAmount), new Decimal(0)).dividedBy(usdRate)
+        .plus(other.reduce((sum, r) => sum.plus(r.outstandingAmountUsd), new Decimal(0))),
+    );
+  };
   const overdue = receivables.filter((r) => r.bucket !== 'CURRENT');
-  const overdueTotal = overdue.reduce((sum, r) => sum.plus(r.outstandingAmountUsd), new Decimal(0));
+  const overdueTotal = owedUsd(overdue);
   const openInvoices = receivables.length;
 
   const soon = shipments.filter(
@@ -105,7 +121,7 @@ export async function getBusinessOverview(params: {
     figures: [
       {
         label: 'Customer receivable',
-        ...money(position.receivableUsd, 'USD'),
+        ...money(usdRate ? owedUsd(receivables) : position.receivableUsd, 'USD'),
         hint: `${openInvoices} open invoice${openInvoices === 1 ? '' : 's'}`,
         href: '/finance/receivables',
       },
