@@ -127,6 +127,10 @@ export type ShipmentProfitability = {
   /** Of that, the shipment expenses those KG carried into the roasted coffee. */
   roastedExpenseUsd: Decimal;
   roastedExpenseLocal: Decimal;
+  /** KG given to customers as samples (samples.ts): out of this shipment, never sold. */
+  sampledQuantityKg: Decimal;
+  /** The shipment expenses those KG carried: gone with them into Sampling Expense. */
+  sampledExpenseLocal: Decimal;
 };
 
 type RawRow = {
@@ -177,6 +181,9 @@ type KgSplit = {
   roastedUsd: Decimal;
   roastedExpenseLocal: Decimal;
   roastedExpenseUsd: Decimal;
+  sampledKg: Decimal;
+  sampledExpenseLocal: Decimal;
+  sampledExpenseUsd: Decimal;
   onHandKg: Decimal;
   onHandLocal: Decimal;
   onHandUsd: Decimal;
@@ -185,14 +192,16 @@ const noKg = (): KgSplit => ({
   soldLocal: dec(0), soldExpenseLocal: dec(0),
   lostKg: dec(0), lostLocal: dec(0), lostUsd: dec(0), lostExpenseLocal: dec(0), lostExpenseUsd: dec(0),
   roastedKg: dec(0), roastedLocal: dec(0), roastedUsd: dec(0), roastedExpenseLocal: dec(0), roastedExpenseUsd: dec(0),
+  sampledKg: dec(0), sampledExpenseLocal: dec(0), sampledExpenseUsd: dec(0),
   onHandKg: dec(0), onHandLocal: dec(0), onHandUsd: dec(0),
 });
 
 async function kgSplitByShipment(companyId: string, shipmentId?: string): Promise<Map<string, KgSplit>> {
-  const batches = await prisma.$queryRaw<Array<{ batchId: string; shipmentId: string; perKgUsd: string; sold: string; lost: string; roasted: string; onHand: string }>>`
+  const batches = await prisma.$queryRaw<Array<{ batchId: string; shipmentId: string; perKgUsd: string; sold: string; lost: string; roasted: string; sampled: string; onHand: string }>>`
     SELECT b."id" AS "batchId", b."shipmentId", b."landedUnitCostUsd"::text AS "perKgUsd", b."soldQuantityKg"::text AS sold,
            COALESCE((SELECT SUM(kl."quantityKg") FROM kg_losses kl WHERE kl."batchId" = b."id" AND kl."status" = 'POSTED'), 0)::text AS lost,
            COALESCE((SELECT SUM(rb."inputKg") FROM roasting_batches rb WHERE rb."greenBatchId" = b."id" AND rb."status" <> 'CANCELLED'), 0)::text AS roasted,
+           COALESCE((SELECT SUM(si."quantityKg") FROM sample_issues si WHERE si."batchId" = b."id" AND si."status" = 'POSTED'), 0)::text AS sampled,
            COALESCE((SELECT SUM(ib."onHandKg") FROM inventory_balances ib WHERE ib."batchId" = b."id"), 0)::text AS "onHand"
       FROM batches b
      WHERE b."companyId" = ${companyId} AND b."shipmentId" IS NOT NULL
@@ -208,6 +217,7 @@ async function kgSplitByShipment(companyId: string, shipmentId?: string): Promis
     out.set(b.shipmentId, s);
     s.lostKg = s.lostKg.plus(b.lost);
     s.roastedKg = s.roastedKg.plus(b.roasted);
+    s.sampledKg = s.sampledKg.plus(b.sampled);
     s.onHandKg = s.onHandKg.plus(b.onHand);
     if (!c || !c.orderedKg.greaterThan(0)) continue;
     const feeLocal = c.allocatedExpenseLocal.dividedBy(c.orderedKg);
@@ -223,6 +233,9 @@ async function kgSplitByShipment(companyId: string, shipmentId?: string): Promis
     s.roastedUsd = s.roastedUsd.plus(dec(b.roasted).times(b.perKgUsd));
     s.roastedExpenseLocal = s.roastedExpenseLocal.plus(dec(b.roasted).times(feeLocal));
     s.roastedExpenseUsd = s.roastedExpenseUsd.plus(dec(b.roasted).times(feeUsd));
+    // Samples given away (samples.ts): the shipment expenses those KG carried went with them.
+    s.sampledExpenseLocal = s.sampledExpenseLocal.plus(dec(b.sampled).times(feeLocal));
+    s.sampledExpenseUsd = s.sampledExpenseUsd.plus(dec(b.sampled).times(feeUsd));
     s.onHandLocal = s.onHandLocal.plus(dec(b.onHand).times(c.landedPerKgLocal));
     s.onHandUsd = s.onHandUsd.plus(dec(b.onHand).times(b.perKgUsd));
   }
@@ -282,14 +295,19 @@ function shape(row: RawRow, kg: KgSplit, usdRate: Decimal | null): ShipmentProfi
   const roastedCostUsd = usdOf(kg.roastedUsd, roastedCostLocal);
   const roastedExpenseLocal = toMoney(kg.roastedExpenseLocal);
   const roastedExpenseUsd = usdOf(kg.roastedExpenseUsd, roastedExpenseLocal);
+  const sampledQuantityKg = toQuantity(kg.sampledKg);
+  const sampledExpenseLocal = toMoney(kg.sampledExpenseLocal);
+  const sampledExpenseUsd = usdOf(kg.sampledExpenseUsd, sampledExpenseLocal);
 
   return {
     soldPurchaseCostUsd,
     soldPurchaseCostLocal,
     soldExpenseUsd,
     soldExpenseLocal,
-    remainingExpenseUsd: toMoney(capitalisedCostUsd.minus(soldExpenseUsd).minus(lostExpenseUsd).minus(roastedExpenseUsd)),
-    remainingExpenseLocal: toMoney(capitalisedCostLocal.minus(soldExpenseLocal).minus(lostExpenseLocal).minus(roastedExpenseLocal)),
+    remainingExpenseUsd: toMoney(capitalisedCostUsd.minus(soldExpenseUsd).minus(lostExpenseUsd).minus(roastedExpenseUsd).minus(sampledExpenseUsd)),
+    remainingExpenseLocal: toMoney(capitalisedCostLocal.minus(soldExpenseLocal).minus(lostExpenseLocal).minus(roastedExpenseLocal).minus(sampledExpenseLocal)),
+    sampledQuantityKg,
+    sampledExpenseLocal,
     roastedQuantityKg,
     roastedCostUsd,
     roastedCostLocal,
@@ -317,7 +335,7 @@ function shape(row: RawRow, kg: KgSplit, usdRate: Decimal | null): ShipmentProfi
     purchaseQuantityKg,
     receivedQuantityKg: toQuantity(row.receivedKg),
     soldQuantityKg,
-    remainingQuantityKg: toQuantity(purchaseQuantityKg.minus(soldQuantityKg).minus(lostQuantityKg).minus(roastedQuantityKg)),
+    remainingQuantityKg: toQuantity(purchaseQuantityKg.minus(soldQuantityKg).minus(lostQuantityKg).minus(roastedQuantityKg).minus(sampledQuantityKg)),
     bags: Number(row.bags),
     goodsCostUsd,
     capitalisedCostUsd,
@@ -1229,12 +1247,14 @@ export async function getOrderSalesProgress(companyId: string): Promise<Map<stri
   const lost = await getLostKgByOrder(companyId);
   const { getRoastedKgByOrder } = await import('@/lib/services/roasting');
   const roasted = await getRoastedKgByOrder(companyId);
+  const { getSampledKgByOrder } = await import('@/lib/services/samples');
+  const sampled = await getSampledKgByOrder(companyId);
   return new Map(
     rows
       .filter((r) => r.purchaseContractId)
       .map((r) => [
         r.purchaseContractId as string,
-        salesProgress({ orderedKg: r._sum.orderedQuantityKg ?? 0, receivedKg: r._sum.receivedQuantityKg ?? 0, soldKg: r._sum.soldQuantityKg ?? 0, lostKg: lost.get(r.purchaseContractId as string) ?? 0, roastedKg: roasted.get(r.purchaseContractId as string) ?? 0 }),
+        salesProgress({ orderedKg: r._sum.orderedQuantityKg ?? 0, receivedKg: r._sum.receivedQuantityKg ?? 0, soldKg: r._sum.soldQuantityKg ?? 0, lostKg: lost.get(r.purchaseContractId as string) ?? 0, roastedKg: roasted.get(r.purchaseContractId as string) ?? 0, sampledKg: sampled.get(r.purchaseContractId as string) ?? 0 }),
       ]),
   );
 }

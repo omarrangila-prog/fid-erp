@@ -1,4 +1,5 @@
 import {
+  Gift,
   Anchor,
   ArrowDownToLine,
   ArrowLeftRight,
@@ -96,6 +97,7 @@ export const NAV_GROUPS: NavGroup[] = [
     icon: ShoppingCart,
     items: [
       { label: 'Invoices', href: '/sales', icon: ShoppingCart, permissions: [PERMISSIONS.SALES_VIEW] },
+      { label: 'Sampling Expense', href: '/sales/samples', icon: Gift, permissions: [PERMISSIONS.SALES_VIEW] },
       { label: 'Customers', href: '/customers', icon: Users, permissions: [PERMISSIONS.CUSTOMERS_VIEW] },
       // Customers keep their own ledger, separate from the general ledgers.
       { label: 'Customer Ledger', href: '/ledgers/customers', icon: BookOpen, permissions: [PERMISSIONS.LEDGERS_VIEW] },

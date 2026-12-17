@@ -34,6 +34,8 @@ export type SalesProgress = {
   lostKg: number;
   /** Green KG sent to the roaster (roasting.ts): out of this order's stock into roasted coffee, never a sale of it. */
   roastedKg: number;
+  /** KG given to customers as samples (samples.ts): out of stock, never sold. */
+  sampledKg: number;
   /** (Sold + Lost + Roasted) ÷ total × 100 — how much of the shipment is gone, sold or lost. */
   clearancePct: number;
   clearanceLabel: string;
@@ -47,14 +49,16 @@ export function salesProgress(params: {
   soldKg: DecimalInput;
   lostKg?: DecimalInput;
   roastedKg?: DecimalInput;
+  sampledKg?: DecimalInput;
 }): SalesProgress {
   const ordered = dec(params.orderedKg);
   const received = dec(params.receivedKg);
   const sold = dec(params.soldKg).greaterThan(0) ? dec(params.soldKg) : dec(0);
   const lost = params.lostKg !== undefined && dec(params.lostKg).greaterThan(0) ? dec(params.lostKg) : dec(0);
   const roasted = params.roastedKg !== undefined && dec(params.roastedKg).greaterThan(0) ? dec(params.roastedKg) : dec(0);
-  // Roasted green coffee left the order's stock as lost KG does: cleared, never sold.
-  const gone = lost.plus(roasted);
+  const sampled = params.sampledKg !== undefined && dec(params.sampledKg).greaterThan(0) ? dec(params.sampledKg) : dec(0);
+  // Roasted green coffee and samples left the order's stock as lost KG does: cleared, never sold.
+  const gone = lost.plus(roasted).plus(sampled);
   const partlyReceived = received.lessThan(ordered);
   const total = partlyReceived ? ordered : received;
   // Remaining = Received − Sold − Lost. A loss clears stock but is never a sale.
@@ -80,6 +84,7 @@ export function salesProgress(params: {
     state,
     lostKg: Number(lost),
     roastedKg: Number(roasted),
+    sampledKg: Number(sampled),
     clearancePct,
     clearanceLabel: `${cleared ? '100.00' : sold.plus(gone).isZero() ? '0.00' : Math.min(99.99, Math.max(0.01, Math.round(clearancePct * 100) / 100)).toFixed(2)}%`,
     cleared,

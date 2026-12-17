@@ -378,6 +378,8 @@ export type SellableStockRow = {
   itemCode: string;
   originCountry: string;
   grade: string | null;
+  /** Green as bought, or roasted (roasting.ts). */
+  itemForm: 'GREEN' | 'ROASTED';
   containerNumber: string | null;
   warehouseName: string;
   warehouseCode: string;
@@ -402,7 +404,7 @@ export async function getSellableStock(companyId: string): Promise<SellableStock
     Array<Record<string, string | null>>
   >`
     SELECT ib."batchId", ib."warehouseId", b."batchNumber", l."lotNumber",
-           ci."id" AS "itemId", ci."itemName", ci."itemCode", ci."originCountry", ci."grade",
+           ci."id" AS "itemId", ci."itemName", ci."itemCode", ci."originCountry", ci."grade", ci."form"::text AS "itemForm",
            c."containerNumber", w."name" AS "warehouseName", w."code" AS "warehouseCode",
            s."id" AS "shipmentId", s."shipmentNumber",
            CASE WHEN rb."id" IS NULL THEN pc."contractReference"
@@ -438,6 +440,7 @@ export async function getSellableStock(companyId: string): Promise<SellableStock
     itemCode: String(row.itemCode),
     originCountry: String(row.originCountry),
     grade: row.grade,
+    itemForm: row.itemForm === 'ROASTED' ? 'ROASTED' : 'GREEN',
     containerNumber: row.containerNumber,
     warehouseName: String(row.warehouseName),
     warehouseCode: String(row.warehouseCode),

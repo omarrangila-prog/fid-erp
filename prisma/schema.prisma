@@ -210,6 +210,8 @@ enum JournalSourceType {
   KG_LOSS
   /// Green coffee sent to the roaster (to Work in Progress) and the roasted coffee back (to stock).
   ROASTING
+  /// Coffee given to a customer as a sample: stock out at cost to Sampling Expense, anything they paid beside it.
+  SAMPLE
   MANUAL
 }
 
@@ -321,6 +323,7 @@ model Company {
   defaultForUsers     User[]                 @relation("UserDefaultCompany")
   agentSettlements    AgentSettlement[]
   overheadAllocations OverheadAllocation[]
+  sampleIssues        SampleIssue[]
 
   @@index([status])
   @@map("companies")
@@ -353,7 +356,7 @@ model User {
 
   createdContracts        PurchaseContract[]              @relation("ContractCreatedBy")
   postedContracts         PurchaseContract[]              @relation("ContractPostedBy")
-  contractActualRates  PurchaseContract[]  @relation("ContractActualRateSetBy")
+  contractActualRates     PurchaseContract[]              @relation("ContractActualRateSetBy")
   createdShipments        Shipment[]                      @relation("ShipmentCreatedBy")
   updatedShipments        Shipment[]                      @relation("ShipmentUpdatedBy")
   shipmentStatusLogs      ShipmentStatusHistory[]
@@ -387,6 +390,7 @@ model User {
   taxReturnsFiled         TaxReturn[]                     @relation("TaxReturnFiledBy")
   agentSettlementsCreated AgentSettlement[]               @relation("AgentSettlementCreatedBy")
   overheadAllocations     OverheadAllocation[]
+  samplesCreated          SampleIssue[]                   @relation("SampleCreatedBy")
 
   @@index([isActive])
   @@map("users")
@@ -509,6 +513,7 @@ model Customer {
   cheques       Cheque[]
   journalLines  JournalLine[]
   creditNotes   CreditNote[]
+  sampleIssues  SampleIssue[]
 
   @@unique([companyId, customerCode])
   @@index([companyId, status])
@@ -602,6 +607,7 @@ model CoffeeItem {
   receiptLines    GoodsReceiptLine[]
   transferLines   StockTransferLine[]
   creditNoteLines CreditNoteLine[]
+  sampleIssues    SampleIssue[]
 
   @@unique([companyId, itemCode])
   @@index([companyId, status])
@@ -637,6 +643,7 @@ model Warehouse {
   stockCounts     StockCount[]
   kgLosses        KgLoss[]
   roastingBatches RoastingBatch[]
+  sampleIssues    SampleIssue[]
 
   @@unique([companyId, code])
   @@index([companyId, status])
@@ -671,9 +678,9 @@ model Agent {
   /// Commission and other costs owed to this agent but not yet paid.
   payableExpenses Expense[]         @relation("ExpensePayableToAgent")
 
-  receiptsLedger    Receipt[]         @relation("ReceiptLedgerAgent")
-  paymentsLedger    Payment[]         @relation("PaymentLedgerAgent")
-  expensesLedger    Expense[]         @relation("ExpenseLedgerAgent")
+  receiptsLedger Receipt[] @relation("ReceiptLedgerAgent")
+  paymentsLedger Payment[] @relation("PaymentLedgerAgent")
+  expensesLedger Expense[] @relation("ExpenseLedgerAgent")
 
   @@unique([companyId, agentCode])
   @@index([companyId, status])
@@ -921,6 +928,7 @@ model CashBankAccount {
   journalLines     JournalLine[]
   reconciliations  BankReconciliation[]
   agentSettlements AgentSettlement[]
+  sampleIssues     SampleIssue[]
 
   @@unique([companyId, code])
   @@index([companyId, status])
@@ -932,16 +940,16 @@ model CashBankAccount {
 // ---------------------------------------------------------------------------
 
 model PurchaseContract {
-  id                   String            @id @default(cuid())
-  companyId            String
-  contractNumber       String
-  contractReference    String
-  contractDate         DateTime          @db.Date
-  vendorId             String
-  origin               String?
-  currency             String            @db.VarChar(3)
-  rateToUsd            Decimal           @default(1) @db.Decimal(18, 8)
-  rateLocalPerUsd      Decimal           @default(1) @db.Decimal(18, 8)
+  id                    String            @id @default(cuid())
+  companyId             String
+  contractNumber        String
+  contractReference     String
+  contractDate          DateTime          @db.Date
+  vendorId              String
+  origin                String?
+  currency              String            @db.VarChar(3)
+  rateToUsd             Decimal           @default(1) @db.Decimal(18, 8)
+  rateLocalPerUsd       Decimal           @default(1) @db.Decimal(18, 8)
   /// The rate actually paid when the dollars were bought to settle the
   /// supplier, once it is known. Null while `rateLocalPerUsd` is still the
   /// estimate made when the order was placed.
@@ -949,57 +957,57 @@ model PurchaseContract {
   /// Costing reads `effectiveLocalRate` (this if set, else the estimate), so
   /// confirming the rate moves every derived local figure at once without the
   /// USD purchase price changing: the supplier is owed the same dollars.
-  actualRateLocalPerUsd Decimal?         @db.Decimal(18, 8)
+  actualRateLocalPerUsd Decimal?          @db.Decimal(18, 8)
   /// When the actual rate was confirmed, and by whom.
-  actualRateSetAt      DateTime?
-  actualRateSetById    String?
+  actualRateSetAt       DateTime?
+  actualRateSetById     String?
   /// Why it moved — a bank advice, a transfer reference.
-  actualRateNote       String?
-  subtotal             Decimal           @default(0) @db.Decimal(18, 4)
-  freightAmount        Decimal           @default(0) @db.Decimal(18, 4)
+  actualRateNote        String?
+  subtotal              Decimal           @default(0) @db.Decimal(18, 4)
+  freightAmount         Decimal           @default(0) @db.Decimal(18, 4)
   /// Recoverable input tax. Deliberately outside totalValue: tax you can claim
   /// back is not part of what the coffee cost you, so it must never reach the
   /// landed cost of a batch.
-  taxAmount            Decimal           @default(0) @db.Decimal(18, 4)
-  taxAmountUsd         Decimal           @default(0) @db.Decimal(18, 4)
-  totalValue           Decimal           @default(0) @db.Decimal(18, 4)
-  totalValueUsd        Decimal           @default(0) @db.Decimal(18, 4)
-  containers           Int               @default(0)
-  totalBags            Int               @default(0)
-  otherCharges         Decimal           @default(0) @db.Decimal(18, 4)
-  incoterm             Incoterm          @default(FOB)
-  portOfLoading        String?
-  destination          String?
-  supplierContractNo   String?
-  expectedShipmentDate DateTime?         @db.Date
-  paymentTermDays      Int               @default(0)
-  dueDate              DateTime?         @db.Date
-  notes                String?
-  status               TransactionStatus @default(DRAFT)
-  postedAt             DateTime?
-  postedById           String?
-  reversedAt           DateTime?
-  reversalReason       String?
-  createdById          String
-  createdAt            DateTime          @default(now())
-  updatedAt            DateTime          @updatedAt
+  taxAmount             Decimal           @default(0) @db.Decimal(18, 4)
+  taxAmountUsd          Decimal           @default(0) @db.Decimal(18, 4)
+  totalValue            Decimal           @default(0) @db.Decimal(18, 4)
+  totalValueUsd         Decimal           @default(0) @db.Decimal(18, 4)
+  containers            Int               @default(0)
+  totalBags             Int               @default(0)
+  otherCharges          Decimal           @default(0) @db.Decimal(18, 4)
+  incoterm              Incoterm          @default(FOB)
+  portOfLoading         String?
+  destination           String?
+  supplierContractNo    String?
+  expectedShipmentDate  DateTime?         @db.Date
+  paymentTermDays       Int               @default(0)
+  dueDate               DateTime?         @db.Date
+  notes                 String?
+  status                TransactionStatus @default(DRAFT)
+  postedAt              DateTime?
+  postedById            String?
+  reversedAt            DateTime?
+  reversalReason        String?
+  createdById           String
+  createdAt             DateTime          @default(now())
+  updatedAt             DateTime          @updatedAt
 
-  company       Company                @relation(fields: [companyId], references: [id], onDelete: Cascade)
-  vendor        Vendor                 @relation(fields: [vendorId], references: [id])
-  createdBy     User                   @relation("ContractCreatedBy", fields: [createdById], references: [id])
-  postedBy      User?                  @relation("ContractPostedBy", fields: [postedById], references: [id])
-  actualRateSetBy User?                @relation("ContractActualRateSetBy", fields: [actualRateSetById], references: [id])
-  lines         PurchaseContractLine[]
-  shipments     Shipment[]
-  batches       Batch[]
-  lots          Lot[]
-  containerList Container[]
-  goodsReceipts GoodsReceipt[]
-  paymentAllocs PaymentAllocation[]
-  expenses      Expense[]
-  salesInvoices SalesInvoice[]
-  journalLines  JournalLine[]
-  creditNotes   CreditNote[]
+  company         Company                @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  vendor          Vendor                 @relation(fields: [vendorId], references: [id])
+  createdBy       User                   @relation("ContractCreatedBy", fields: [createdById], references: [id])
+  postedBy        User?                  @relation("ContractPostedBy", fields: [postedById], references: [id])
+  actualRateSetBy User?                  @relation("ContractActualRateSetBy", fields: [actualRateSetById], references: [id])
+  lines           PurchaseContractLine[]
+  shipments       Shipment[]
+  batches         Batch[]
+  lots            Lot[]
+  containerList   Container[]
+  goodsReceipts   GoodsReceipt[]
+  paymentAllocs   PaymentAllocation[]
+  expenses        Expense[]
+  salesInvoices   SalesInvoice[]
+  journalLines    JournalLine[]
+  creditNotes     CreditNote[]
 
   @@unique([companyId, contractNumber])
   @@unique([companyId, contractReference])
@@ -1246,6 +1254,7 @@ model Batch {
   kgLosses         KgLoss[]
   roastingsFrom    RoastingBatch[]        @relation("RoastingGreenBatch")
   roastingOutput   RoastingBatch?         @relation("RoastingOutputBatch")
+  sampleIssues     SampleIssue[]
 
   @@unique([companyId, batchNumber])
   @@index([companyId, itemId])
@@ -1561,23 +1570,23 @@ model SalesInvoiceLine {
 // ---------------------------------------------------------------------------
 
 model Receipt {
-  id                String            @id @default(cuid())
+  id                String             @id @default(cuid())
   companyId         String
   receiptNumber     String
-  receiptDate       DateTime          @db.Date
+  receiptDate       DateTime           @db.Date
   customerId        String
-  currency          String            @db.VarChar(3)
-  amount            Decimal           @db.Decimal(18, 4)
-  rateToUsd         Decimal           @db.Decimal(18, 8)
-  amountUsd         Decimal           @db.Decimal(18, 4)
-  rateLocalPerUsd   Decimal           @db.Decimal(18, 8)
-  amountLocal       Decimal           @db.Decimal(18, 4)
+  currency          String             @db.VarChar(3)
+  amount            Decimal            @db.Decimal(18, 4)
+  rateToUsd         Decimal            @db.Decimal(18, 8)
+  amountUsd         Decimal            @db.Decimal(18, 4)
+  rateLocalPerUsd   Decimal            @db.Decimal(18, 8)
+  amountLocal       Decimal            @db.Decimal(18, 4)
   cashBankAccountId String?
   /// The ledger account on the other side, when settled ledger to ledger.
   ledgerAccountId   String?
   /// Or an agent's account: what he holds for the company.
-  ledgerAgentId String?
-  paymentMethod     PaymentMethod     @default(BANK_TRANSFER)
+  ledgerAgentId     String?
+  paymentMethod     PaymentMethod      @default(BANK_TRANSFER)
   /// Set when the customer paid an agent instead of the company. The money is
   /// the agent's to hand over, so no cash or bank account is named.
   agentId           String?
@@ -1588,13 +1597,13 @@ model Receipt {
   overpayment       ReceiptOverpayment @default(ADVANCE)
   /// Why an overpayment was taken as income. Required above TIP_LIMIT.
   tipReason         String?
-  status            TransactionStatus @default(DRAFT)
+  status            TransactionStatus  @default(DRAFT)
   postedAt          DateTime?
   reversedAt        DateTime?
   reversalReason    String?
   createdById       String
-  createdAt         DateTime          @default(now())
-  updatedAt         DateTime          @updatedAt
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
 
   company         Company             @relation(fields: [companyId], references: [id], onDelete: Cascade)
   customer        Customer            @relation(fields: [customerId], references: [id])
@@ -1637,20 +1646,20 @@ enum SettlementShortfall {
 }
 
 model ReceiptAllocation {
-  id             String  @id @default(cuid())
-  receiptId      String
-  salesInvoiceId String
-  amount         Decimal @db.Decimal(18, 4)
-  amountUsd      Decimal @db.Decimal(18, 4)
+  id                String              @id @default(cuid())
+  receiptId         String
+  salesInvoiceId    String
+  amount            Decimal             @db.Decimal(18, 4)
+  amountUsd         Decimal             @db.Decimal(18, 4)
   /// What to do with the rest of this invoice when the money falls short.
   /// KEEP_OUTSTANDING leaves it owed and posts nothing extra.
-  shortfall       SettlementShortfall @default(KEEP_OUTSTANDING)
+  shortfall         SettlementShortfall @default(KEEP_OUTSTANDING)
   /// The amount written off, in the invoice's own currency. Zero unless the
   /// shortfall is being written off.
-  writeOffAmount  Decimal             @default(0) @db.Decimal(18, 4)
-  writeOffAmountUsd Decimal           @default(0) @db.Decimal(18, 4)
+  writeOffAmount    Decimal             @default(0) @db.Decimal(18, 4)
+  writeOffAmountUsd Decimal             @default(0) @db.Decimal(18, 4)
   /// Why: required above the automatic round-off limit.
-  writeOffReason  String?
+  writeOffReason    String?
 
   receipt      Receipt      @relation(fields: [receiptId], references: [id], onDelete: Cascade)
   salesInvoice SalesInvoice @relation(fields: [salesInvoiceId], references: [id])
@@ -1676,7 +1685,7 @@ model Payment {
   /// The ledger account on the other side, when settled ledger to ledger.
   ledgerAccountId   String?
   /// Or an agent's account: what he holds for the company.
-  ledgerAgentId String?
+  ledgerAgentId     String?
   paymentMethod     PaymentMethod     @default(BANK_TRANSFER)
   shipmentId        String?
   reference         String?
@@ -1709,14 +1718,14 @@ model Payment {
 }
 
 model PaymentAllocation {
-  id                 String  @id @default(cuid())
-  paymentId          String
+  id                    String   @id @default(cuid())
+  paymentId             String
   /// Exactly one of these is set, enforced by a check constraint: a payment
   /// settles either a purchase contract or a cost owed to the supplier.
-  purchaseContractId String?
-  expenseId          String?
-  amount             Decimal @db.Decimal(18, 4)
-  amountUsd          Decimal @db.Decimal(18, 4)
+  purchaseContractId    String?
+  expenseId             String?
+  amount                Decimal  @db.Decimal(18, 4)
+  amountUsd             Decimal  @db.Decimal(18, 4)
   /// The purchase order's USD/local rate these dollars were settled at: the
   /// order's rate for its unpaid part when the payment was posted. Locked —
   /// a later correction of the order's rate moves only the part still unpaid.
@@ -1766,7 +1775,7 @@ model Expense {
   /// Settled at once against this ledger account instead of cash or bank.
   ledgerAccountId        String?
   /// Or an agent's account: what he holds for the company.
-  ledgerAgentId      String?
+  ledgerAgentId          String?
   paymentMethod          PaymentMethod        @default(BANK_TRANSFER)
   /// When true the amount is added to the shipment's landed cost instead of
   /// being written straight to the profit and loss account.
@@ -1816,6 +1825,7 @@ model Expense {
   /// A roasting bill or production charge: part of a roasting batch's cost, changed only through it.
   roastingBatchId    String?
   roastingBatch      RoastingBatch?      @relation(fields: [roastingBatchId], references: [id], onDelete: Restrict)
+  agentSettlements   AgentSettlement[]
 
   @@unique([companyId, expenseNumber])
   @@index([companyId, status])
@@ -1824,8 +1834,6 @@ model Expense {
   @@index([containerId])
   @@index([batchId])
   @@index([companyId, expenseCategoryId])
-  agentSettlements   AgentSettlement[]
-
   @@index([ledgerAccountId])
   @@index([ledgerAgentId])
   @@map("expenses")
@@ -2655,48 +2663,48 @@ enum RoastingStatus {
 /// weight loss — carrying the green cost plus the roasting bill and any
 /// direct production charges, and Work in Progress is cleared.
 model RoastingBatch {
-  id                   String         @id @default(cuid())
-  companyId            String
-  roastingNumber       String
-  status               RoastingStatus @default(IN_ROASTING)
-  sentDate             DateTime       @db.Date
-  completedDate        DateTime?      @db.Date
-  greenBatchId         String
-  greenItemId          String
-  warehouseId          String
+  id                    String         @id @default(cuid())
+  companyId             String
+  roastingNumber        String
+  status                RoastingStatus @default(IN_ROASTING)
+  sentDate              DateTime       @db.Date
+  completedDate         DateTime?      @db.Date
+  greenBatchId          String
+  greenItemId           String
+  warehouseId           String
   /// The purchase order the green coffee came from, for the link back.
-  purchaseContractId   String?
-  vendorId             String?
-  inputKg              Decimal        @db.Decimal(18, 3)
+  purchaseContractId    String?
+  vendorId              String?
+  inputKg               Decimal        @db.Decimal(18, 3)
   /// Normal roasting loss, part of the roasted coffee's cost.
-  lossKg               Decimal?       @db.Decimal(18, 3)
+  lossKg                Decimal?       @db.Decimal(18, 3)
   /// Loss beyond normal, reviewed and expensed on its own.
-  abnormalLossKg       Decimal        @default(0) @db.Decimal(18, 3)
-  outputKg             Decimal?       @db.Decimal(18, 3)
-  greenCostPerKgLocal  Decimal        @db.Decimal(18, 8)
-  greenCostPerKgUsd    Decimal        @db.Decimal(18, 8)
-  greenCostLocal       Decimal        @db.Decimal(18, 4)
-  greenCostUsd         Decimal        @db.Decimal(18, 4)
-  chargesLocal         Decimal        @default(0) @db.Decimal(18, 4)
-  chargesUsd           Decimal        @default(0) @db.Decimal(18, 4)
-  abnormalLossLocal    Decimal        @default(0) @db.Decimal(18, 4)
-  abnormalLossUsd      Decimal        @default(0) @db.Decimal(18, 4)
+  abnormalLossKg        Decimal        @default(0) @db.Decimal(18, 3)
+  outputKg              Decimal?       @db.Decimal(18, 3)
+  greenCostPerKgLocal   Decimal        @db.Decimal(18, 8)
+  greenCostPerKgUsd     Decimal        @db.Decimal(18, 8)
+  greenCostLocal        Decimal        @db.Decimal(18, 4)
+  greenCostUsd          Decimal        @db.Decimal(18, 4)
+  chargesLocal          Decimal        @default(0) @db.Decimal(18, 4)
+  chargesUsd            Decimal        @default(0) @db.Decimal(18, 4)
+  abnormalLossLocal     Decimal        @default(0) @db.Decimal(18, 4)
+  abnormalLossUsd       Decimal        @default(0) @db.Decimal(18, 4)
   /// Green + charges less any abnormal loss: what the roasted coffee carries.
-  roastedCostLocal     Decimal?       @db.Decimal(18, 4)
-  roastedCostUsd       Decimal?       @db.Decimal(18, 4)
-  roastedCostPerKgLocal Decimal?      @db.Decimal(18, 8)
-  roastedCostPerKgUsd  Decimal?       @db.Decimal(18, 8)
+  roastedCostLocal      Decimal?       @db.Decimal(18, 4)
+  roastedCostUsd        Decimal?       @db.Decimal(18, 4)
+  roastedCostPerKgLocal Decimal?       @db.Decimal(18, 8)
+  roastedCostPerKgUsd   Decimal?       @db.Decimal(18, 8)
   /// The roaster's price per KG of green coffee sent, and its currency: the bill is this × inputKg.
-  roastRatePerKg       Decimal?       @db.Decimal(18, 4)
-  roastRateCurrency    String?        @db.VarChar(3)
-  roastedItemId        String?
-  roastedBatchId       String?        @unique
-  notes                String?
-  cancelledAt          DateTime?
-  cancelReason         String?
-  createdById          String
-  createdAt            DateTime       @default(now())
-  updatedAt            DateTime       @updatedAt
+  roastRatePerKg        Decimal?       @db.Decimal(18, 4)
+  roastRateCurrency     String?        @db.VarChar(3)
+  roastedItemId         String?
+  roastedBatchId        String?        @unique
+  notes                 String?
+  cancelledAt           DateTime?
+  cancelReason          String?
+  createdById           String
+  createdAt             DateTime       @default(now())
+  updatedAt             DateTime       @updatedAt
 
   company      Company     @relation(fields: [companyId], references: [id], onDelete: Cascade)
   greenBatch   Batch       @relation("RoastingGreenBatch", fields: [greenBatchId], references: [id], onDelete: Restrict)
@@ -2713,4 +2721,52 @@ model RoastingBatch {
   @@index([greenBatchId])
   @@index([purchaseContractId])
   @@map("roasting_batches")
+}
+
+/// Coffee given to a customer as a sample (client, 17 Dec). The KG leave one
+/// batch in one warehouse at that batch's landed cost per KG, which is charged
+/// in full to Sampling Expense; whatever the customer paid for it is booked on
+/// the same entry, apart, as received for samples. Reversed, never deleted.
+model SampleIssue {
+  id                 String            @id @default(cuid())
+  companyId          String
+  sampleNumber       String
+  status             TransactionStatus @default(POSTED)
+  sampleDate         DateTime          @db.Date
+  customerId         String
+  warehouseId        String
+  batchId            String
+  itemId             String
+  /// The order the coffee came from; null for roasted coffee.
+  purchaseContractId String?
+  quantityKg         Decimal           @db.Decimal(18, 3)
+  /// The batch's landed cost per KG on the day; the expense follows the batch's cost afterwards (inventory-split.ts).
+  costPerKgLocal     Decimal           @db.Decimal(18, 8)
+  costPerKgUsd       Decimal           @db.Decimal(18, 8)
+  costLocal          Decimal           @db.Decimal(18, 4)
+  costUsd            Decimal           @db.Decimal(18, 4)
+  /// What the customer paid for the sample, in the company's currency; zero when free.
+  receivedAmount     Decimal           @default(0) @db.Decimal(18, 4)
+  receivedUsd        Decimal           @default(0) @db.Decimal(18, 4)
+  cashBankAccountId  String?
+  notes              String?
+  reversedAt         DateTime?
+  reversalReason     String?
+  createdById        String
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
+
+  company         Company          @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  customer        Customer         @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  warehouse       Warehouse        @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+  batch           Batch            @relation(fields: [batchId], references: [id], onDelete: Restrict)
+  item            CoffeeItem       @relation(fields: [itemId], references: [id], onDelete: Restrict)
+  cashBankAccount CashBankAccount? @relation(fields: [cashBankAccountId], references: [id], onDelete: Restrict)
+  createdBy       User             @relation("SampleCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+
+  @@unique([companyId, sampleNumber])
+  @@index([companyId, status])
+  @@index([batchId])
+  @@index([customerId])
+  @@map("sample_issues")
 }

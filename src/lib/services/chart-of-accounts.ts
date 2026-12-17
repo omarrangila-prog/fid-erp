@@ -344,6 +344,21 @@ const STANDARD_ACCOUNTS: AccountSeed[] = [
     reportGroup: REPORT_GROUPS.OPERATING,
     systemKey: ACCOUNT_KEYS.ABNORMAL_ROASTING_LOSS,
   },
+  {
+    code: '6915',
+    name: 'Sampling Expense',
+    type: 'EXPENSE',
+    reportGroup: REPORT_GROUPS.OPERATING,
+    systemKey: ACCOUNT_KEYS.SAMPLING_EXPENSE,
+  },
+  {
+    // An expense account carrying a credit: it sits right under Sampling Expense, which keeps the full cost.
+    code: '6916',
+    name: 'Received from Customers for Samples',
+    type: 'EXPENSE',
+    reportGroup: REPORT_GROUPS.OPERATING,
+    systemKey: ACCOUNT_KEYS.SAMPLE_RECEIPTS,
+  },
   // --- Operating expenses --------------------------------------------------
   {
     code: '6000',

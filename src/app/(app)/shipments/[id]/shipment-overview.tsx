@@ -42,6 +42,8 @@ export type OverviewFinance = {
   split: ShipmentExpenseSplit[];
   /** The share on green KG sent to the roaster: it went on into the roasted coffee's cost (roasting.ts). */
   roastedExpenseLocal?: Decimal;
+  /** The share on KG given to customers as samples (samples.ts): gone with them into Sampling Expense. */
+  sampledExpenseLocal?: Decimal;
 };
 
 function Card({ title, children, testId }: { title: string; children: React.ReactNode; testId: string }) {
@@ -75,19 +77,21 @@ function Reconciliation({
   warehouses,
   finance: f,
 }: {
-  stock: { orderedKg: Decimal; receivedKg: Decimal; soldKg: Decimal; onHandKg: Decimal; lostKg: Decimal; roastedKg?: Decimal };
+  stock: { orderedKg: Decimal; receivedKg: Decimal; soldKg: Decimal; onHandKg: Decimal; lostKg: Decimal; roastedKg?: Decimal; sampledKg?: Decimal };
   warehouses: Array<{ name: string; kg: Decimal }>;
   finance: OverviewFinance | null;
 }) {
   const roasted = stock.roastedKg ?? dec(0);
+  const sampled = stock.sampledKg ?? dec(0);
   // Stock counts other than a recorded loss: named when there are any, so the sum always holds.
-  const adjusted = stock.receivedKg.minus(stock.soldKg).minus(stock.lostKg).minus(roasted).minus(stock.onHandKg);
+  const adjusted = stock.receivedKg.minus(stock.soldKg).minus(stock.lostKg).minus(roasted).minus(sampled).minus(stock.onHandKg);
   const arriving = stock.orderedKg.minus(stock.receivedKg);
   const share = (part: Decimal, whole: Decimal) => (whole.greaterThan(0) ? formatPercent(part.dividedBy(whole).times(100)) : '—');
   const rows: Array<{ key: string; label: string; kg: Decimal; expense: Decimal | null }> = [
     { key: 'sold', label: 'Sold', kg: stock.soldKg, expense: f?.soldExpenseLocal ?? null },
     { key: 'lost', label: 'Confirmed loss', kg: stock.lostKg, expense: f?.lostExpenseLocal ?? null },
     ...(roasted.isZero() ? [] : [{ key: 'roasted', label: 'Sent to the roaster', kg: roasted, expense: f?.roastedExpenseLocal ?? null }]),
+    ...(sampled.isZero() ? [] : [{ key: 'sampled', label: 'Given as samples', kg: sampled, expense: f?.sampledExpenseLocal ?? null }]),
     ...(adjusted.isZero() ? [] : [{ key: 'adjusted', label: 'Stock count adjustments', kg: adjusted, expense: null }]),
     { key: 'remaining', label: arriving.greaterThan(0) ? `Remaining (and ${formatQuantityKg(arriving)} still to arrive)` : 'Remaining', kg: stock.onHandKg, expense: f?.remainingExpenseLocal ?? null },
   ];
@@ -98,6 +102,7 @@ function Reconciliation({
         <p className="tnum mt-1 text-sm" data-testid="kg-reconciliation-equation">
           Received {formatQuantityKg(stock.receivedKg)} = Sold {formatQuantityKg(stock.soldKg)} + Confirmed loss {formatQuantityKg(stock.lostKg)}
           {roasted.isZero() ? '' : ` + Roaster ${formatQuantityKg(roasted)}`}
+          {sampled.isZero() ? '' : ` + Samples ${formatQuantityKg(sampled)}`}
           {adjusted.isZero() ? '' : ` + Adjusted ${formatQuantityKg(adjusted)}`} + Remaining {formatQuantityKg(stock.onHandKg)}
         </p>
       </div>
@@ -264,7 +269,7 @@ export function ShipmentOverview({
   progress: SalesProgress;
   /** This shipment's coffee sold roasted, batch by batch. */
   roasted?: RoastedBatchResult[];
-  stock: { orderedKg: Decimal; receivedKg: Decimal; soldKg: Decimal; onHandKg: Decimal; lostKg: Decimal; roastedKg?: Decimal };
+  stock: { orderedKg: Decimal; receivedKg: Decimal; soldKg: Decimal; onHandKg: Decimal; lostKg: Decimal; roastedKg?: Decimal; sampledKg?: Decimal };
   finance: OverviewFinance | null;
   /** What is left, warehouse by warehouse. */
   warehouses: Array<{ name: string; kg: Decimal }>;

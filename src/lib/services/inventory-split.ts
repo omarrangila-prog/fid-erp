@@ -10,6 +10,7 @@ import { getInventoryValuation } from '@/lib/services/stock';
 import { getLostKgByBatch } from '@/lib/services/kg-loss';
 import { getOrderLossCosts } from '@/lib/services/shipment-loss';
 import { getRoastingCosting } from '@/lib/services/roasting';
+import { getSamplingCosting } from '@/lib/services/samples';
 
 /** Roasted coffee has no order: its cost of sales is kept under this key. */
 const ROASTED = 'roasted';
@@ -75,6 +76,10 @@ export type InventorySplit = {
   /** Ledger less costing for each: a later cost on the green order reaches the coffee at the roaster too. */
   wipCorrection: Decimal;
   abnormalCorrection: Decimal;
+  /** Sampling Expense (samples.ts): the sampled KG at their batch's landed cost now; ledger less costing. */
+  glSampling: Decimal;
+  costingSampling: Decimal;
+  samplingCorrection: Decimal;
   /** What no order can take: ledger lines with nothing to place them by. */
   unattributed: Decimal;
   /** In-transit lines with no order on them: cannot be placed, so nothing is posted. */
@@ -82,6 +87,16 @@ export type InventorySplit = {
 };
 
 const TOLERANCE = dec('0.05');
+
+/** Sampling Expense as the samples and this restatement wrote it; a journal voucher to the account is left alone. */
+async function samplingLedger(companyId: string): Promise<Decimal> {
+  const [row] = await prisma.$queryRaw<Array<{ local: string }>>`
+    SELECT COALESCE(SUM(jl."debitLocal" - jl."creditLocal"), 0)::text AS local
+      FROM journal_lines jl JOIN journal_entries je ON je."id" = jl."journalEntryId" JOIN accounts a ON a."id" = jl."accountId"
+     WHERE je."companyId" = ${companyId} AND je."status" = 'POSTED' AND a."systemKey" = ${ACCOUNT_KEYS.SAMPLING_EXPENSE}
+       AND je."sourceType" IN ('SAMPLE', 'INVENTORY_ADJUSTMENT')`;
+  return dec(row?.local ?? 0);
+}
 
 async function ledgerOf(companyId: string, key: string): Promise<Decimal> {
   const [row] = await prisma.$queryRaw<Array<{ local: string }>>`
@@ -92,7 +107,7 @@ async function ledgerOf(companyId: string, key: string): Promise<Decimal> {
 }
 
 export async function computeInventorySplit(companyId: string): Promise<InventorySplit> {
-  const [glInventory, glCogs, glTransit, glLoss, glWip, glAbnormal, valuation, pnl, lostByBatch, roasting] = await Promise.all([
+  const [glInventory, glCogs, glTransit, glLoss, glWip, glAbnormal, valuation, pnl, lostByBatch, roasting, glSampling, costingSampling] = await Promise.all([
     ledgerOf(companyId, 'INVENTORY'),
     ledgerOf(companyId, 'COST_OF_GOODS_SOLD'),
     ledgerOf(companyId, 'INVENTORY_IN_TRANSIT'),
@@ -103,6 +118,8 @@ export async function computeInventorySplit(companyId: string): Promise<Inventor
     getShipmentProfitability({ companyId }),
     getLostKgByBatch(companyId),
     getRoastingCosting(companyId),
+    samplingLedger(companyId),
+    getSamplingCosting(companyId),
   ]);
   // Roasted coffee sold: no order, so outside the shipment costing; at each roasted batch's cost now.
   const roastedSold = await prisma.batch.findMany({
@@ -146,10 +163,12 @@ export async function computeInventorySplit(companyId: string): Promise<Inventor
       .plus(glLoss)
       .plus(glWip)
       .plus(glAbnormal)
-      .minus(costingStock.plus(costingCogs).plus(costingTransit).plus(costingLoss).plus(roasting.wipLocal).plus(roasting.abnormalLocal)),
+      .plus(glSampling)
+      .minus(costingStock.plus(costingCogs).plus(costingTransit).plus(costingLoss).plus(roasting.wipLocal).plus(roasting.abnormalLocal).plus(costingSampling)),
   );
   const wipCorrection = toMoney(glWip.minus(roasting.wipLocal));
   const abnormalCorrection = toMoney(glAbnormal.minus(roasting.abnormalLocal));
+  const samplingCorrection = toMoney(glSampling.minus(costingSampling));
   const difference = toMoney(costingStock.minus(glInventory));
 
   // Each invoice's cost, shared over the orders its lines came from.
@@ -250,7 +269,8 @@ export async function computeInventorySplit(companyId: string): Promise<Inventor
       .minus(sum(transitCorrections.map((c) => c.amount)))
       .minus(sum(lossCorrections.map((c) => c.amount)))
       .minus(wipCorrection)
-      .minus(abnormalCorrection),
+      .minus(abnormalCorrection)
+      .minus(samplingCorrection),
   );
   return {
     glInventory,
@@ -274,6 +294,9 @@ export async function computeInventorySplit(companyId: string): Promise<Inventor
     costingAbnormal: roasting.abnormalLocal,
     wipCorrection: wipCorrection.abs().lessThan('0.01') ? dec(0) : wipCorrection,
     abnormalCorrection: abnormalCorrection.abs().lessThan('0.01') ? dec(0) : abnormalCorrection,
+    glSampling,
+    costingSampling,
+    samplingCorrection: samplingCorrection.abs().lessThan('0.01') ? dec(0) : samplingCorrection,
   };
 }
 
@@ -288,7 +311,8 @@ export async function restateInventorySplit(params: { companyId: string; userId:
     split.transitCorrections.length === 0 &&
     split.lossCorrections.length === 0 &&
     split.wipCorrection.isZero() &&
-    split.abnormalCorrection.isZero()
+    split.abnormalCorrection.isZero() &&
+    split.samplingCorrection.isZero()
   )
     return { posted: false, reason: 'in step', split };
   if (!split.transitUnplaced.abs().lessThan('0.01')) {
@@ -352,6 +376,7 @@ export async function restateInventorySplit(params: { companyId: string; userId:
   const lines: Line[] = [
     ...(split.wipCorrection.isZero() ? [] : roastingPair(split.wipCorrection, 'Roasting work in progress restated to the green landed cost', ACCOUNT_KEYS.ROASTING_WIP)),
     ...(split.abnormalCorrection.isZero() ? [] : roastingPair(split.abnormalCorrection, 'Abnormal roasting loss restated to the green landed cost', ACCOUNT_KEYS.ABNORMAL_ROASTING_LOSS)),
+    ...(split.samplingCorrection.isZero() ? [] : roastingPair(split.samplingCorrection, 'Sampling expense restated to the batches\u2019 landed cost', ACCOUNT_KEYS.SAMPLING_EXPENSE)),
     ...split.lossCorrections.flatMap((c) => lossPair(c.amount, `KG loss restated to the landed cost — ${c.reference}`, c.contractId)),
     ...split.transitCorrections.flatMap((c) => transitPair(c.amount, `In transit restated to the costing — ${c.reference}`, c.contractId)),
     ...split.corrections.flatMap((c) => pair(c.amount, `Stock / cost of sales restated to the costing — ${c.reference}`, c.contractId)),
