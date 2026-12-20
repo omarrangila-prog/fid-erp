@@ -4,7 +4,7 @@ import { test, expect, type Locator, type Page } from '@playwright/test';
  * Coffee roasting in the browser (client PDF, 13 Dec): send green coffee to
  * the roaster, complete it with the weight loss and the roasting bill, see the
  * roasted cost per KG, the separate roasted stock and the batch history; then
- * undo the completion and cancel, so the fixture's stock is as it was.
+ * undo the completion, cancel and delete it, so the fixture's stock is as it was.
  */
 const ADMIN_PIN = process.env.ADMIN_PIN;
 const MOROCCO = /FID Trading International SARL/i;
@@ -112,4 +112,14 @@ test('send to the roaster, complete with the bill, undo and cancel', async ({ pa
   await page.getByTestId('roasting-cancel').click({ timeout: 60_000 });
   await confirmWithReason(page, 'Cancel roasting');
   await expect(page.getByTestId('roasting-status')).toContainText('Cancelled', { timeout: 60_000 });
+
+  // The cancelled entry can be deleted from the list itself, and is gone.
+  const number = (await page.getByRole('heading', { level: 1 }).textContent())?.split(' — ')[0].trim() ?? '';
+  await page.goto('/roasting', { waitUntil: 'domcontentloaded' });
+  const row = page.getByTestId('roasting-table').getByRole('row').filter({ hasText: number });
+  await row.getByTestId('roasting-delete').click({ timeout: 60_000 });
+  await confirmWithReason(page, 'Delete');
+  await expect(page.getByText(/deleted/).first()).toBeVisible({ timeout: 60_000 });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await expect(page.locator('main')).not.toContainText(number, { timeout: 60_000 });
 });

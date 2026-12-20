@@ -8,7 +8,7 @@ import { prisma } from '@/lib/db';
 import { PERMISSIONS } from '@/lib/constants';
 import { calendarDay } from '@/lib/validation/common';
 import { ForbiddenError, ValidationError } from '@/lib/errors';
-import { cancelRoasting, completeRoasting, sendToRoaster, undoRoastingCompletion } from '@/lib/services/roasting';
+import { cancelRoasting, completeRoasting, sendToRoaster, undoRoastingCompletion, deleteRoasting } from '@/lib/services/roasting';
 import { scheduleInventorySplit } from '@/server/inventory-split-hook';
 import { onceForKey } from '@/lib/services/idempotency';
 import { fail, ok, type ActionResult } from '@/server/actions/action-utils';
@@ -147,6 +147,20 @@ export async function cancelRoastingAction(id: string, reason: string): Promise<
     scheduleInventorySplit(user, 'roasting-cancelled');
     refresh(id);
     return ok({ message: `${saved.roastingNumber} cancelled: ${Number(saved.inputKg).toFixed(2)} KG green coffee back in stock.` });
+  } catch (error) {
+    return fail(error);
+  }
+}
+
+export async function deleteRoastingAction(id: string, reason: string): Promise<ActionResult<{ message: string }>> {
+  try {
+    const user = await requirePermission(PERMISSIONS.INVENTORY_ADJUST);
+    const row = await prisma.roastingBatch.findFirst({ where: { id, companyId: user.activeCompany.id }, select: { warehouseId: true } });
+    if (row) assertWarehousesInScope(user, [row.warehouseId]);
+    const saved = await deleteRoasting({ id, companyId: user.activeCompany.id, userId: user.id, reason });
+    scheduleInventorySplit(user, 'roasting-deleted');
+    refresh(id);
+    return ok({ message: `${saved.roastingNumber} deleted: ${Number(saved.inputKg).toFixed(2)} KG green coffee is in stock and the entry is gone.` });
   } catch (error) {
     return fail(error);
   }

@@ -11,6 +11,7 @@ import { getBatchCostings, getBatchCostingIndex } from '@/lib/services/landed-co
 import { ensureChartOfAccounts } from '@/lib/services/chart-of-accounts';
 import { createExpenseIn, postExpenseIn, reverseExpenseIn } from '@/lib/services/expense';
 import { writeAudit } from '@/lib/services/audit';
+import { assertPeriodOpen } from '@/lib/services/period';
 import type { ItemProfitReport } from '@/lib/services/item-profitability';
 
 /**
@@ -651,6 +652,81 @@ export async function cancelRoasting(params: { id: string; companyId: string; us
     });
     return saved;
   }, 60_000);
+}
+
+/**
+ * Delete a roasting batch that never went ahead (client, 20 Dec): it is gone
+ * from every list, the batch history and the journal, and no longer holds on
+ * to its green batch, so that batch, its shipment or the roaster can be
+ * changed or deleted. One still at the roaster is cancelled first, so its
+ * green coffee is back in stock. A completed one is refused: undo the
+ * completion first.
+ *
+ * What it erases always nets to nothing: the green coffee out and back, the
+ * roasted coffee in and out after an undone completion, and each journal
+ * entry with its reversal. The audit log keeps the record of what was there.
+ */
+export async function deleteRoasting(params: { id: string; companyId: string; userId: string; reason: string }) {
+  const reason = params.reason.trim();
+  if (!reason) throw new BusinessRuleError('Say why the roasting is being deleted.');
+  return transaction(async (tx) => {
+    const found = await tx.roastingBatch.findFirst({ where: { id: params.id, companyId: params.companyId }, select: { status: true, roastingNumber: true } });
+    if (!found) throw new NotFoundError('Roasting batch');
+    if (found.status === 'COMPLETED') throw new BusinessRuleError(`Roasting ${found.roastingNumber} is completed. Undo the completion first, then delete it.`);
+    if (found.status === 'IN_ROASTING') await cancelRoasting(params);
+    const row = await tx.roastingBatch.findUniqueOrThrow({ where: { id: params.id } });
+
+    const entries = await tx.journalEntry.findMany({
+      where: { companyId: params.companyId, sourceType: 'ROASTING', sourceId: { in: [row.id, `${row.id}:completion`] } },
+      select: { id: true, entryNumber: true, entryDate: true, status: true, isReversal: true, reversalOfId: true },
+    });
+    // Every entry must be taken back by its reversal before the pair can go.
+    const reversed = new Set(entries.filter((e) => e.reversalOfId).map((e) => e.reversalOfId));
+    const open = entries.filter((e) => e.status === 'POSTED' && !e.isReversal && !reversed.has(e.id));
+    if (open.length > 0) throw new BusinessRuleError(`Roasting ${row.roastingNumber} still has posted entries (${open.map((e) => e.entryNumber).join(', ')}).`);
+    for (const e of entries) {
+      // Erasing an entry in a closed period would change that period.
+      if (e.status === 'POSTED') await assertPeriodOpen(tx, params.companyId, e.entryDate);
+    }
+    const charges = await tx.expense.findMany({ where: { roastingBatchId: row.id }, select: { id: true, expenseNumber: true, status: true } });
+    const live = charges.filter((c) => c.status === 'POSTED' || c.status === 'DRAFT');
+    if (live.length > 0) throw new BusinessRuleError(`Roasting ${row.roastingNumber} still has charges (${live.map((c) => c.expenseNumber).join(', ')}). Delete them first.`);
+
+    const movements = await tx.inventoryTransaction.findMany({ where: { companyId: params.companyId, referenceType: REFERENCE_TYPE, referenceId: row.id }, select: { id: true, batchId: true, quantityKg: true } });
+    const net = new Map<string, Decimal>();
+    for (const m of movements) net.set(m.batchId, (net.get(m.batchId) ?? dec(0)).plus(m.quantityKg));
+    if ([...net.values()].some((kg) => !kg.isZero())) throw new BusinessRuleError(`Roasting ${row.roastingNumber}'s coffee is not all back in stock, so it cannot be deleted.`);
+
+    await tx.inventoryTransaction.deleteMany({ where: { id: { in: movements.map((m) => m.id) } } });
+    // Reversals first: each points at the entry it took back.
+    await tx.journalEntry.deleteMany({ where: { id: { in: entries.filter((e) => e.reversalOfId).map((e) => e.id) } } });
+    await tx.journalEntry.deleteMany({ where: { id: { in: entries.filter((e) => !e.reversalOfId).map((e) => e.id) } } });
+    // Reversed charges stay as reversed expenses, no longer tied to the batch.
+    if (charges.length > 0) await tx.expense.updateMany({ where: { id: { in: charges.map((c) => c.id) } }, data: { roastingBatchId: null } });
+    await tx.attachment.deleteMany({ where: { companyId: params.companyId, entityType: 'RoastingBatch', entityId: row.id } });
+    await tx.roastingBatch.delete({ where: { id: row.id } });
+    await writeAudit(tx, {
+      companyId: params.companyId,
+      userId: params.userId,
+      action: 'ROASTING_DELETED',
+      entityType: 'RoastingBatch',
+      entityId: row.id,
+      before: {
+        roastingNumber: row.roastingNumber,
+        status: row.status,
+        greenBatchId: row.greenBatchId,
+        warehouseId: row.warehouseId,
+        inputKg: row.inputKg.toString(),
+        sentDate: row.sentDate.toISOString().slice(0, 10),
+        cancelReason: row.cancelReason,
+        journalEntries: entries.map((e) => e.entryNumber),
+        stockMovements: movements.length,
+        charges: charges.map((c) => c.expenseNumber),
+      },
+      after: { reason },
+    });
+    return row;
+  }, 120_000);
 }
 
 /**

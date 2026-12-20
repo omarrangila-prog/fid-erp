@@ -13,7 +13,7 @@ import { roasterCreateSpec } from '@/components/shared/master-specs';
 import { useClientKey } from '@/lib/use-client-key';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { ConfirmDialog } from '@/components/ui/confirm';
-import { cancelRoastingAction, completeRoastingAction, undoRoastingCompletionAction } from '@/server/actions/roasting-actions';
+import { cancelRoastingAction, completeRoastingAction, deleteRoastingAction, undoRoastingCompletionAction } from '@/server/actions/roasting-actions';
 
 const validKg = (v: string, allowZero = false) => /^\d+(\.\d{1,3})?$/.test(v.trim()) && (allowZero || Number(v) > 0);
 const validAmount = (v: string) => /^\d+(\.\d{1,4})?$/.test(v.trim()) && Number(v) > 0;
@@ -320,7 +320,7 @@ export function CompleteRoastingForm({
 export function RoastingActions({ id, status, roastingNumber }: { id: string; status: 'IN_ROASTING' | 'COMPLETED' | 'CANCELLED'; roastingNumber: string }) {
   const router = useRouter();
   const [open, setOpen] = React.useState<'cancel' | 'undo' | null>(null);
-  if (status === 'CANCELLED') return null;
+  if (status === 'CANCELLED') return <RoastingDeleteButton id={id} status={status} roastingNumber={roastingNumber} afterDelete="/roasting" />;
   const run = async (reason: string) => {
     const result = open === 'cancel' ? await cancelRoastingAction(id, reason) : await undoRoastingCompletionAction(id, reason);
     if (!result.ok) {
@@ -334,10 +334,13 @@ export function RoastingActions({ id, status, roastingNumber }: { id: string; st
   return (
     <>
       {status === 'IN_ROASTING' ? (
-        <Button type="button" variant="outline" onClick={() => setOpen('cancel')} data-testid="roasting-cancel">
-          <XCircle />
-          Cancel roasting
-        </Button>
+        <>
+          <Button type="button" variant="outline" onClick={() => setOpen('cancel')} data-testid="roasting-cancel">
+            <XCircle />
+            Cancel roasting
+          </Button>
+          <RoastingDeleteButton id={id} status={status} roastingNumber={roastingNumber} afterDelete="/roasting" />
+        </>
       ) : (
         <Button type="button" variant="outline" onClick={() => setOpen('undo')} data-testid="roasting-undo">
           <Undo2 />
@@ -354,6 +357,63 @@ export function RoastingActions({ id, status, roastingNumber }: { id: string; st
             : 'The roasted coffee leaves stock, the roasting bill and charges are reversed, and the batch is back at the roaster to be completed again. Only while none of the roasted coffee has been sold or moved, and no charge has been paid by a payment voucher.'
         }
         confirmLabel={open === 'cancel' ? 'Cancel roasting' : 'Undo completion'}
+        variant="danger"
+        requireReason
+        onConfirm={run}
+      />
+    </>
+  );
+}
+
+/**
+ * Delete a roasting that never went ahead: one at the roaster is cancelled
+ * first (green coffee back in stock), then the entry is gone from every list.
+ * A completed one has to have its completion undone first.
+ */
+export function RoastingDeleteButton({
+  id,
+  status,
+  roastingNumber,
+  afterDelete,
+  compact = false,
+}: {
+  id: string;
+  status: 'IN_ROASTING' | 'COMPLETED' | 'CANCELLED';
+  roastingNumber: string;
+  /** Where to go once it is gone; the list just refreshes when omitted. */
+  afterDelete?: string;
+  compact?: boolean;
+}) {
+  const router = useRouter();
+  const [open, setOpen] = React.useState(false);
+  if (status === 'COMPLETED') return null;
+  const run = async (reason: string) => {
+    const result = await deleteRoastingAction(id, reason);
+    if (!result.ok) {
+      toast.error(result.error);
+      return;
+    }
+    toast.success(result.data.message);
+    setOpen(false);
+    if (afterDelete) router.push(afterDelete);
+    else router.refresh();
+  };
+  return (
+    <>
+      <Button type="button" variant="danger" size={compact ? 'sm' : 'md'} onClick={() => setOpen(true)} data-testid="roasting-delete">
+        <Trash2 />
+        Delete
+      </Button>
+      <ConfirmDialog
+        open={open}
+        onOpenChange={setOpen}
+        title={`Delete ${roastingNumber}?`}
+        description={
+          status === 'IN_ROASTING'
+            ? 'The green coffee comes back to stock, and the roasting and its entry are removed — it will not show anywhere.'
+            : 'The roasting and its cancelled entry are removed — it will not show anywhere. The green coffee is already back in stock.'
+        }
+        confirmLabel="Delete"
         variant="danger"
         requireReason
         onConfirm={run}

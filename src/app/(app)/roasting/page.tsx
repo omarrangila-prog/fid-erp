@@ -13,6 +13,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/feedback';
 import { ROASTING_STATUS } from '@/app/(app)/roasting/status';
+import { RoastingDeleteButton } from '@/app/(app)/roasting/[id]/roasting-forms';
 import { Table, TableWrap, TBody, TD, TH, THead, TR } from '@/components/ui/table';
 
 export const metadata: Metadata = { title: 'Coffee Roasting' };
@@ -28,6 +29,7 @@ export default async function RoastingPage({ searchParams }: { searchParams: Pro
   const companyId = user.activeCompany.id;
   const local = user.activeCompany.localCurrency;
   const showCost = can(user, PERMISSIONS.PURCHASE_COST_VIEW);
+  const canDelete = can(user, PERMISSIONS.INVENTORY_ADJUST);
   const filter = status === 'IN_ROASTING' || status === 'COMPLETED' || status === 'CANCELLED' ? status : undefined;
   const rows = await listRoastings({ companyId, status: filter });
   const live = rows.filter((r) => r.status !== 'CANCELLED');
@@ -104,6 +106,7 @@ export default async function RoastingPage({ searchParams }: { searchParams: Pro
                     {showCost ? <TH className="text-right">Roasting bill</TH> : null}
                     {showCost ? <TH className="text-right">Roasted cost / KG</TH> : null}
                     <TH>Roasted batch</TH>
+                    {canDelete ? <TH /> : null}
                   </TR>
                 </THead>
                 <TBody>
@@ -166,6 +169,11 @@ export default async function RoastingPage({ searchParams }: { searchParams: Pro
                           '—'
                         )}
                       </TD>
+                      {canDelete ? (
+                        <TD className="text-right">
+                          <RoastingDeleteButton id={r.id} status={r.status} roastingNumber={r.roastingNumber} compact />
+                        </TD>
+                      ) : null}
                     </TR>
                   ))}
                 </TBody>
