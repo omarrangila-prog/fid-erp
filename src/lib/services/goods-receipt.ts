@@ -5,7 +5,8 @@ import { ACCOUNT_KEYS } from '@/lib/constants';
 import { BusinessRuleError, NotFoundError } from '@/lib/errors';
 import { nextReference } from '@/lib/services/numbering';
 import { postJournalEntry, reverseJournalEntry } from '@/lib/services/accounting';
-import { receiveStock, recordMovement, lockBatch } from '@/lib/services/inventory';
+import { receiveStock, recordMovement, lockBatch, computeWarehouseBalance, refreshWarehouseBalance, refreshBatchCache } from '@/lib/services/inventory';
+import { assertPeriodOpen } from '@/lib/services/period';
 import { getCompanyContext } from '@/lib/services/company';
 import { writeAudit } from '@/lib/services/audit';
 import { markArrivedOnReceipt } from '@/lib/services/shipment';
@@ -911,6 +912,144 @@ export async function reverseGoodsReceipt(params: {
     });
 
     return reversed;
+  });
+}
+
+/**
+ * Correct a goods receipt (client, 21 Dec: everything editable): its date,
+ * warehouse, reference and notes. Quantities are corrected on the purchase
+ * order, where the batches live.
+ *
+ * A new warehouse moves the coffee this receipt brought in, so it is refused
+ * while any of it has left the old one. A new date moves the receipt's stock
+ * movements and its Transit → Inventory entry to that day; it is refused
+ * when coffee of these batches left stock before it.
+ */
+export async function editGoodsReceipt(params: {
+  id: string;
+  companyId: string;
+  userId: string;
+  receiptDate: Date;
+  warehouseId: string;
+  reference?: string | null;
+  notes?: string | null;
+}) {
+  return transaction(async (tx) => {
+    const locked = await tx.$queryRaw<Array<{ id: string; status: string }>>`
+      SELECT "id", "status"::text FROM goods_receipts
+      WHERE "id" = ${params.id} AND "companyId" = ${params.companyId}
+      FOR UPDATE
+    `;
+    if (locked.length === 0) throw new NotFoundError('Goods receipt');
+    if (locked[0].status !== 'POSTED' && locked[0].status !== 'DRAFT') throw new BusinessRuleError('This goods receipt has been deleted.');
+    const receipt = await tx.goodsReceipt.findUniqueOrThrow({ where: { id: params.id }, include: { warehouse: true, lines: { include: { batch: true } } } });
+    const warehouse = await tx.warehouse.findFirst({ where: { id: params.warehouseId, companyId: params.companyId }, select: { id: true, name: true, status: true } });
+    if (!warehouse) throw new NotFoundError('Warehouse');
+    const moved = warehouse.id !== receipt.warehouseId;
+    if (moved && warehouse.status !== 'ACTIVE') throw new BusinessRuleError(`${warehouse.name} is inactive.`);
+    const redated = params.receiptDate.getTime() !== receipt.receiptDate.getTime();
+    const data = { receiptDate: params.receiptDate, warehouseId: warehouse.id, reference: params.reference?.trim() || null, notes: params.notes?.trim() || null };
+
+    if (receipt.status === 'POSTED' && (moved || redated)) {
+      const batchIds = [...new Set(receipt.lines.map((l) => l.batchId))].sort();
+      for (const batchId of batchIds) await lockBatch(tx, params.companyId, batchId);
+      const own = { referenceType: 'GOODS_RECEIPT', referenceId: receipt.id };
+      const movements = await tx.inventoryTransaction.findMany({ where: { companyId: params.companyId, ...own }, select: { batchId: true, itemId: true, warehouseId: true, quantityKg: true } });
+
+      if (redated) {
+        await assertPeriodOpen(tx, params.companyId, receipt.receiptDate);
+        await assertPeriodOpen(tx, params.companyId, params.receiptDate);
+        const earlier = await tx.inventoryTransaction.findFirst({
+          where: { companyId: params.companyId, batchId: { in: batchIds }, quantityKg: { lt: 0 }, transactionDate: { lt: params.receiptDate }, NOT: own },
+          orderBy: { transactionDate: 'asc' },
+          select: { transactionDate: true, batch: { select: { batchNumber: true } } },
+        });
+        if (earlier) {
+          throw new BusinessRuleError(
+            `Batch ${earlier.batch.batchNumber} already had coffee leave stock on ${earlier.transactionDate.toISOString().slice(0, 10)}, before the new receipt date. Choose a date on or before it.`,
+          );
+        }
+        await tx.inventoryTransaction.updateMany({ where: { companyId: params.companyId, ...own }, data: { transactionDate: params.receiptDate } });
+        // The Transit → Inventory entry moves to the new day, at the same figures.
+        const entry = await tx.journalEntry.findFirst({
+          where: { companyId: params.companyId, sourceType: 'PURCHASE_CONTRACT', sourceId: receipt.id, status: 'POSTED', isReversal: false, reversedBy: { is: null } },
+          orderBy: { sourceSeq: 'desc' },
+          include: { lines: { orderBy: { lineNumber: 'asc' } } },
+        });
+        if (entry) {
+          await reverseJournalEntry(tx, { companyId: params.companyId, sourceType: 'PURCHASE_CONTRACT', sourceId: receipt.id, entryId: entry.id, createdById: params.userId, entryDate: entry.entryDate, reason: 'Receipt date corrected' });
+          const company = await getCompanyContext(tx, params.companyId);
+          await postJournalEntry(tx, {
+            companyId: params.companyId,
+            entryDate: params.receiptDate,
+            description: `Goods receipt ${receipt.grnNumber} into ${warehouse.name}`,
+            sourceType: 'PURCHASE_CONTRACT',
+            sourceId: receipt.id,
+            createdById: params.userId,
+            localCurrency: company.localCurrency,
+            rateLocalPerUsd: entry.lines[0]?.rateLocalPerUsd ?? 1,
+            lines: entry.lines.map((l) => {
+              const debit = dec(l.debitUsd).greaterThan(0) || dec(l.debitLocal).greaterThan(0);
+              return {
+                accountId: l.accountId,
+                cashBankAccountId: l.cashBankAccountId ?? undefined,
+                direction: debit ? ('DEBIT' as const) : ('CREDIT' as const),
+                currency: l.currency,
+                amount: debit ? l.debit : l.credit,
+                rateToUsd: l.rateToUsd,
+                bookedUsd: debit ? l.debitUsd : l.creditUsd,
+                bookedLocal: debit ? l.debitLocal : l.creditLocal,
+                description: l.description ?? undefined,
+                vendorId: l.vendorId,
+                shipmentId: l.shipmentId,
+                purchaseContractId: l.purchaseContractId,
+                itemId: l.itemId,
+                batchId: l.batchId,
+              };
+            }),
+          });
+        }
+      }
+
+      if (moved) {
+        // What this receipt put into the old warehouse, batch by batch, must all still be there.
+        const inOld = new Map<string, { itemId: string; kg: Decimal }>();
+        for (const m of movements.filter((m) => m.warehouseId === receipt.warehouseId)) {
+          const row = inOld.get(m.batchId) ?? { itemId: m.itemId, kg: dec(0) };
+          row.kg = row.kg.plus(m.quantityKg);
+          inOld.set(m.batchId, row);
+        }
+        for (const [batchId, row] of inOld) {
+          const balance = await computeWarehouseBalance(tx, batchId, receipt.warehouseId);
+          if (balance.availableKg.lessThan(row.kg)) {
+            const batch = receipt.lines.find((l) => l.batchId === batchId)?.batch;
+            throw new BusinessRuleError(
+              `Only ${balance.availableKg.toFixed(2)} KG of batch ${batch?.batchNumber ?? ''} is left in ${receipt.warehouse.name} of the ${row.kg.toFixed(2)} KG this receipt brought in — some has been sold, sampled or moved. Undo those first, or transfer the rest.`,
+            );
+          }
+        }
+        await tx.inventoryTransaction.updateMany({ where: { companyId: params.companyId, ...own, warehouseId: receipt.warehouseId }, data: { warehouseId: warehouse.id } });
+        for (const [batchId, row] of inOld) {
+          for (const warehouseId of [receipt.warehouseId, warehouse.id]) {
+            await refreshWarehouseBalance(tx, { companyId: params.companyId, batchId, warehouseId, itemId: row.itemId });
+          }
+          await refreshBatchCache(tx, batchId);
+          await tx.batch.updateMany({ where: { id: batchId, warehouseId: receipt.warehouseId }, data: { warehouseId: warehouse.id } });
+        }
+      }
+    }
+
+    const saved = await tx.goodsReceipt.update({ where: { id: receipt.id }, data });
+    await writeAudit(tx, {
+      companyId: params.companyId,
+      userId: params.userId,
+      action: 'GOODS_RECEIPT_EDITED',
+      entityType: 'GoodsReceipt',
+      entityId: receipt.id,
+      before: { receiptDate: receipt.receiptDate.toISOString().slice(0, 10), warehouse: receipt.warehouse.name, reference: receipt.reference, notes: receipt.notes },
+      after: { receiptDate: params.receiptDate.toISOString().slice(0, 10), warehouse: warehouse.name, reference: data.reference, notes: data.notes },
+    });
+    return saved;
   });
 }
 

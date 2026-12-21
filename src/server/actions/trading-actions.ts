@@ -44,6 +44,7 @@ import {
   reverseGoodsReceipt,
   deleteDraftGoodsReceipt,
   receiveContainers,
+  editGoodsReceipt,
 } from '@/lib/services/goods-receipt';
 import {
   createSalesInvoice,
@@ -259,6 +260,26 @@ export async function reverseGoodsReceiptAction(id: string, reason: string): Pro
     revalidatePath('/goods-receipts');
     revalidatePath('/inventory');
     return { ok: true, data: undefined };
+  } catch (error) {
+    return fail(error);
+  }
+}
+
+/** Correct a goods receipt's date, warehouse, reference and notes (client, 21 Dec). */
+export async function editGoodsReceiptAction(
+  id: string,
+  input: { receiptDate: string; warehouseId: string; reference?: string | null; notes?: string | null },
+): Promise<ActionResult<{ message: string }>> {
+  try {
+    const user = await requirePermission(PERMISSIONS.PURCHASES_EDIT);
+    const receiptDate = calendarDay(input.receiptDate);
+    if (!receiptDate) throw new BusinessRuleError('Enter a valid date.');
+    const before = await prisma.goodsReceipt.findFirst({ where: { id, companyId: user.activeCompany.id }, select: { warehouseId: true } });
+    assertWarehousesInScope(user, before ? [before.warehouseId, input.warehouseId] : [input.warehouseId]);
+    const saved = await editGoodsReceipt({ id, companyId: user.activeCompany.id, userId: user.id, receiptDate, warehouseId: input.warehouseId, reference: input.reference, notes: input.notes });
+    scheduleInventorySplit(user, 'an edited goods receipt');
+    for (const path of ['/goods-receipts', '/inventory', '/purchases', '/shipments', '/journal', '/dashboard']) revalidatePath(path, 'layout');
+    return ok({ message: `${saved.grnNumber} corrected.` });
   } catch (error) {
     return fail(error);
   }

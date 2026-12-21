@@ -100,6 +100,7 @@ export default async function GoodsReceiptsPage() {
 
       <GoodsReceiptsClient
         canReverse={can(user, PERMISSIONS.PURCHASES_REVERSE)}
+        canEdit={can(user, PERMISSIONS.PURCHASES_EDIT)}
         rows={rows}
         emptyAction={
           can(user, PERMISSIONS.PURCHASES_VIEW) ? (

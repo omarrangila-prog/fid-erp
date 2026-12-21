@@ -5,7 +5,7 @@ import { DataTable, type DataColumn } from '@/components/ui/data-table';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import { Layers, History } from 'lucide-react';
-import { RowActions, viewAction } from '@/components/shared/row-actions';
+import { RowActions, viewAction, editAction } from '@/components/shared/row-actions';
 import { reverseGoodsReceiptAction } from '@/server/actions/trading-actions';
 import { StatusBadge, Badge } from '@/components/ui/badge';
 import { TRANSACTION_STATUS_META } from '@/lib/constants';
@@ -43,12 +43,15 @@ export function GoodsReceiptsClient({
   rows,
   emptyAction,
   canReverse = false,
+  canEdit = false,
 }: {
   rows: GoodsReceiptRow[];
   /** Rendered inside the empty state; built on the server so permissions are checked there. */
   emptyAction?: React.ReactNode;
   /** May undo a posted receipt (takes the coffee back out of stock, with a reason). */
   canReverse?: boolean;
+  /** May correct a receipt's date, warehouse, reference and notes. */
+  canEdit?: boolean;
 }) {
   const router = useRouter();
   const columns: DataColumn<GoodsReceiptRow>[] = [
@@ -108,12 +111,13 @@ export function GoodsReceiptsClient({
       mobile: 'action',
       pin: 'right',
       printHidden: true,
-      // A receipt is not edited on its own: it belongs to the purchase
-      // order, which is where the ordered quantities and batches live.
+      // Quantities belong to the purchase order, where the batches live;
+      // the receipt's own date, warehouse and notes are corrected here.
       cell: (r) => (
         <RowActions
           actions={[
             viewAction(`/purchases/${r.contractId}`),
+            editAction(`/goods-receipts/${r.id}/edit`, canEdit && (r.status === 'POSTED' || r.status === 'DRAFT')),
             { label: 'Batches', href: `/inventory/batches?q=${encodeURIComponent(r.grnNumber)}`, icon: Layers },
             { label: 'Stock movements', href: '/inventory/movements', icon: History, overflowOnly: true },
           ]}
