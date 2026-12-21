@@ -538,13 +538,38 @@ export async function updateExpense(id: string, input: ExpenseInput, userId: str
     }
 
     if (wasPosted) {
-      const settled = await tx.paymentAllocation.count({
+      /*
+       * A cost already paid by a supplier payment can still be corrected
+       * (client, 21 Dec: every shipment expense editable). The payment stays
+       * against it, so the cost stays owed to the same supplier, in the same
+       * currency, and not below what has been paid; within that, the amount,
+       * date, category, shipment, rate and wording all change.
+       */
+      const settled = await tx.paymentAllocation.findMany({
         where: { expenseId: id, payment: { status: 'POSTED' } },
+        select: { amount: true, payment: { select: { paymentNumber: true } } },
       });
-      if (settled > 0) {
-        throw new BusinessRuleError(
-          'A payment has been made against this cost. Delete that payment before changing the cost it settled.',
-        );
+      if (settled.length > 0) {
+        const paid = settled.reduce((t, a) => t.plus(dec(a.amount)), dec(0));
+        const vouchers = [...new Set(settled.map((a) => a.payment.paymentNumber))].join(', ');
+        const stillOwed = !input.cashBankAccountId && !input.ledgerAccountId && !input.ledgerAgentId;
+        if (!stillOwed || (input.vendorId ?? null) !== existing.vendorId || (input.payableToAgentId ?? null) !== existing.payableToAgentId) {
+          throw new BusinessRuleError(
+            `This cost has been paid by ${vouchers}, so it stays owed to the same supplier and is not paid a second way. Everything else can be corrected; to change who is paid, delete that payment first.`,
+          );
+        }
+        if (input.currency.toUpperCase() !== existing.currency) {
+          throw new BusinessRuleError(`This cost has been paid in ${existing.currency} by ${vouchers}, so its currency cannot change. Delete that payment first.`);
+        }
+        const company = await getCompanyContext(tx, input.companyId);
+        const corrected = computeExpenseAmounts({ ...input, localCurrency: company.localCurrency });
+        const correctedTax = await resolveExpenseTax(tx, input, corrected);
+        const gross = dec(corrected.amount).plus(dec(correctedTax.taxAmount));
+        if (gross.lessThan(paid.minus('0.005'))) {
+          throw new BusinessRuleError(
+            `${existing.currency} ${paid.toFixed(2)} has already been paid on this cost by ${vouchers}, which is more than the corrected ${existing.currency} ${gross.toFixed(2)}. Correct or delete that payment first.`,
+          );
+        }
       }
       await unwindPostedExpense(tx, {
         companyId: input.companyId,

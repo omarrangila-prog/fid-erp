@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { prisma, resetDatabase, getContext, createMasters, getCashAccount, utcDate } from '../helpers';
 import { createPurchaseContract, postPurchaseContract } from '@/lib/services/purchase';
-import { createExpense, postExpense } from '@/lib/services/expense';
+import { createExpense, postExpense, updateExpense } from '@/lib/services/expense';
 import { createPayment, postPayment } from '@/lib/services/payment';
 import { getExpenseSettlements } from '@/lib/services/expense-settlement';
 import { getOrderCostSheets } from '@/lib/services/order-cost';
@@ -152,5 +152,37 @@ describe('totals across the list', () => {
   it('leaves the books whole', async () => {
     const result = await reconcile(companyId);
     expect(result.checks.filter((c) => !c.passed)).toEqual([]);
+  }, 300_000);
+});
+
+describe('a cost already paid by a supplier payment can still be corrected (client, 21 Dec)', () => {
+  const form = (amount: string, extra: Record<string, unknown> = {}) =>
+    ({
+      companyId, expenseDate: utcDate('2026-06-11'), expenseCategoryId: categoryId, shipmentId,
+      currency: 'MAD', amount, rateToUsd: '10', rateLocalPerUsd: '10', kind: 'SHIPMENT',
+      capitaliseToLandedCost: true, paymentMethod: 'BANK_TRANSFER', description: 'Clearing, corrected',
+      ...extra,
+    }) as never;
+
+  it('raises the amount of a part-paid cost: the rest is owed, the shipment cost follows', async () => {
+    const id = await cost('5000', false, 'Handling');
+    await pay(id, '2000');
+    const before = await shipmentCostUsd();
+    // Corrected and posted again in one save, under the same number.
+    await updateExpense(id, form('6000'), ctx.admin.id);
+    const s = await statusOf(id);
+    expect(s.status).toBe('PARTIAL');
+    expect(Number(s.paid)).toBeCloseTo(2_000, 2);
+    expect(Number(s.outstanding)).toBeCloseTo(4_000, 2);
+    expect(await shipmentCostUsd()).toBeCloseTo(before + 100, 2);
+    const result = await reconcile(companyId);
+    expect(result.checks.filter((c) => !c.passed)).toEqual([]);
+  }, 300_000);
+
+  it('refuses to go below what was paid, or to be paid a second way', async () => {
+    const id = await cost('3000', false, 'Storage');
+    await pay(id, '3000');
+    await expect(updateExpense(id, form('2500'), ctx.admin.id)).rejects.toThrow(/already been paid on this cost/);
+    await expect(updateExpense(id, form('3000', { cashBankAccountId: cashId }), ctx.admin.id)).rejects.toThrow(/stays owed to the same supplier/);
   }, 300_000);
 });
