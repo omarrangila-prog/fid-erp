@@ -53,13 +53,13 @@ export async function CreditNoteEditPage({ id, type, basePath, crumbs }: { id: s
   return (
     <div className="space-y-6">
       <PageHeader
-        title={`Edit ${note.creditNoteNumber}`}
+        title={`Edit ${type === 'CUSTOMER' ? 'credit' : 'debit'} note — ${data.parties.find((p) => p.id === partyId)?.name ?? ''}`}
         description={
           note.status === 'POSTED'
             ? 'Saving takes the posted note back out of the books (and any coffee it returned out of stock) and posts it again as corrected, under the same number.'
             : 'Correct the draft before it is posted.'
         }
-        breadcrumbs={[...crumbs, { label: note.creditNoteNumber, href: `${basePath}/${id}` }, { label: 'Edit' }]}
+        breadcrumbs={[...crumbs, { label: 'Note', href: `${basePath}/${id}` }, { label: 'Edit' }]}
       />
       <CreditNoteForm type={type} basePath={basePath} canCreateParty={can(user, type === 'CUSTOMER' ? PERMISSIONS.CUSTOMERS_CREATE : PERMISSIONS.VENDORS_CREATE)} initial={initial} {...data} />
     </div>

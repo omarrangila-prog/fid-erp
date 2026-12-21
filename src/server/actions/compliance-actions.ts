@@ -153,7 +153,7 @@ export async function updateCreditNoteAction(id: string, payload: string): Promi
     for (const path of creditPaths(input.type)) revalidatePath(path);
     revalidatePath('/inventory');
     revalidatePath('/dashboard');
-    return { ok: true, id: note.id, message: `${note.creditNoteNumber} corrected.` };
+    return { ok: true, id: note.id, message: 'Note corrected.' };
   } catch (error) {
     return toState(error);
   }

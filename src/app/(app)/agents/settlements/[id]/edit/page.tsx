@@ -28,9 +28,9 @@ export default async function EditAgentSettlementPage({ params }: { params: Prom
   return (
     <div className="space-y-6">
       <PageHeader
-        title={`Edit ${s.settlementNumber}`}
+        title={`Edit settlement — ${s.agent.agentName}`}
         description={`${KIND[s.direction as keyof typeof KIND] ?? s.direction} — ${s.agent.agentName}. Saving takes the settlement back out of the books and posts it again as corrected, under the same number.`}
-        breadcrumbs={[{ label: 'Agents', href: '/agents' }, { label: s.agent.agentName, href: `/agents/${s.agent.id}` }, { label: s.settlementNumber }, { label: 'Edit' }]}
+        breadcrumbs={[{ label: 'Agents', href: '/agents' }, { label: s.agent.agentName, href: `/agents/${s.agent.id}` }, { label: 'Edit settlement' }]}
       />
       <SettlementEditForm
         id={s.id}

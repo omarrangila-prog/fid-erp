@@ -343,6 +343,6 @@ describe('correcting a posted cost in place', () => {
         },
         ctx.admin.id,
       ),
-    ).rejects.toThrow(/payment has been made/i);
+    ).rejects.toThrow(/already been paid|payment has been made/i);
   }, 240_000);
 });

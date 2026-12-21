@@ -620,7 +620,7 @@ export async function editAgentSettlementAction(
     revalidateAll(paths.receipts);
     revalidatePath('/agents', 'layout');
     revalidatePath('/reports', 'layout');
-    return { ok: true, id: saved.id, message: `${saved.settlementNumber} corrected.` };
+    return { ok: true, id: saved.id, message: 'Settlement corrected.' };
   } catch (error) {
     return toState(error);
   }
