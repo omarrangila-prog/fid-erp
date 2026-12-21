@@ -8,6 +8,8 @@ import { createPayment, postPayment } from '@/lib/services/payment';
 import { getPayables } from '@/lib/services/receivables';
 import { getBatchStock } from '@/lib/services/stock';
 import { reconcile } from '@/lib/services/reconciliation';
+import { createExpense, postExpense } from '@/lib/services/expense';
+import { computeInventorySplit, restateInventorySplit } from '@/lib/services/inventory-split';
 import { dec } from '@/lib/money';
 
 /**
@@ -162,6 +164,34 @@ async function owedTo(vendorId: string, contractId: string) {
   return listed;
 }
 
+async function reload(order: Order) {
+  return prisma.purchaseContract.findUniqueOrThrow({ where: { id: order.id }, include: { lines: { orderBy: { lineNumber: 'asc' } } } });
+}
+
+/** A clearing cost capitalised on the order's first container. */
+async function shipmentCost(order: Order, amount: string) {
+  const batch = await prisma.batch.findFirstOrThrow({ where: { purchaseContractLineId: order.lines[0].id } });
+  const category = await prisma.expenseCategory.findFirstOrThrow({ where: { companyId, kind: 'SHIPMENT', capitaliseByDefault: true } });
+  const cash = await getCashAccount(companyId, 'MAD');
+  const expense = await createExpense(
+    {
+      companyId, expenseDate: utcDate('2026-06-05'), expenseCategoryId: category.id, shipmentId: batch.shipmentId,
+      currency: 'MAD', amount, rateToUsd: '10', rateLocalPerUsd: '10', kind: 'SHIPMENT',
+      capitaliseToLandedCost: true, paymentMethod: 'BANK_TRANSFER', cashBankAccountId: cash.id, description: 'Clearing',
+    } as never,
+    ctx.admin.id,
+  );
+  await postExpense({ id: expense.id, companyId, userId: ctx.admin.id });
+}
+
+/** Stock, in transit and cost of sales in the ledger agree with the costing. */
+async function expectSplitWhole() {
+  await restateInventorySplit({ companyId, userId: ctx.admin.id, trigger: 'edit test' });
+  const split = await computeInventorySplit(companyId);
+  expect(split.totalGap.abs().lessThan('0.05')).toBe(true);
+  expect(split.difference.abs().lessThan('0.05')).toBe(true);
+}
+
 async function expectBooksWhole() {
   const result = await reconcile(companyId);
   expect(result.checks.filter((c) => !c.passed)).toEqual([]);
@@ -250,11 +280,72 @@ describe('a wrong price on an order already received and partly sold', () => {
 });
 
 describe('what a received container keeps', () => {
-  it('refuses a new quantity on a container already received, and says why', async () => {
+  it('corrects the quantity of a container already received: stock, receipt and supplier follow', async () => {
     const order = await approvedOrder('ICUL/EDIT/3');
-    await receive(order, 0);
+    const batchId = await receive(order, 0);
     const lines = asForm(order).lines.map((l, i) => (i === 0 ? { ...l, quantity: '9000' } : l));
-    await expect(editApprovedPurchase(asForm(order, {}, lines))).rejects.toThrow(/already been received.*kilograms/);
+    await editApprovedPurchase(asForm(order, {}, lines));
+
+    const batch = await prisma.batch.findUniqueOrThrow({ where: { id: batchId } });
+    expect(Number(batch.orderedQuantityKg)).toBeCloseTo(9000, 3);
+    expect(Number(batch.receivedQuantityKg)).toBeCloseTo(9000, 3);
+    expect(Number(batch.availableQuantityKg)).toBeCloseTo(9000, 3);
+    expect(Number(batch.purchaseCostUsd)).toBeCloseTo(36_000, 2);
+    const grnLine = await prisma.goodsReceiptLine.findFirstOrThrow({ where: { batchId } });
+    expect(Number(grnLine.quantityKg)).toBeCloseTo(9000, 3);
+    expect(await owedTo(masters.vendor.id, order.id)).toBeCloseTo(76_000, 2);
+    await expectBooksWhole();
+    await expectSplitWhole();
+  }, 300_000);
+
+  it('a received container corrected with part of it sold: the rest leaves stock, sold coffee keeps its KG', async () => {
+    const order = await approvedOrder('ICUL/EDIT/3B');
+    const batchId = await receive(order, 0);
+    const invoiceId = await sell(batchId, '6000');
+    await shipmentCost(order, '20000');
+    const down = asForm(order).lines.map((l, i) => (i === 0 ? { ...l, quantity: '8000' } : l));
+    await editApprovedPurchase(asForm(order, {}, down));
+
+    const batch = await prisma.batch.findUniqueOrThrow({ where: { id: batchId } });
+    expect(Number(batch.receivedQuantityKg)).toBeCloseTo(8000, 3);
+    expect(Number(batch.soldQuantityKg)).toBeCloseTo(6000, 3);
+    expect(Number(batch.availableQuantityKg)).toBeCloseTo(2000, 3);
+    expect(await owedTo(masters.vendor.id, order.id)).toBeCloseTo(72_000, 2);
+    // The clearing (USD 2,000) is shared by the order's two containers, USD
+    // 1,000 on this one: USD 32,000 + 1,000 over 8,000 KG = 4.125 a KG, and
+    // the 6,000 KG sold are costed at that on the invoice.
+    const batchNow = await prisma.batch.findUniqueOrThrow({ where: { id: batchId } });
+    expect(Number(batchNow.capitalisedCostUsd)).toBeCloseTo(1000, 2);
+    expect(Number(batchNow.landedUnitCostUsd)).toBeCloseTo(4.125, 4);
+    const sold = await prisma.salesInvoiceLine.aggregate({ where: { salesInvoiceId: invoiceId }, _sum: { costTotalUsd: true } });
+    expect(Number(sold._sum.costTotalUsd)).toBeCloseTo(24_750, 1);
+    await expectBooksWhole();
+    await expectSplitWhole();
+
+    // Not below what has been sold, and not more than is still in stock.
+    const tooLow = asForm(order).lines.map((l, i) => (i === 0 ? { ...l, quantity: '5000' } : l));
+    await expect(editApprovedPurchase(asForm(await reload(order), {}, tooLow))).rejects.toThrow(/already been sold/);
+  }, 300_000);
+
+  it('a received container corrected upwards: the missing kilograms join the stock', async () => {
+    const order = await approvedOrder('ICUL/EDIT/3C');
+    const batchId = await receive(order, 0);
+    const up = asForm(order).lines.map((l, i) => (i === 0 ? { ...l, quantity: '10500' } : l));
+    await editApprovedPurchase(asForm(order, {}, up));
+    const batch = await prisma.batch.findUniqueOrThrow({ where: { id: batchId } });
+    expect(Number(batch.receivedQuantityKg)).toBeCloseTo(10_500, 3);
+    expect(Number(batch.availableQuantityKg)).toBeCloseTo(10_500, 3);
+    expect(await owedTo(masters.vendor.id, order.id)).toBeCloseTo(82_000, 2);
+    await expectBooksWhole();
+    await expectSplitWhole();
+  }, 300_000);
+
+  it('still refuses a new coffee on a container already received', async () => {
+    const order = await approvedOrder('ICUL/EDIT/3D');
+    await receive(order, 0);
+    const other = await prisma.coffeeItem.create({ data: { companyId, itemCode: 'EDIT-OTHER', itemName: 'Other coffee', originCountry: 'Uganda' } as never });
+    const lines = asForm(order).lines.map((l, i) => (i === 0 ? { ...l, itemId: other.id } : l));
+    await expect(editApprovedPurchase(asForm(order, {}, lines))).rejects.toThrow(/already been received.*coffee/);
   }, 300_000);
 
   it('changes the quantity on a container still at sea, and the payable follows', async () => {

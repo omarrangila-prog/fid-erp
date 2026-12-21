@@ -658,7 +658,6 @@ export function PurchaseForm({
                           <QuantityInput
                             unit={line.unit}
                             value={line.quantity}
-                            disabled={line.locked}
                             onChange={(e) => updateLine(line.key, { quantity: e.target.value })}
                             placeholder="19200"
                           />
@@ -703,8 +702,8 @@ export function PurchaseForm({
                       */}
                       {line.locked ? (
                         <p className="mt-2 text-[11px] text-ink-subtle">
-                          Received — its coffee, kilograms and numbers are what the warehouse counted, and are corrected on the
-                          goods receipt. The price can still be corrected here; stock and cost of sales follow it.
+                          Received — its coffee and numbers are what the warehouse counted. The quantity and price can still be
+                          corrected here; the stock, the goods receipt, the supplier balance and cost of sales follow.
                         </p>
                       ) : null}
                       <details className="mt-3 rounded-lg border border-line bg-surface-sunken/40 px-3 py-2">

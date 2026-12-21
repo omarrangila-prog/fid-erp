@@ -1,13 +1,13 @@
 import type { Tx } from '@/lib/db';
 import { transaction } from '@/lib/db';
 import { dec, toMoney, toQuantity, toUnitCost, type Decimal } from '@/lib/money';
-import { ACCOUNT_KEYS } from '@/lib/constants';
+import { ACCOUNT_KEYS, type AccountKey } from '@/lib/constants';
 import { BusinessRuleError, NotFoundError } from '@/lib/errors';
 import { postJournalEntry, reverseJournalEntry } from '@/lib/services/accounting';
 import { getCompanyContext } from '@/lib/services/company';
 import { writeAudit } from '@/lib/services/audit';
 import { effectiveLocalRate } from '@/lib/purchase-fx';
-import { lockBatch } from '@/lib/services/inventory';
+import { lockBatch, recordMovement } from '@/lib/services/inventory';
 import { documentSoldKg, refreshRoastedCosts, restateSoldCost } from '@/lib/services/landed-cost';
 import { supplierGrossPayable } from '@/lib/services/tax';
 import { correctedOrderRate, getPurchaseRateLock, lockPaidPortions } from '@/lib/services/purchase-rate-lock';
@@ -329,13 +329,31 @@ export async function editApprovedPurchase(input: EditApprovedOrderInput) {
         !same(computed.batchNumber, existing.batchNumber) ||
         !same(computed.containerNumber, existing.containerNumber);
 
-      if ((itemChanged || kgChanged || identityChanged) && hasMoved(existing.id)) {
-        const what = [itemChanged && 'coffee', kgChanged && 'kilograms', identityChanged && 'lot, batch or container number']
-          .filter(Boolean)
-          .join(', ');
+      if ((itemChanged || identityChanged) && hasMoved(existing.id)) {
+        const what = [itemChanged && 'coffee', identityChanged && 'lot, batch or container number'].filter(Boolean).join(', ');
         throw new BusinessRuleError(
-          `${label} has already been received, so its ${what} cannot change here — they are what the warehouse counted. Correct them on the goods receipt, or take the receipt back first. Prices, rates and every other field can still be corrected.`,
+          `${label} has already been received, so its ${what} cannot change here — they are what the warehouse counted. Take the receipt back first. Kilograms, prices, rates and every other field can still be corrected.`,
         );
+      }
+      if (kgChanged && hasMoved(existing.id)) {
+        // Received coffee entered at the wrong weight (client, 21 Dec): the
+        // stock, the receipt and the books follow the corrected kilograms.
+        await correctReceivedKilograms(tx, {
+          companyId: input.companyId,
+          userId: input.userId,
+          contractId: before.id,
+          reference,
+          rateLocalPerUsd: dec(before.rateLocalPerUsd),
+          batches: batchesOf(existing.id),
+          lineKg: toQuantity(existing.quantityKg),
+          newKg: toQuantity(computed.quantityKg),
+          newBags: computed.bags,
+          label,
+          reason: input.reason ?? null,
+        });
+        changes.push(`${label}: ${toQuantity(existing.quantityKg).toString()} → ${toQuantity(computed.quantityKg).toString()} KG (received; stock corrected)`);
+        booksChange = true;
+        continue;
       }
 
       if (itemChanged) {
@@ -693,6 +711,193 @@ async function restateBatchCosts(
 
   const localMoved = [...byShipment.values()].some((r) => !r.shelfLocal.isZero() || !r.soldLocal.isZero());
   return { shelfUsd: toMoney(shelfUsd), soldUsd: toMoney(soldUsd), localMoved, byShipment };
+}
+
+/**
+ * Correct the kilograms of a container that has already been received.
+ *
+ * The client entered more coffee on a shipment than was loaded, received it,
+ * and could not put it right anywhere. Here the order's kilograms, the
+ * batch, the goods receipt and the warehouse stock all take the corrected
+ * figure together:
+ *
+ *   - the difference leaves (or joins) the warehouse stock as a correction
+ *     of the receipt, so "received" reads the corrected weight;
+ *   - the purchase cost of those kilograms leaves (or joins) stock against
+ *     goods in transit, which the re-posted order has just lowered (or
+ *     raised) by the same amount, so the supplier is owed the corrected
+ *     total and in transit ends at nothing;
+ *   - the order's costs, now spread over fewer (or more) kilograms, change
+ *     the cost of each one: the share on coffee already sold goes to cost of
+ *     sales and onto the invoices that sold it.
+ *
+ * Refused when there is not that much coffee left to take out (it has been
+ * sold, moved on or set aside), when the container was received as several
+ * batches, or when it would fall below what has already been sold.
+ */
+async function correctReceivedKilograms(
+  tx: Tx,
+  params: {
+    companyId: string;
+    userId: string;
+    contractId: string;
+    reference: string;
+    rateLocalPerUsd: Decimal;
+    batches: BatchRow[];
+    lineKg: Decimal;
+    newKg: Decimal;
+    newBags: number;
+    label: string;
+    reason: string | null;
+  },
+) {
+  if (params.batches.length !== 1) {
+    throw new BusinessRuleError(`${params.label} was received as several batches, so its kilograms cannot be corrected here. Take the receipt back first.`);
+  }
+  if (params.newKg.lessThanOrEqualTo(0)) throw new BusinessRuleError(`${params.label}: the quantity must be more than zero.`);
+  const locked = await lockBatch(tx, params.companyId, params.batches[0].id);
+  const batch = await tx.batch.findUniqueOrThrow({
+    where: { id: locked.id },
+    select: {
+      id: true, batchNumber: true, itemId: true, containerId: true, shipmentId: true, orderedQuantityKg: true, receivedQuantityKg: true,
+      soldQuantityKg: true, purchaseCostUsd: true, capitalisedCostUsd: true, unitCostUsd: true, landedUnitCostUsd: true, bagWeightKg: true,
+    },
+  });
+  const orderedKg = dec(batch.orderedQuantityKg);
+  const receivedKg = dec(batch.receivedQuantityKg);
+  const soldKg = dec(batch.soldQuantityKg);
+  const newKg = params.newKg;
+  // Fully received, the warehouse takes the whole correction; part received,
+  // only what would now be more than the whole order.
+  const newReceivedKg = receivedKg.greaterThanOrEqualTo(orderedKg) ? newKg : Decimal_min(receivedKg, newKg);
+  const stockDelta = toQuantity(newReceivedKg.minus(receivedKg));
+  if (newKg.lessThan(soldKg)) {
+    throw new BusinessRuleError(`${params.label}: ${soldKg.toFixed(3)} KG of batch ${batch.batchNumber} has already been sold, so it cannot be less than that.`);
+  }
+
+  // --- the warehouse stock ------------------------------------------------------
+  const receiptLines = await tx.goodsReceiptLine.findMany({
+    where: { batchId: batch.id, goodsReceipt: { status: 'POSTED' } },
+    select: { id: true, quantityKg: true, bags: true, goodsReceipt: { select: { id: true, grnNumber: true, warehouseId: true, receiptDate: true } } },
+    orderBy: { goodsReceipt: { receiptDate: 'desc' } },
+  });
+  const perBagKg = dec(batch.bagWeightKg).greaterThan(0) ? dec(batch.bagWeightKg) : null;
+  const bagsFor = (kg: Decimal) => (perBagKg ? Number(kg.dividedBy(perBagKg).toDecimalPlaces(0)) : 0);
+  if (!stockDelta.isZero()) {
+    const receipt = receiptLines[0];
+    if (!receipt) throw new BusinessRuleError(`${params.label} has no goods receipt to correct.`);
+    const note = `${params.reference}: ${params.label} corrected ${orderedKg.toString()} → ${newKg.toString()} KG${params.reason?.trim() ? ` — ${params.reason.trim()}` : ''}`;
+    const move = async (warehouseId: string, kg: Decimal) =>
+      recordMovement(tx, {
+        companyId: params.companyId,
+        batchId: batch.id,
+        itemId: batch.itemId,
+        warehouseId,
+        containerId: batch.containerId,
+        shipmentId: batch.shipmentId,
+        // A correction of what was received, so "received" reads the new weight.
+        transactionType: 'RECEIPT',
+        quantityKg: kg,
+        bags: bagsFor(kg),
+        unitCost: batch.landedUnitCostUsd,
+        referenceType: 'GOODS_RECEIPT',
+        referenceId: receipt.goodsReceipt.id,
+        transactionDate: new Date(),
+        notes: note,
+        createdById: params.userId,
+      });
+    if (stockDelta.greaterThan(0)) {
+      await move(receipt.goodsReceipt.warehouseId, stockDelta);
+    } else {
+      // Out of the receiving warehouse first, then wherever the rest is.
+      const balances = await tx.inventoryBalance.findMany({ where: { batchId: batch.id, availableKg: { gt: 0 } }, select: { warehouseId: true, availableKg: true } });
+      balances.sort((a, b) => (a.warehouseId === receipt.goodsReceipt.warehouseId ? -1 : b.warehouseId === receipt.goodsReceipt.warehouseId ? 1 : dec(b.availableKg).comparedTo(dec(a.availableKg))));
+      const available = balances.reduce((t, b) => t.plus(dec(b.availableKg)), dec(0));
+      let left = stockDelta.negated();
+      if (available.lessThan(left)) {
+        throw new BusinessRuleError(
+          `${params.label}: only ${available.toFixed(3)} KG of batch ${batch.batchNumber} is still in stock, so ${left.toFixed(3)} KG cannot be taken off. The rest has been sold, moved or set aside — correct those first.`,
+        );
+      }
+      for (const b of balances) {
+        if (left.isZero()) break;
+        const take = Decimal_min(left, dec(b.availableKg));
+        await move(b.warehouseId, take.negated());
+        left = left.minus(take);
+      }
+    }
+    await tx.goodsReceiptLine.update({
+      where: { id: receipt.id },
+      data: { quantityKg: toQuantity(dec(receipt.quantityKg).plus(stockDelta)), bags: Math.max(0, receipt.bags + bagsFor(stockDelta)) },
+    });
+  }
+
+  // --- the batch, the container, the shipment ----------------------------------
+  const unitCostUsd = dec(batch.unitCostUsd);
+  await tx.batch.update({
+    where: { id: batch.id },
+    data: {
+      orderedQuantityKg: newKg,
+      orderedBags: params.newBags,
+      inTransitQuantityKg: Decimal_max(newKg.minus(newReceivedKg), dec(0)),
+      // At the price as it stood: a price corrected in the same save moves after.
+      purchaseCostUsd: toMoney(newKg.times(unitCostUsd)),
+      landedUnitCostUsd: toUnitCost(toMoney(newKg.times(unitCostUsd)).plus(dec(batch.capitalisedCostUsd)).dividedBy(newKg)),
+    },
+  });
+  if (batch.shipmentId) {
+    const box = await tx.batch.findMany({ where: { shipmentId: batch.shipmentId, status: 'ACTIVE' }, select: { orderedQuantityKg: true, orderedBags: true } });
+    const boxKg = toQuantity(box.reduce((t, r) => t.plus(dec(r.orderedQuantityKg)), dec(0)));
+    const boxBags = box.reduce((t, r) => t + r.orderedBags, 0);
+    await tx.shipment.update({ where: { id: batch.shipmentId }, data: { quantityKg: boxKg, bags: boxBags } });
+    if (batch.containerId) await tx.container.update({ where: { id: batch.containerId }, data: { netWeightKg: boxKg, bags: boxBags } });
+  }
+
+  // --- the books ------------------------------------------------------------------
+  // The purchase cost of the kilograms taken off (or added) leaves stock
+  // against transit; the order's costs re-spread over the new weight move the
+  // sold share between stock and cost of sales.
+  const movedUsd = toMoney(stockDelta.abs().times(unitCostUsd));
+  const capitalised = dec(batch.capitalisedCostUsd);
+  const soldShareUsd = soldKg.greaterThan(0) && capitalised.greaterThan(0)
+    ? toMoney(soldKg.times(capitalised.dividedBy(newKg).minus(capitalised.dividedBy(orderedKg))))
+    : dec(0);
+  const lines: Parameters<typeof postJournalEntry>[1]['lines'] = [];
+  const tag = { purchaseContractId: params.contractId, shipmentId: batch.shipmentId, batchId: batch.id, itemId: batch.itemId };
+  const add = (accountKey: AccountKey, signedUsd: Decimal, description: string) => {
+    if (signedUsd.isZero()) return;
+    lines.push({ accountKey, direction: signedUsd.isPositive() ? 'DEBIT' : 'CREDIT', currency: 'USD', amount: signedUsd.abs(), rateToUsd: '1', description, ...tag });
+  };
+  const sign = stockDelta.isNegative() ? -1 : 1;
+  add(ACCOUNT_KEYS.INVENTORY, movedUsd.times(sign), sign < 0 ? 'Kilograms entered in excess taken out of stock' : 'Kilograms missing from the receipt added to stock');
+  add(ACCOUNT_KEYS.INVENTORY_IN_TRANSIT, movedUsd.times(-sign), 'Order corrected to the same weight');
+  add(ACCOUNT_KEYS.COST_OF_GOODS_SOLD, soldShareUsd, 'Order costs re-spread over the corrected weight: coffee already sold');
+  add(ACCOUNT_KEYS.INVENTORY, soldShareUsd.negated(), 'Order costs re-spread over the corrected weight');
+  if (lines.length > 0) {
+    const company = await getCompanyContext(tx, params.companyId);
+    await postJournalEntry(tx, {
+      companyId: params.companyId,
+      entryDate: new Date(),
+      description: `${params.reference}: ${params.label} corrected ${orderedKg.toString()} → ${newKg.toString()} KG — stock and cost follow`,
+      sourceType: 'INVENTORY_ADJUSTMENT',
+      sourceId: `received-kg:${batch.id}:${Date.now()}`,
+      createdById: params.userId,
+      localCurrency: company.localCurrency,
+      rateLocalPerUsd: params.rateLocalPerUsd,
+      lines,
+    });
+  }
+  if (!soldShareUsd.isZero()) await restateSoldCost(tx, { companyId: params.companyId, batchId: batch.id, trueUpUsd: soldShareUsd });
+
+  await writeAudit(tx, {
+    companyId: params.companyId,
+    userId: params.userId,
+    action: 'RECEIVED_KG_CORRECTED',
+    entityType: 'Batch',
+    entityId: batch.id,
+    before: { orderedKg: orderedKg.toString(), receivedKg: receivedKg.toString(), batch: batch.batchNumber },
+    after: { orderedKg: newKg.toString(), receivedKg: newReceivedKg.toString(), stockMovedKg: stockDelta.toString(), costMovedUsd: movedUsd.toString(), soldShareUsd: soldShareUsd.toString(), reason: params.reason },
+  });
 }
 
 const Decimal_min = (a: Decimal, b: Decimal) => (a.lessThan(b) ? a : b);

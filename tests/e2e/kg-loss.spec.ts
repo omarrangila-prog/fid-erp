@@ -158,11 +158,11 @@ test('a partly sold, then fully cleared shipment reads the same on its page, the
   await page.goto('/reports/profit-loss?from=2000-01-01', { waitUntil: 'domcontentloaded' });
   const fees = page.getByRole('button', { name: /^Shipment fees — coffee sold and lost$/ });
   await fees.click({ timeout: 60_000 });
-  await expect(page.locator('main table tr', { hasText: 'E2E-PO-MA-1' }).first()).toContainText(used);
+  await expect(page.locator('main table tr', { hasText: 'E2E-PO-MA-1' }).filter({ hasText: /MAD/ }).first()).toContainText(used);
   await expect(page.getByRole('main')).not.toContainText(/difference between the books/i);
   await page.screenshot({ path: 'test-results/evidence/cleared-company-pnl.png', fullPage: true });
   await page.goto('/reports/profit-loss/shipments?from=2000-01-01', { waitUntil: 'domcontentloaded' });
-  await expect(page.locator('main table tr', { hasText: 'E2E-PO-MA-1' }).first()).toContainText(used, { timeout: 60_000 });
+  await expect(page.locator('main table tr', { hasText: 'E2E-PO-MA-1' }).filter({ hasText: /MAD/ }).first()).toContainText(used, { timeout: 60_000 });
   await expect(page.getByRole('main')).not.toContainText(/difference between the books/i);
   console.log(`cleared: fees on the P&L = ${used}, the shipment's whole fees`);
 
