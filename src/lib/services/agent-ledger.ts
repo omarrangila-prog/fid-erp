@@ -5,7 +5,8 @@ import { Decimal, dec, toMoney, toRate, convertToUsd, convertFromUsd } from '@/l
 import { ACCOUNT_KEYS, DOC_TYPES } from '@/lib/constants';
 import { BusinessRuleError, NotFoundError } from '@/lib/errors';
 import { nextReference } from '@/lib/services/numbering';
-import { postJournalEntry, type JournalLineInput } from '@/lib/services/accounting';
+import { postJournalEntry, reverseJournalEntry, type JournalLineInput } from '@/lib/services/accounting';
+import { assertPeriodOpen } from '@/lib/services/period';
 import { getCompanyContext } from '@/lib/services/company';
 import { formatMoney } from '@/lib/format';
 import { getRate, getLocalRateForPosting } from '@/lib/services/exchange-rate';
@@ -54,6 +55,8 @@ export type AgentSettlementInput = {
   notes?: string | null;
   /** The unpaid cost this settles, when settled from the cost itself. */
   expenseId?: string | null;
+  /** Correcting a settlement: the draft being rewritten, which keeps its number. */
+  existingId?: string | null;
 };
 
 /** What an agent owes the company, and what the company owes the agent. */
@@ -209,6 +212,26 @@ export async function createAgentSettlement(input: AgentSettlementInput, userId:
         localCurrency,
         amount,
         rateToUsd,
+      });
+    }
+
+    if (input.existingId) {
+      const draft = await tx.agentSettlement.findFirst({ where: { id: input.existingId, companyId: input.companyId, agentId: input.agentId, direction: input.direction, status: 'DRAFT' }, select: { id: true } });
+      if (!draft) throw new NotFoundError('Draft agent settlement');
+      return tx.agentSettlement.update({
+        where: { id: draft.id },
+        data: {
+          settlementDate: input.settlementDate,
+          cashBankAccountId: offset ? null : input.cashBankAccountId,
+          currency,
+          amount,
+          rateToUsd,
+          amountUsd,
+          rateLocalPerUsd,
+          amountLocal,
+          reference: input.reference ?? null,
+          notes: input.notes ?? null,
+        },
       });
     }
 
@@ -408,6 +431,61 @@ export async function postAgentSettlement(params: { id: string; companyId: strin
 
     return posted;
   });
+}
+
+/**
+ * Correct a posted agent settlement (client, 21 Dec: everything editable):
+ * date, amount, account, rate, reference and notes, under the same number.
+ * Its entry is taken back on its own date, the figures rewritten, and the
+ * settlement posted again — every check of a new one applies.
+ */
+export async function editAgentSettlement(params: {
+  id: string;
+  companyId: string;
+  userId: string;
+  settlementDate: Date;
+  cashBankAccountId?: string | null;
+  currency: string;
+  amount: string | number;
+  rateToUsd: string | number;
+  rateLocalPerUsd: string | number;
+  reference?: string | null;
+  notes?: string | null;
+}) {
+  return transaction(async (tx) => {
+    const settlement = await tx.agentSettlement.findFirst({ where: { id: params.id, companyId: params.companyId } });
+    if (!settlement) throw new NotFoundError('Agent settlement');
+    if (settlement.status !== 'POSTED') throw new BusinessRuleError(`${settlement.settlementNumber} is ${settlement.status.toLowerCase()}, not posted.`);
+    const entry = await tx.journalEntry.findFirst({
+      where: { companyId: params.companyId, sourceType: 'AGENT_SETTLEMENT', sourceId: settlement.id, status: 'POSTED', isReversal: false, reversedBy: { is: null } },
+      orderBy: { sourceSeq: 'desc' },
+      select: { id: true, entryDate: true },
+    });
+    if (entry) {
+      await assertPeriodOpen(tx, params.companyId, entry.entryDate);
+      await reverseJournalEntry(tx, { companyId: params.companyId, sourceType: 'AGENT_SETTLEMENT', sourceId: settlement.id, entryId: entry.id, createdById: params.userId, entryDate: entry.entryDate, reason: 'Settlement corrected' });
+    }
+    await tx.agentSettlement.update({ where: { id: settlement.id }, data: { status: 'DRAFT' } });
+    await createAgentSettlement(
+      {
+        companyId: params.companyId,
+        agentId: settlement.agentId,
+        direction: settlement.direction,
+        settlementDate: params.settlementDate,
+        cashBankAccountId: params.cashBankAccountId,
+        currency: params.currency,
+        amount: params.amount,
+        rateToUsd: params.rateToUsd,
+        rateLocalPerUsd: params.rateLocalPerUsd,
+        reference: params.reference,
+        notes: params.notes,
+        expenseId: settlement.expenseId,
+        existingId: settlement.id,
+      },
+      params.userId,
+    );
+    return postAgentSettlement({ id: settlement.id, companyId: params.companyId, userId: params.userId });
+  }, 60_000);
 }
 
 /** One agent's two balances, straight from the ledger. */

@@ -5,7 +5,7 @@ import { createGoodsReceipt, postGoodsReceipt } from '@/lib/services/goods-recei
 import { createSalesInvoice, postSalesInvoice } from '@/lib/services/sales';
 import { createReceipt, postReceipt, getInvoiceOutstanding } from '@/lib/services/receipt';
 import { changeChequeStatus, editChequeDetails } from '@/lib/services/cheque';
-import { createAgentSettlement, postAgentSettlement, getAgentPositions } from '@/lib/services/agent-ledger';
+import { createAgentSettlement, postAgentSettlement, getAgentPositions, editAgentSettlement } from '@/lib/services/agent-ledger';
 import { getCashBankBalance } from '@/lib/services/accounting';
 import { reconcile } from '@/lib/services/reconciliation';
 import { transaction } from '@/lib/db';
@@ -260,6 +260,18 @@ describe('the agent hands the money over', () => {
     const positions = await getAgentPositions(companyId);
     const ridwan = positions.find((p) => p.agentId === agentId)!;
     expect(Number(ridwan.holdingUsd)).toBeCloseTo(0, 2);
+
+    // Corrected (client, 21 Dec): only 100,000 was handed over; same number, books follow.
+    const fixed = await editAgentSettlement({ id: settlement.id, companyId, userId: ctx.admin.id, settlementDate: utcDate('2026-04-02'), cashBankAccountId: cash.id, currency: 'MAD', amount: '100000', rateToUsd: '9.85', rateLocalPerUsd: '9.85' });
+    expect(fixed.settlementNumber).toBe(settlement.settlementNumber);
+    expect(fixed.status).toBe('POSTED');
+    expect((await cashBalance()).toString()).toBe('150000');
+    expect(Number(await control('AGENT_CLEARING'))).toBeCloseTo(50_000 / 9.85, 2);
+    // More than he holds is refused, as on a new settlement.
+    await expect(editAgentSettlement({ id: settlement.id, companyId, userId: ctx.admin.id, settlementDate: utcDate('2026-04-02'), cashBankAccountId: cash.id, currency: 'MAD', amount: '150001', rateToUsd: '9.85', rateLocalPerUsd: '9.85' })).rejects.toThrow();
+    await editAgentSettlement({ id: settlement.id, companyId, userId: ctx.admin.id, settlementDate: utcDate('2026-04-01'), cashBankAccountId: cash.id, currency: 'MAD', amount: '150000', rateToUsd: '9.85', rateLocalPerUsd: '9.85' });
+    expect((await cashBalance()).toString()).toBe('200000');
+    expect(Number(await control('AGENT_CLEARING'))).toBeCloseTo(0, 2);
   }, 300_000);
 });
 

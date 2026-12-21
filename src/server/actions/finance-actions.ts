@@ -40,6 +40,7 @@ import {
   postAgentSettlement,
   recordAgentHandover,
   offsetAgentBalances,
+  editAgentSettlement,
 } from '@/lib/services/agent-ledger';
 import { postRevaluation } from '@/lib/services/revaluation';
 import { deletePostedEntry } from '@/lib/services/document-lifecycle';
@@ -601,6 +602,25 @@ export async function changeChequeStatusAction(chequeId: string, payload: string
 
     revalidateAll([...paths.cheques, `/finance/cheques/${chequeId}`]);
     return { ok: true, id: chequeId, message: `Cheque marked ${input.toStatus.toLowerCase()}.` };
+  } catch (error) {
+    return toState(error);
+  }
+}
+
+/** Correct a posted agent settlement under its own number (client, 21 Dec). */
+export async function editAgentSettlementAction(
+  id: string,
+  input: { settlementDate: string; cashBankAccountId?: string | null; currency: string; amount: string; rateToUsd: string; rateLocalPerUsd: string; reference?: string | null; notes?: string | null },
+): Promise<DocFormState> {
+  try {
+    const user = await requirePermission(PERMISSIONS.ACCOUNTING_POST);
+    const settlementDate = calendarDay(input.settlementDate);
+    if (!settlementDate) return { ok: false, error: 'Enter a valid date.' };
+    const saved = await editAgentSettlement({ id, companyId: user.activeCompany.id, userId: user.id, settlementDate, cashBankAccountId: input.cashBankAccountId || null, currency: input.currency, amount: input.amount, rateToUsd: input.rateToUsd, rateLocalPerUsd: input.rateLocalPerUsd, reference: input.reference, notes: input.notes });
+    revalidateAll(paths.receipts);
+    revalidatePath('/agents', 'layout');
+    revalidatePath('/reports', 'layout');
+    return { ok: true, id: saved.id, message: `${saved.settlementNumber} corrected.` };
   } catch (error) {
     return toState(error);
   }

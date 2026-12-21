@@ -74,6 +74,12 @@ export function journalSourceEditHref(
       return sourceId ? `/finance/payments/${sourceId}/edit` : null;
     case 'MANUAL':
       return options?.journalEntryId ? `/accounting/journal/${options.journalEntryId}/edit` : null;
+    case 'AGENT_SETTLEMENT':
+      return sourceId ? `/agents/settlements/${sourceId}/edit` : null;
+    case 'SAMPLE':
+      return sourceId ? `/sales/samples/${sourceId}/edit` : null;
+    case 'ROASTING':
+      return sourceId ? `/roasting/${sourceId.split(':')[0]}/edit` : null;
     default:
       return sourceId ? journalSourceHref(sourceType, sourceId) : null;
   }
