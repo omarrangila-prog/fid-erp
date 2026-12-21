@@ -10,6 +10,8 @@ import { DetailRow } from '@/components/shared/stat-card';
 import { DocumentJournal } from '@/components/shared/document-journal';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Pencil } from 'lucide-react';
 import { SampleDeleteButton } from '@/app/(app)/sales/samples/[id]/sample-actions';
 
 export const metadata: Metadata = { title: 'Sample' };
@@ -30,7 +32,21 @@ export default async function SamplePage({ params }: { params: Promise<{ id: str
         title={s.sampleNumber}
         description={`Sample to ${s.customerName}`}
         breadcrumbs={[{ label: 'Sales', href: '/sales' }, { label: 'Sampling Expense', href: '/sales/samples' }, { label: s.sampleNumber }]}
-        actions={posted && can(user, PERMISSIONS.SALES_DELETE) ? <SampleDeleteButton id={s.id} sampleNumber={s.sampleNumber} /> : null}
+        actions={
+          posted ? (
+            <div className="flex gap-2">
+              {can(user, PERMISSIONS.SALES_EDIT) ? (
+                <Button asChild variant="outline">
+                  <Link href={`/sales/samples/${s.id}/edit`} data-testid="sample-edit">
+                    <Pencil />
+                    Edit
+                  </Link>
+                </Button>
+              ) : null}
+              {can(user, PERMISSIONS.SALES_DELETE) ? <SampleDeleteButton id={s.id} sampleNumber={s.sampleNumber} /> : null}
+            </div>
+          ) : null
+        }
       />
       <Card>
         <CardContent className="pt-4">

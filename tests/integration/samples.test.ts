@@ -3,7 +3,7 @@ import { prisma, resetDatabase, getContext, createMasters, getCashAccount, utcDa
 import { createPurchaseContract, postPurchaseContract } from '@/lib/services/purchase';
 import { createExpense, postExpense } from '@/lib/services/expense';
 import { computeInventorySplit, restateInventorySplit } from '@/lib/services/inventory-split';
-import { recordSample, reverseSample, listSamples } from '@/lib/services/samples';
+import { recordSample, reverseSample, listSamples, editSample } from '@/lib/services/samples';
 import { getBatchCostings } from '@/lib/services/landed-cost';
 import { getOrderSalesProgress } from '@/lib/services/profitability';
 import { getProfitAndLoss } from '@/lib/services/reports';
@@ -137,6 +137,24 @@ describe('Sampling Expense', () => {
     expect((await balanceOf(ACCOUNT_KEYS.SAMPLING_EXPENSE)).toFixed(2)).toBe('180.00');
     const [row] = await listSamples({ companyId, id: sampleId });
     expect(row.costLocal.toFixed(2)).toBe('180.00');
+  });
+
+  it('correcting the sample (client, 21 Dec) keeps its number; stock and books follow', async () => {
+    const saved = await editSample({ id: sampleId, companyId, userId, customerId, warehouseId, batchId, sampleDate: utcDate('2026-08-06'), quantityKg: '5', receivedAmount: '0', notes: 'Free after all', reason: 'Wrong KG' });
+    expect(saved.id).toBe(sampleId);
+    expect(saved.sampleNumber).toMatch(/SMP-000001$/);
+    expect((await onHand()).toFixed(3)).toBe('995.000');
+    await inStep();
+    expect((await balanceOf(ACCOUNT_KEYS.SAMPLING_EXPENSE)).toFixed(2)).toBe('300.00');
+    expect((await balanceOf(ACCOUNT_KEYS.SAMPLE_RECEIPTS)).toFixed(2)).toBe('0.00');
+    const [row] = await listSamples({ companyId, id: sampleId });
+    expect(row.status).toBe('POSTED');
+    expect(row.quantityKg.toFixed(3)).toBe('5.000');
+    expect(await prisma.sampleIssue.count({ where: { companyId } })).toBe(1);
+    await expect(editSample({ id: sampleId, companyId, userId, customerId, warehouseId, batchId, sampleDate: utcDate('2026-08-06'), quantityKg: '1000.5' })).rejects.toThrow();
+    expect((await onHand()).toFixed(3)).toBe('995.000');
+    const rec = await reconcile(companyId);
+    expect(rec.checks.filter((c) => !c.passed).map((c) => c.label)).toEqual([]);
   });
 
   it('deleting the sample puts the KG back and reverses the entry', async () => {

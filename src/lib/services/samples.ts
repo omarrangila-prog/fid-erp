@@ -48,6 +48,8 @@ export type SampleInput = {
   /** Where that money went. Needed when anything was received. */
   cashBankAccountId?: string | null;
   notes?: string | null;
+  /** Correcting a sample: the one being corrected, which keeps its number. */
+  existingId?: string | null;
 };
 
 async function ensureSampleAccounts(tx: Tx, companyId: string) {
@@ -114,30 +116,31 @@ export async function recordSample(input: SampleInput) {
     const rate = local === 'USD' ? dec(1) : costUsd.greaterThan(0) ? costLocal.dividedBy(costUsd) : dec(1);
     const receivedUsd = local === 'USD' ? received : toMoney(received.dividedBy(rate));
 
-    const sampleNumber = await nextReference(tx, { companyId: input.companyId, docType: DOC_TYPES.SAMPLE });
-    const row = await tx.sampleIssue.create({
-      data: {
-        companyId: input.companyId,
-        sampleNumber,
-        status: 'POSTED',
-        sampleDate: input.sampleDate,
-        customerId: customer.id,
-        warehouseId: warehouse.id,
-        batchId: batch.id,
-        itemId: batch.itemId,
-        purchaseContractId: batch.purchaseContractId,
-        quantityKg,
-        costPerKgLocal,
-        costPerKgUsd,
-        costLocal,
-        costUsd,
-        receivedAmount: received,
-        receivedUsd,
-        cashBankAccountId,
-        notes: input.notes?.trim() || null,
-        createdById: input.userId,
-      },
-    });
+    // A correction keeps the sample's number; a new sample takes the next one.
+    const existing = input.existingId ? await tx.sampleIssue.findFirst({ where: { id: input.existingId, companyId: input.companyId }, select: { id: true, sampleNumber: true } }) : null;
+    if (input.existingId && !existing) throw new NotFoundError('Sample');
+    const sampleNumber = existing?.sampleNumber ?? (await nextReference(tx, { companyId: input.companyId, docType: DOC_TYPES.SAMPLE }));
+    const fields = {
+      status: 'POSTED' as const,
+      sampleDate: input.sampleDate,
+      customerId: customer.id,
+      warehouseId: warehouse.id,
+      batchId: batch.id,
+      itemId: batch.itemId,
+      purchaseContractId: batch.purchaseContractId,
+      quantityKg,
+      costPerKgLocal,
+      costPerKgUsd,
+      costLocal,
+      costUsd,
+      receivedAmount: received,
+      receivedUsd,
+      cashBankAccountId,
+      notes: input.notes?.trim() || null,
+    };
+    const row = existing
+      ? await tx.sampleIssue.update({ where: { id: existing.id }, data: { ...fields, reversedAt: null, reversalReason: null } })
+      : await tx.sampleIssue.create({ data: { companyId: input.companyId, sampleNumber, ...fields, createdById: input.userId } });
 
     await recordMovement(tx, {
       companyId: input.companyId,
@@ -263,6 +266,24 @@ export async function reverseSampleIn(tx: Tx, params: { id: string; companyId: s
 
 export async function reverseSample(params: { id: string; companyId: string; userId: string; reason: string }) {
   return transaction((tx) => reverseSampleIn(tx, params), 60_000);
+}
+
+/**
+ * Correct a sample (client, 21 Dec: everything editable): customer, date,
+ * warehouse, batch, KG, amount received and account. The sample is taken
+ * back — KG to the batch, entry mirrored — and posted again as corrected,
+ * under the same number.
+ */
+export async function editSample(input: SampleInput & { id: string; reason?: string | null }) {
+  return transaction(async (tx) => {
+    const sample = await tx.sampleIssue.findFirst({ where: { id: input.id, companyId: input.companyId }, select: { status: true, sampleNumber: true } });
+    if (!sample) throw new NotFoundError('Sample');
+    if (sample.status !== 'POSTED') throw new BusinessRuleError(`Sample ${sample.sampleNumber} has been deleted.`);
+    await reverseSampleIn(tx, { id: input.id, companyId: input.companyId, userId: input.userId, reason: input.reason?.trim() || 'Corrected' });
+    const saved = await recordSample({ ...input, existingId: input.id });
+    await writeAudit(tx, { companyId: input.companyId, userId: input.userId, action: 'SAMPLE_EDITED', entityType: 'SampleIssue', entityId: input.id, after: { reason: input.reason?.trim() || null } });
+    return saved;
+  }, 60_000);
 }
 
 export type SampleRow = {

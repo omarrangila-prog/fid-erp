@@ -11,7 +11,7 @@ import { Combobox, type ComboOption } from '@/components/ui/combobox';
 import { Card, CardContent } from '@/components/ui/card';
 import { useClientKey } from '@/lib/use-client-key';
 import { AddCustomer } from '@/app/(app)/sales/add-customer';
-import { recordSampleAction } from '@/server/actions/sample-actions';
+import { editSampleAction, recordSampleAction } from '@/server/actions/sample-actions';
 
 export type SampleStockChoice = ComboOption & {
   batchId: string;
@@ -30,6 +30,20 @@ const validAmount = (v: string) => /^\d+(\.\d{1,2})?$/.test(v.trim());
 // A preview only; the server works in decimals.
 const preview = (kg: string, perKg: string) => (Math.round(Number(kg) * 1000) * Math.round(Number(perKg) * 1e8)) / 1e11;
 
+/** A sample being corrected: its figures as saved. */
+export type SampleEdit = {
+  id: string;
+  customerId: string;
+  date: string;
+  warehouseId: string;
+  form: 'GREEN' | 'ROASTED';
+  choice: string;
+  kg: string;
+  received: string;
+  accountId: string;
+  notes: string;
+};
+
 export function SampleForm({
   stock,
   customers: initialCustomers,
@@ -37,6 +51,7 @@ export function SampleForm({
   today,
   currency,
   canCreateCustomer,
+  edit,
 }: {
   stock: SampleStockChoice[];
   customers: ComboOption[];
@@ -44,22 +59,23 @@ export function SampleForm({
   today: string;
   currency: string;
   canCreateCustomer: boolean;
+  edit?: SampleEdit;
 }) {
   const router = useRouter();
   const clientKey = useClientKey();
   const warehouses = React.useMemo(() => [...new Map(stock.map((s) => [s.warehouseId, s.warehouseName])).entries()], [stock]);
   const [customers, setCustomers] = React.useState(initialCustomers);
-  const [customerId, setCustomerId] = React.useState<string | null>(null);
+  const [customerId, setCustomerId] = React.useState<string | null>(edit?.customerId ?? null);
   const [addOpen, setAddOpen] = React.useState(false);
   const [addName, setAddName] = React.useState('');
-  const [date, setDate] = React.useState(today);
-  const [warehouseId, setWarehouseId] = React.useState(warehouses.length === 1 ? warehouses[0][0] : '');
-  const [form, setForm] = React.useState<'GREEN' | 'ROASTED'>('GREEN');
-  const [choice, setChoice] = React.useState<string | null>(null);
-  const [kg, setKg] = React.useState('');
-  const [received, setReceived] = React.useState('0');
-  const [accountId, setAccountId] = React.useState(cashAccounts.length === 1 ? cashAccounts[0].id : '');
-  const [notes, setNotes] = React.useState('');
+  const [date, setDate] = React.useState(edit?.date ?? today);
+  const [warehouseId, setWarehouseId] = React.useState(edit?.warehouseId ?? (warehouses.length === 1 ? warehouses[0][0] : ''));
+  const [form, setForm] = React.useState<'GREEN' | 'ROASTED'>(edit?.form ?? 'GREEN');
+  const [choice, setChoice] = React.useState<string | null>(edit?.choice ?? null);
+  const [kg, setKg] = React.useState(edit?.kg ?? '');
+  const [received, setReceived] = React.useState(edit?.received ?? '0');
+  const [accountId, setAccountId] = React.useState(edit?.accountId || (cashAccounts.length === 1 ? cashAccounts[0].id : ''));
+  const [notes, setNotes] = React.useState(edit?.notes ?? '');
   const [saved, setSaved] = React.useState(false);
   const [pending, startTransition] = React.useTransition();
 
@@ -81,8 +97,7 @@ export function SampleForm({
   const submit = () => {
     if (!ready || !picked || !customerId) return;
     startTransition(async () => {
-      const result = await recordSampleAction({
-        clientKey: clientKey(),
+      const fields = {
         customerId,
         warehouseId: picked.warehouseId,
         batchId: picked.batchId,
@@ -91,7 +106,8 @@ export function SampleForm({
         receivedAmount: received.trim() || '0',
         cashBankAccountId: paid ? accountId : null,
         notes: notes.trim() || null,
-      });
+      };
+      const result = edit ? await editSampleAction(edit.id, fields) : await recordSampleAction({ ...fields, clientKey: clientKey() });
       if (!result.ok) {
         toast.error(result.error);
         return;
@@ -267,7 +283,7 @@ export function SampleForm({
         <div className="flex justify-end">
           <Button type="button" onClick={submit} disabled={!ready || pending} loading={pending || saved} data-testid="sample-post">
             <Gift />
-            Post sample
+            {edit ? 'Save correction' : 'Post sample'}
           </Button>
         </div>
       </CardContent>

@@ -8,7 +8,7 @@ import { prisma } from '@/lib/db';
 import { PERMISSIONS } from '@/lib/constants';
 import { calendarDay } from '@/lib/validation/common';
 import { ValidationError } from '@/lib/errors';
-import { recordSample, reverseSample } from '@/lib/services/samples';
+import { editSample, recordSample, reverseSample } from '@/lib/services/samples';
 import { onceForKey } from '@/lib/services/idempotency';
 import { scheduleInventorySplit } from '@/server/inventory-split-hook';
 import { fail, ok, type ActionResult } from '@/server/actions/action-utils';
@@ -77,6 +77,36 @@ export async function recordSampleAction(input: z.input<typeof recordSchema>): P
     if (!created) return ok({ id: existingId, message: 'Already recorded — this sample is in the records once.' });
     scheduleInventorySplit(user, 'sample');
     return ok({ id: created.id, message: `${created.sampleNumber} posted: ${Number(created.quantityKg).toFixed(2)} KG out of stock, cost charged to Sampling Expense.` });
+  } catch (error) {
+    return fail(error);
+  }
+}
+
+/** Correct a sample: taken back and posted again as corrected, under the same number. */
+export async function editSampleAction(id: string, input: z.input<typeof recordSchema>): Promise<ActionResult<{ id: string; message: string }>> {
+  try {
+    const user = await requirePermission(PERMISSIONS.SALES_EDIT);
+    const parsed = recordSchema.safeParse(input);
+    if (!parsed.success) throw new ValidationError(parsed.error.issues[0]?.message ?? 'Check the sample details.');
+    const data = parsed.data;
+    const before = await prisma.sampleIssue.findFirst({ where: { id, companyId: user.activeCompany.id }, select: { warehouseId: true } });
+    assertWarehousesInScope(user, before ? [before.warehouseId, data.warehouseId] : [data.warehouseId]);
+    const saved = await editSample({
+      id,
+      companyId: user.activeCompany.id,
+      userId: user.id,
+      customerId: data.customerId,
+      warehouseId: data.warehouseId,
+      batchId: data.batchId,
+      sampleDate: data.sampleDate,
+      quantityKg: data.quantityKg,
+      receivedAmount: data.receivedAmount,
+      cashBankAccountId: data.cashBankAccountId || null,
+      notes: data.notes,
+    });
+    scheduleInventorySplit(user, 'sample-edit');
+    refresh();
+    return ok({ id: saved.id, message: `${saved.sampleNumber} corrected: ${Number(saved.quantityKg).toFixed(2)} KG, entry posted again.` });
   } catch (error) {
     return fail(error);
   }
