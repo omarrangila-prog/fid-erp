@@ -8,7 +8,7 @@ import { prisma } from '@/lib/db';
 import { PERMISSIONS } from '@/lib/constants';
 import { calendarDay } from '@/lib/validation/common';
 import { ForbiddenError, ValidationError } from '@/lib/errors';
-import { cancelRoasting, completeRoasting, sendToRoaster, undoRoastingCompletion, deleteRoasting } from '@/lib/services/roasting';
+import { cancelRoasting, completeRoasting, sendToRoaster, undoRoastingCompletion, deleteRoasting, editRoastingCompletion, editRoastingDispatch } from '@/lib/services/roasting';
 import { scheduleInventorySplit } from '@/server/inventory-split-hook';
 import { onceForKey } from '@/lib/services/idempotency';
 import { fail, ok, type ActionResult } from '@/server/actions/action-utils';
@@ -178,6 +178,47 @@ export async function undoRoastingCompletionAction(id: string, reason: string): 
     scheduleInventorySplit(user, 'roasting-undone');
     refresh(id);
     return ok({ message: `${saved.roastingNumber}: completion undone. The batch is back at the roaster, to be completed again.` });
+  } catch (error) {
+    return fail(error);
+  }
+}
+
+const editSendSchema = sendSchema.extend({ id: z.string().min(1), reason: z.string().trim().max(300).optional().nullable() });
+const editCompleteSchema = completeSchema.extend({ reason: z.string().trim().max(300).optional().nullable() });
+
+/** Correct a roasting still at the roaster: batch, warehouse, KG, date, roaster, notes. */
+export async function editRoastingDispatchAction(input: z.input<typeof editSendSchema>): Promise<ActionResult<{ id: string; message: string }>> {
+  try {
+    const user = await requirePermission(PERMISSIONS.INVENTORY_ADJUST);
+    const data = parse(editSendSchema, input);
+    const row = await prisma.roastingBatch.findFirst({ where: { id: data.id, companyId: user.activeCompany.id }, select: { warehouseId: true } });
+    if (row) assertWarehousesInScope(user, [row.warehouseId, data.warehouseId]);
+    const saved = await editRoastingDispatch({ ...data, companyId: user.activeCompany.id, userId: user.id });
+    scheduleInventorySplit(user, 'roasting-edited');
+    refresh(saved.id);
+    return ok({ id: saved.id, message: `${saved.roastingNumber} corrected: ${Number(saved.inputKg).toFixed(2)} KG at the roaster.` });
+  } catch (error) {
+    return fail(error);
+  }
+}
+
+/** Correct a completed roasting: date, loss, roaster and bill, while its roasted coffee is untouched. */
+export async function editRoastingCompletionAction(input: z.input<typeof editCompleteSchema>): Promise<ActionResult<{ id: string; message: string }>> {
+  try {
+    const user = await requirePermission(PERMISSIONS.INVENTORY_ADJUST);
+    const data = parse(editCompleteSchema, input);
+    if (data.charges.length > 0 && !(can(user, PERMISSIONS.EXPENSES_CREATE) && can(user, PERMISSIONS.EXPENSES_POST))) {
+      throw new ForbiddenError('Entering the roasting bill posts an expense, which you do not have permission to do.');
+    }
+    const row = await prisma.roastingBatch.findFirst({ where: { id: data.id, companyId: user.activeCompany.id }, select: { warehouseId: true } });
+    if (row) assertWarehousesInScope(user, [row.warehouseId, data.warehouseId]);
+    const saved = await editRoastingCompletion({ ...data, companyId: user.activeCompany.id, userId: user.id });
+    scheduleInventorySplit(user, 'roasting-completion-edited');
+    refresh(saved.id);
+    return ok({
+      id: saved.id,
+      message: `${saved.roastingNumber} corrected: ${Number(saved.outputKg).toFixed(2)} KG roasted coffee at ${Number(saved.roastedCostPerKgLocal).toFixed(2)} per KG.`,
+    });
   } catch (error) {
     return fail(error);
   }

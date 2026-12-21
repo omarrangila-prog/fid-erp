@@ -12,7 +12,7 @@ import { MasterSelect } from '@/components/shared/master-select';
 import { roasterCreateSpec } from '@/components/shared/master-specs';
 import { useClientKey } from '@/lib/use-client-key';
 import { Card, CardContent } from '@/components/ui/card';
-import { sendToRoasterAction } from '@/server/actions/roasting-actions';
+import { editRoastingDispatchAction, sendToRoasterAction } from '@/server/actions/roasting-actions';
 
 export type RoastableChoice = ComboOption & {
   batchId: string;
@@ -29,16 +29,33 @@ const validKg = (v: string) => /^\d+(\.\d{1,3})?$/.test(v.trim()) && Number(v) >
 // A preview only, in whole grams × cost in 1e-8 units; the server works in decimals.
 const preview = (kg: string, perKg: string) => (Math.round(Number(kg) * 1000) * Math.round(Number(perKg) * 1e8)) / 1e11;
 
-export function SendToRoasterForm({ stock, vendors, today, currency, canCreateRoaster }: { stock: RoastableChoice[]; vendors: ComboOption[]; today: string; currency: string; canCreateRoaster: boolean }) {
+/** A roasting still at the roaster, as saved, to correct it. */
+export type DispatchInitial = { id: string; choice: string; kg: string; date: string; vendorId: string | null; notes: string };
+
+export function SendToRoasterForm({
+  stock,
+  vendors,
+  today,
+  currency,
+  canCreateRoaster,
+  edit,
+}: {
+  stock: RoastableChoice[];
+  vendors: ComboOption[];
+  today: string;
+  currency: string;
+  canCreateRoaster: boolean;
+  edit?: DispatchInitial;
+}) {
   const router = useRouter();
   const clientKey = useClientKey();
   // The coffee has left for good once saved; the button stays off while the batch opens.
   const [sent, setSent] = React.useState(false);
-  const [choice, setChoice] = React.useState<string | null>(stock.length === 1 ? stock[0].value : null);
-  const [kg, setKg] = React.useState('');
-  const [date, setDate] = React.useState(today);
-  const [vendorId, setVendorId] = React.useState<string | null>(null);
-  const [notes, setNotes] = React.useState('');
+  const [choice, setChoice] = React.useState<string | null>(edit?.choice ?? (stock.length === 1 ? stock[0].value : null));
+  const [kg, setKg] = React.useState(edit?.kg ?? '');
+  const [date, setDate] = React.useState(edit?.date ?? today);
+  const [vendorId, setVendorId] = React.useState<string | null>(edit?.vendorId ?? null);
+  const [notes, setNotes] = React.useState(edit?.notes ?? '');
   const [pending, startTransition] = React.useTransition();
   const picked = stock.find((s) => s.value === choice) ?? null;
 
@@ -55,7 +72,7 @@ export function SendToRoasterForm({ stock, vendors, today, currency, canCreateRo
   const submit = () => {
     if (!picked || !validKg(kg) || error || !date || !vendorId || sent) return;
     startTransition(async () => {
-      const result = await sendToRoasterAction({
+      const fields = {
         greenBatchId: picked.batchId,
         warehouseId: picked.warehouseId,
         inputKg: kg.trim(),
@@ -63,7 +80,8 @@ export function SendToRoasterForm({ stock, vendors, today, currency, canCreateRo
         vendorId,
         notes: notes.trim() || null,
         clientKey: clientKey(),
-      });
+      };
+      const result = edit ? await editRoastingDispatchAction({ ...fields, id: edit.id }) : await sendToRoasterAction(fields);
       if (!result.ok) {
         toast.error(result.error);
         return;
@@ -125,7 +143,7 @@ export function SendToRoasterForm({ stock, vendors, today, currency, canCreateRo
         <div className="flex justify-end">
           <Button type="button" onClick={submit} disabled={!picked || !validKg(kg) || Boolean(error) || !date || !vendorId || pending || sent} loading={pending || sent} data-testid="roast-send">
             <Flame />
-            Send to roaster
+            {edit ? 'Save correction' : 'Send to roaster'}
           </Button>
         </div>
       </CardContent>

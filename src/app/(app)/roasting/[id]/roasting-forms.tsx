@@ -1,9 +1,10 @@
 'use client';
 
 import * as React from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
-import { CheckCircle2, Plus, Trash2, Undo2, XCircle } from 'lucide-react';
+import { CheckCircle2, Pencil, Plus, Trash2, Undo2, XCircle } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input, Select, Textarea } from '@/components/ui/input';
 import { Field } from '@/components/ui/field';
@@ -13,7 +14,7 @@ import { roasterCreateSpec } from '@/components/shared/master-specs';
 import { useClientKey } from '@/lib/use-client-key';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { ConfirmDialog } from '@/components/ui/confirm';
-import { cancelRoastingAction, completeRoastingAction, deleteRoastingAction, undoRoastingCompletionAction } from '@/server/actions/roasting-actions';
+import { cancelRoastingAction, completeRoastingAction, deleteRoastingAction, editRoastingCompletionAction, undoRoastingCompletionAction } from '@/server/actions/roasting-actions';
 
 const validKg = (v: string, allowZero = false) => /^\d+(\.\d{1,3})?$/.test(v.trim()) && (allowZero || Number(v) > 0);
 const validAmount = (v: string) => /^\d+(\.\d{1,4})?$/.test(v.trim()) && Number(v) > 0;
@@ -25,6 +26,15 @@ const fmtMoney = (v: number, currency: string) => `${currency} ${v.toLocaleStrin
 const billOf = (kg: string, ratePerKg: string) => (Math.round(Number(kg) * 1000) * Math.round(Number(ratePerKg) * 10000)) / 1e7;
 
 type Charge = { key: number; description: string; perKg: string; amount: string; currency: string; rate: string; paid: 'UNPAID' | 'PAID'; vendorId: string | null; cashBankAccountId: string | null; reference: string };
+
+/** A completion as it was saved, to correct it. */
+export type CompletionInitial = {
+  date: string;
+  lossKg: string;
+  abnormalKg: string;
+  notes: string;
+  charges: Array<Omit<Charge, 'key'>>;
+};
 
 /**
  * Completing a roasting batch: the day it came back, the actual weight loss
@@ -45,8 +55,11 @@ export function CompleteRoastingForm({
   defaultVendorId,
   cashAccounts,
   canCreateRoaster,
+  initial,
 }: {
   canCreateRoaster: boolean;
+  /** Correcting a completion: its saved figures, and what to do once saved. */
+  initial?: CompletionInitial;
   id: string;
   inputKg: string;
   greenCostLocal: string | null;
@@ -62,12 +75,12 @@ export function CompleteRoastingForm({
   const router = useRouter();
   const clientKey = useClientKey();
   // Empty until it is entered: the day the coffee came back is rarely the day it is typed in.
-  const [date, setDate] = React.useState('');
+  const [date, setDate] = React.useState(initial?.date ?? '');
   const [roasterId, setRoasterId] = React.useState<string | null>(defaultVendorId);
-  const [lossKg, setLossKg] = React.useState('');
-  const [abnormalKg, setAbnormalKg] = React.useState('');
-  const [notes, setNotes] = React.useState('');
-  const nextKey = React.useRef(1);
+  const [lossKg, setLossKg] = React.useState(initial?.lossKg ?? '');
+  const [abnormalKg, setAbnormalKg] = React.useState(initial?.abnormalKg ?? '');
+  const [notes, setNotes] = React.useState(initial?.notes ?? '');
+  const nextKey = React.useRef(Math.max(1, initial?.charges.length ?? 0));
   const blank = (key: number, description: string): Charge => ({
     key,
     description,
@@ -81,7 +94,9 @@ export function CompleteRoastingForm({
     cashBankAccountId: null,
     reference: '',
   });
-  const [charges, setCharges] = React.useState<Charge[]>(() => [blank(0, 'Roasting bill')]);
+  const [charges, setCharges] = React.useState<Charge[]>(() =>
+    initial && initial.charges.length > 0 ? initial.charges.map((c, key) => ({ ...c, key })) : [blank(0, 'Roasting bill')],
+  );
   const [pending, startTransition] = React.useTransition();
   const input = Number(inputKg);
 
@@ -123,7 +138,7 @@ export function CompleteRoastingForm({
   const submit = () => {
     if (!lossOk || errors.length > 0) return;
     startTransition(async () => {
-      const result = await completeRoastingAction({
+      const result = await (initial ? editRoastingCompletionAction : completeRoastingAction)({
         id,
         completedDate: date,
         lossKg: lossKg.trim(),
@@ -149,6 +164,7 @@ export function CompleteRoastingForm({
         return;
       }
       toast.success(result.data.message);
+      if (initial) router.push(`/roasting/${id}`);
       router.refresh();
     });
   };
@@ -158,7 +174,7 @@ export function CompleteRoastingForm({
   return (
     <Card data-testid="roasting-complete">
       <CardHeader>
-        <CardTitle>Receive the roasted coffee</CardTitle>
+        <CardTitle>{initial ? 'Correct the completion' : 'Receive the roasted coffee'}</CardTitle>
         <CardDescription>
           Enter the day it came back, the actual weight loss and the roasting bill: the roaster&rsquo;s rate × the green KG sent. The roasted coffee comes into stock as its own batch at the full cost: green coffee + bill + charges. A loss beyond normal can be entered apart and is
           expensed on its own.
@@ -309,7 +325,7 @@ export function CompleteRoastingForm({
         <div className="flex justify-end">
           <Button type="button" onClick={submit} disabled={!lossOk || errors.length > 0 || pending} loading={pending} data-testid="rc-submit">
             <CheckCircle2 />
-            Receive and post the bill
+            {initial ? 'Save correction' : 'Receive and post the bill'}
           </Button>
         </div>
       </CardContent>
@@ -321,6 +337,14 @@ export function RoastingActions({ id, status, roastingNumber }: { id: string; st
   const router = useRouter();
   const [open, setOpen] = React.useState<'cancel' | 'undo' | null>(null);
   if (status === 'CANCELLED') return <RoastingDeleteButton id={id} status={status} roastingNumber={roastingNumber} afterDelete="/roasting" />;
+  const editLink = (
+    <Button asChild variant="outline">
+      <Link href={`/roasting/${id}/edit`} data-testid="roasting-edit">
+        <Pencil />
+        {status === 'COMPLETED' ? 'Edit completion' : 'Edit'}
+      </Link>
+    </Button>
+  );
   const run = async (reason: string) => {
     const result = open === 'cancel' ? await cancelRoastingAction(id, reason) : await undoRoastingCompletionAction(id, reason);
     if (!result.ok) {
@@ -333,6 +357,7 @@ export function RoastingActions({ id, status, roastingNumber }: { id: string; st
   };
   return (
     <>
+      {editLink}
       {status === 'IN_ROASTING' ? (
         <>
           <Button type="button" variant="outline" onClick={() => setOpen('cancel')} data-testid="roasting-cancel">
