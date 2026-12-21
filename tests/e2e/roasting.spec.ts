@@ -76,6 +76,17 @@ test('send to the roaster, complete with the bill, undo and cancel', async ({ pa
   await expect(page.getByTestId('roasting-status')).toContainText('At the roaster', { timeout: 60_000 });
   await expect(page.getByTestId('roasting-figures')).toContainText(/200(\.0+)? KG/);
 
+  // Corrected while at the roaster (client, 21 Dec): 180 KG went, then put back to 200.
+  for (const corrected of ['180', '200']) {
+    await page.getByTestId('roasting-edit').click({ timeout: 60_000 });
+    await page.waitForURL(/\/roasting\/[^/]+\/edit$/, { timeout: 60_000 });
+    await page.getByTestId('roast-kg').fill(corrected);
+    await page.getByTestId('roast-send').click();
+    await page.waitForURL(/\/roasting\/(?!new)[^/]+$/, { timeout: 60_000 });
+    await expect(page.getByTestId('roasting-figures')).toContainText(new RegExp(`${corrected}(\\.0+)? KG`), { timeout: 60_000 });
+  }
+  expect(page.url()).toBe(roastingUrl);
+
   // A loss of the whole batch is refused.
   const loss = page.getByTestId('rc-loss');
   await page.locator('#rc-date').fill(dispatched);
@@ -95,11 +106,21 @@ test('send to the roaster, complete with the bill, undo and cancel', async ({ pa
   await expect(page.getByTestId('roasting-history')).toBeVisible();
   await page.screenshot({ path: 'test-results/evidence/roasting-completed.png', fullPage: true });
 
+  // The completion corrected (client, 21 Dec): 30 KG lost, not 36.
+  await page.getByTestId('roasting-edit').click({ timeout: 60_000 });
+  await page.waitForURL(/\/roasting\/[^/]+\/edit$/, { timeout: 60_000 });
+  await page.getByTestId('rc-loss').fill('30');
+  await expect(page.getByTestId('rc-preview')).toContainText(/170(\.0+)? KG/);
+  await page.getByTestId('rc-submit').click();
+  await page.waitForURL(/\/roasting\/(?!new)[^/]+$/, { timeout: 60_000 });
+  await expect(page.getByTestId('roasting-figures')).toContainText(/170(\.0+)? KG/, { timeout: 60_000 });
+  await expect(page.getByTestId('roasting-status')).toContainText('Completed');
+
   // Green and roasted stock apart on the valuation.
   await page.goto('/reports/inventory-valuation', { waitUntil: 'domcontentloaded' });
   const split = page.getByTestId('valuation-green-roasted');
   await expect(split).toContainText('Roasted coffee', { timeout: 60_000 });
-  await expect(split).toContainText(/164(\.0+)? KG/);
+  await expect(split).toContainText(/170(\.0+)? KG/);
 
   await page.goto('/roasting', { waitUntil: 'domcontentloaded' });
   await expect(page.getByTestId('roasting-table')).toContainText('Completed', { timeout: 60_000 });

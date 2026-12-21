@@ -72,6 +72,15 @@ test('record a sample with part paid, see it in the list, delete it', async ({ p
   await expect(page.getByText(/3(\.0+)? KG/).first()).toBeVisible();
   await expect(page.getByText('Received from Customers for Samples').first()).toBeVisible({ timeout: 60_000 });
 
+  // Corrected (client, 21 Dec): 2 KG, same number.
+  const sampleUrl = page.url();
+  await page.getByTestId('sample-edit').click({ timeout: 60_000 });
+  await page.waitForURL(/\/edit$/, { timeout: 60_000 });
+  await page.getByTestId('sample-kg').fill('2');
+  await page.getByTestId('sample-post').click();
+  await page.waitForURL(sampleUrl, { timeout: 60_000 });
+  await expect(page.getByText(/2(\.0+)? KG/).first()).toBeVisible({ timeout: 60_000 });
+
   await page.getByTestId('sample-delete').click();
   await confirmWithReason(page, 'Delete sample');
   await expect(page.getByText(/Deleted/).first()).toBeVisible({ timeout: 60_000 });
