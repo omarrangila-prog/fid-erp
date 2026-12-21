@@ -4,7 +4,7 @@ import { createPurchaseContract, postPurchaseContract } from '@/lib/services/pur
 import { createSalesInvoice, postSalesInvoice } from '@/lib/services/sales';
 import { createReceipt, postReceipt, getInvoiceOutstanding } from '@/lib/services/receipt';
 import { createPayment, postPayment } from '@/lib/services/payment';
-import { createCreditNote, postCreditNote, reverseCreditNote } from '@/lib/services/credit-note';
+import { createCreditNote, postCreditNote, reverseCreditNote, editCreditNote } from '@/lib/services/credit-note';
 import { getShipmentProfitabilityById } from '@/lib/services/profitability';
 import { getTrialBalanceReport } from '@/lib/services/reports';
 import { reconcile } from '@/lib/services/reconciliation';
@@ -285,5 +285,34 @@ describe('the books survive all of it', () => {
     expect(tb.isBalanced).toBe(true);
     const result = await reconcile(ctx.dubai.id);
     expect(result.failed).toBe(0);
+  });
+
+  it('corrects a posted return under the same number (client, 21 Dec): stock, cost of sales and the books follow', async () => {
+    const onHand = async () => Number((await prisma.inventoryBalance.findFirstOrThrow({ where: { batchId, warehouseId: masters.warehouse.id } })).onHandKg);
+    const input = {
+      companyId: ctx.dubai.id, type: 'CUSTOMER' as const, creditDate: utcDate('2026-02-18'),
+      customerId: masters.customer.id,
+      currency: 'USD', rateToUsd: '1', rateLocalPerUsd: '3.6725',
+      reason: 'Goods returned',
+      lines: [{ description: 'Return', batchId, warehouseId: masters.warehouse.id, quantityKg: '200', unitPrice: '6.00' }],
+    };
+    const note = await createCreditNote(input, ctx.admin.id);
+    await postCreditNote({ id: note.id, companyId: ctx.dubai.id, userId: ctx.admin.id });
+    const stock = await onHand();
+    const cogs = await balanceOf(ctx.dubai.id, 'COST_OF_GOODS_SOLD');
+    const returns = await balanceOf(ctx.dubai.id, 'SALES_RETURNS');
+
+    const saved = await editCreditNote(note.id, { ...input, lines: [{ ...input.lines[0], quantityKg: '150' }] }, ctx.admin.id);
+    expect(saved.creditNoteNumber).toBe(note.creditNoteNumber);
+    expect(saved.status).toBe('POSTED');
+    expect(await onHand()).toBeCloseTo(stock - 50, 3);
+    expect((await balanceOf(ctx.dubai.id, 'COST_OF_GOODS_SOLD')) - cogs).toBeCloseTo(200, 2);
+    expect((await balanceOf(ctx.dubai.id, 'SALES_RETURNS')) - returns).toBeCloseTo(-300, 2);
+    expect(await prisma.creditNoteLine.count({ where: { creditNoteId: note.id } })).toBe(1);
+
+    const tb = await getTrialBalanceReport({ companyId: ctx.dubai.id });
+    expect(tb.isBalanced).toBe(true);
+    const result = await reconcile(ctx.dubai.id);
+    expect(result.checks.filter((c) => !c.passed).map((c) => c.label)).toEqual([]);
   });
 });

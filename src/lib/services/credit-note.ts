@@ -53,6 +53,8 @@ export type CreditNoteInput = {
   reference?: string | null;
   notes?: string | null;
   lines: CreditNoteLineInput[];
+  /** Correcting a note: the one being corrected, which keeps its number. */
+  existingId?: string | null;
 };
 
 type ResolvedLine = {
@@ -256,63 +258,70 @@ export async function createCreditNote(input: CreditNoteInput, userId: string) {
       }
     }
 
-    const creditNoteNumber = await nextReference(tx, {
-      companyId: input.companyId,
-      docType: input.type === 'CUSTOMER' ? DOC_TYPES.CREDIT_NOTE : DOC_TYPES.DEBIT_NOTE,
-    });
-
-    const note = await tx.creditNote.create({
-      data: {
+    // A correction keeps its number and its row; a new note takes the next number.
+    const existing = input.existingId
+      ? await tx.creditNote.findFirst({ where: { id: input.existingId, companyId: input.companyId, type: input.type, status: 'DRAFT' }, select: { id: true, creditNoteNumber: true } })
+      : null;
+    if (input.existingId && !existing) throw new NotFoundError('Draft credit note');
+    if (existing) await tx.creditNoteLine.deleteMany({ where: { creditNoteId: existing.id } });
+    const creditNoteNumber =
+      existing?.creditNoteNumber ??
+      (await nextReference(tx, {
         companyId: input.companyId,
-        creditNoteNumber,
-        type: input.type,
-        creditDate: input.creditDate,
-        customerId: input.customerId ?? null,
-        vendorId: input.vendorId ?? null,
-        salesInvoiceId: input.salesInvoiceId ?? null,
-        purchaseContractId: input.purchaseContractId ?? null,
-        currency: input.currency.toUpperCase(),
-        rateToUsd: dec(input.rateToUsd),
-        rateLocalPerUsd: dec(input.rateLocalPerUsd),
-        subtotalAmount,
-        subtotalAmountUsd,
-        taxAmount,
-        taxAmountUsd,
-        totalAmount,
-        totalAmountUsd,
-        costOfGoodsUsd: toMoney(costOfGoodsUsd),
-        reason: input.reason.trim(),
-        reference: input.reference ?? null,
-        notes: input.notes ?? null,
-        status: 'DRAFT',
-        createdById: userId,
-        lines: {
-          create: lines.map((line) => ({
-            lineNumber: line.lineNumber,
-            description: line.description,
-            batchId: line.batchId,
-            warehouseId: line.warehouseId,
-            itemId: line.itemId,
-            quantityKg: line.quantityKg,
-            bags: line.bags,
-            unitPrice: line.unitPrice,
-            lineTotal: line.lineTotal,
-            lineTotalUsd: line.lineTotalUsd,
-            costTotalUsd: line.costTotalUsd,
-            taxCodeId: line.taxCodeId,
-            taxRatePct: line.taxRatePct,
-            taxAmount: line.taxAmount,
-            taxAmountUsd: line.taxAmountUsd,
-          })),
-        },
+        docType: input.type === 'CUSTOMER' ? DOC_TYPES.CREDIT_NOTE : DOC_TYPES.DEBIT_NOTE,
+      }));
+
+    const data = {
+      creditDate: input.creditDate,
+      customerId: input.customerId ?? null,
+      vendorId: input.vendorId ?? null,
+      salesInvoiceId: input.salesInvoiceId ?? null,
+      purchaseContractId: input.purchaseContractId ?? null,
+      currency: input.currency.toUpperCase(),
+      rateToUsd: dec(input.rateToUsd),
+      rateLocalPerUsd: dec(input.rateLocalPerUsd),
+      subtotalAmount,
+      subtotalAmountUsd,
+      taxAmount,
+      taxAmountUsd,
+      totalAmount,
+      totalAmountUsd,
+      costOfGoodsUsd: toMoney(costOfGoodsUsd),
+      reason: input.reason.trim(),
+      reference: input.reference ?? null,
+      notes: input.notes ?? null,
+      status: 'DRAFT' as const,
+      lines: {
+        create: lines.map((line) => ({
+          lineNumber: line.lineNumber,
+          description: line.description,
+          batchId: line.batchId,
+          warehouseId: line.warehouseId,
+          itemId: line.itemId,
+          quantityKg: line.quantityKg,
+          bags: line.bags,
+          unitPrice: line.unitPrice,
+          lineTotal: line.lineTotal,
+          lineTotalUsd: line.lineTotalUsd,
+          costTotalUsd: line.costTotalUsd,
+          taxCodeId: line.taxCodeId,
+          taxRatePct: line.taxRatePct,
+          taxAmount: line.taxAmount,
+          taxAmountUsd: line.taxAmountUsd,
+        })),
       },
-      include: { lines: true },
-    });
+    };
+    const note = existing
+      ? await tx.creditNote.update({ where: { id: existing.id }, data: { ...data, reversedAt: null, reversalReason: null }, include: { lines: true } })
+      : await tx.creditNote.create({
+          data: { companyId: input.companyId, creditNoteNumber, type: input.type, createdById: userId, ...data },
+          include: { lines: true },
+        });
 
     await writeAudit(tx, {
       companyId: input.companyId,
       userId,
-      action: 'CREDIT_NOTE_CREATED',
+      action: existing ? 'CREDIT_NOTE_EDITED' : 'CREDIT_NOTE_CREATED',
       entityType: 'CreditNote',
       entityId: note.id,
       after: { number: note.creditNoteNumber, type: note.type, total: note.totalAmount.toString() },
@@ -545,6 +554,24 @@ export async function postCreditNote(params: { id: string; companyId: string; us
 
     return posted;
   });
+}
+
+/**
+ * Correct a credit or debit note (client, 21 Dec: everything editable),
+ * under the same number. A draft is rewritten; a posted note is taken back —
+ * entry mirrored, any returned coffee taken out again — rewritten and posted
+ * again, in one save.
+ */
+export async function editCreditNote(id: string, input: CreditNoteInput, userId: string) {
+  return transaction(async (tx) => {
+    const note = await tx.creditNote.findFirst({ where: { id, companyId: input.companyId, type: input.type }, select: { status: true, creditNoteNumber: true } });
+    if (!note) throw new NotFoundError('Credit note');
+    if (note.status !== 'DRAFT' && note.status !== 'POSTED') throw new BusinessRuleError(`${note.creditNoteNumber} has been deleted.`);
+    if (note.status === 'POSTED') await reverseCreditNote({ id, companyId: input.companyId, userId, reason: 'Corrected' });
+    if (note.status === 'POSTED') await tx.creditNote.update({ where: { id }, data: { status: 'DRAFT' } });
+    const saved = await createCreditNote({ ...input, existingId: id }, userId);
+    return note.status === 'POSTED' ? postCreditNote({ id, companyId: input.companyId, userId }) : saved;
+  }, 60_000);
 }
 
 export async function reverseCreditNote(params: {

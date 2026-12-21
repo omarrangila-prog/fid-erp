@@ -14,7 +14,7 @@ import { Combobox } from '@/components/ui/combobox';
 import { Callout } from '@/components/ui/feedback';
 import { dec, tryDec, toMoney, sum, Decimal } from '@/lib/money';
 import { formatMoney, formatQuantityKg, todayInputValue } from '@/lib/format';
-import { saveCreditNoteAction } from '@/server/actions/compliance-actions';
+import { saveCreditNoteAction, updateCreditNoteAction } from '@/server/actions/compliance-actions';
 import { useSaveAndOpen } from '@/lib/use-save-and-open';
 import { transactionCurrencies, sellsInLocalCurrencyOnly } from '@/lib/company-currencies';
 
@@ -43,6 +43,22 @@ export type CreditStock = {
 export type CreditTaxCode = { id: string; code: string; name: string; ratePct: string };
 
 type ReturnScope = 'CONTAINER' | 'LOT' | 'BATCH';
+
+/** A note being corrected: its figures as saved. */
+export type CreditNoteInitial = {
+  id: string;
+  status: string;
+  partyId: string;
+  documentId: string | null;
+  creditDate: string;
+  currency: string;
+  rateToUsd: string;
+  rateLocalPerUsd: string;
+  reason: string;
+  reference: string;
+  notes: string;
+  lines: Array<Omit<LineState, 'key'>>;
+};
 
 type LineState = {
   key: string;
@@ -89,6 +105,7 @@ export function CreditNoteForm({
   defaultRateLocalPerUsd,
   basePath,
   canCreateParty = false,
+  initial,
 }: {
   type: 'CUSTOMER' | 'VENDOR';
   parties: CreditParty[];
@@ -102,6 +119,7 @@ export function CreditNoteForm({
   defaultRateLocalPerUsd: string;
   basePath: string;
   canCreateParty?: boolean;
+  initial?: CreditNoteInitial;
 }) {
   const router = useRouter();
   const { busy, start, opening } = useSaveAndOpen();
@@ -109,17 +127,19 @@ export function CreditNoteForm({
 
   const defaultTaxCode = taxCodes[0]?.id ?? '';
   const [partyOptions, setPartyOptions] = React.useState(parties);
-  const [partyId, setPartyId] = React.useState<string | null>(parties[0]?.id ?? null);
-  const [documentId, setDocumentId] = React.useState<string | null>(null);
-  const [creditDate, setCreditDate] = React.useState(todayInputValue());
-  const [currency, setCurrency] = React.useState(parties[0]?.currency ?? 'USD');
-  const [rateToUsd, setRateToUsd] = React.useState('1');
-  const [rateLocalPerUsd, setRateLocalPerUsd] = React.useState(defaultRateLocalPerUsd);
+  const [partyId, setPartyId] = React.useState<string | null>(initial?.partyId ?? parties[0]?.id ?? null);
+  const [documentId, setDocumentId] = React.useState<string | null>(initial?.documentId ?? null);
+  const [creditDate, setCreditDate] = React.useState(initial?.creditDate ?? todayInputValue());
+  const [currency, setCurrency] = React.useState(initial?.currency ?? parties[0]?.currency ?? 'USD');
+  const [rateToUsd, setRateToUsd] = React.useState(initial?.rateToUsd ?? '1');
+  const [rateLocalPerUsd, setRateLocalPerUsd] = React.useState(initial?.rateLocalPerUsd ?? defaultRateLocalPerUsd);
   const autoRate = sellsInLocalCurrencyOnly(localCurrency) && currency === localCurrency;
-  const [reason, setReason] = React.useState('');
-  const [reference, setReference] = React.useState('');
-  const [notes, setNotes] = React.useState('');
-  const [lines, setLines] = React.useState<LineState[]>([newLine(defaultTaxCode)]);
+  const [reason, setReason] = React.useState(initial?.reason ?? '');
+  const [reference, setReference] = React.useState(initial?.reference ?? '');
+  const [notes, setNotes] = React.useState(initial?.notes ?? '');
+  const [lines, setLines] = React.useState<LineState[]>(
+    initial?.lines.length ? initial.lines.map((l) => ({ ...l, key: Math.random().toString(36).slice(2) })) : [newLine(defaultTaxCode)],
+  );
 
   const [returnScope, setReturnScope] = React.useState<ReturnScope>('CONTAINER');
   const [returnTarget, setReturnTarget] = React.useState<string | null>(null);
@@ -300,7 +320,9 @@ export function CreditNoteForm({
     }
 
     start(async () => {
-      const result = await saveCreditNoteAction(JSON.stringify(payload));
+      const result = initial
+        ? await updateCreditNoteAction(initial.id, JSON.stringify(payload))
+        : await saveCreditNoteAction(JSON.stringify(payload));
       if (!result?.ok) {
         setError(result?.error ?? 'The note could not be saved.');
         return;
@@ -310,7 +332,7 @@ export function CreditNoteForm({
        * Saving writes a draft. Posting is a separate action on the document
        * itself, so a note can be reviewed before it moves the ledger or stock.
        */
-      toast.success('Credit note saved as a draft.');
+      toast.success(initial ? (result.message ?? 'Corrected.') : 'Credit note saved as a draft.');
       opening();
       router.push(`${basePath}/${result.id}`);
     });
@@ -684,15 +706,17 @@ export function CreditNoteForm({
           ) : null}
 
           <div className="flex flex-wrap gap-2 pt-1">
-            <Button onClick={submit} loading={busy}>
-              Save as draft
+            <Button onClick={submit} loading={busy} data-testid="credit-note-save">
+              {initial?.status === 'POSTED' ? 'Save correction' : 'Save as draft'}
             </Button>
             <Button variant="ghost" onClick={() => router.push(basePath)}>
               Cancel
             </Button>
           </div>
           <p className="text-xs text-ink-subtle">
-            Saving does not post anything. You review the draft and post it as a separate step.
+            {initial?.status === 'POSTED'
+              ? 'The posted note is taken back and posted again as corrected, under the same number.'
+              : 'Saving does not post anything. You review the draft and post it as a separate step.'}
           </p>
 
           <Field label="Memo" className="pt-2">

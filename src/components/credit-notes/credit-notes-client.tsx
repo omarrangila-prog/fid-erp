@@ -175,7 +175,7 @@ export function CreditNotesClient({
         <RowActions
           actions={[
             viewAction(`${basePath}/${r.id}`),
-            editAction(`${basePath}/${r.id}/edit`, r.status === 'DRAFT'),
+            editAction(`${basePath}/${r.id}/edit`, r.status === 'DRAFT' || r.status === 'POSTED'),
             {
               label: 'Post',
               icon: CheckCircle2,

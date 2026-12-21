@@ -3,7 +3,8 @@
 import * as React from 'react';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
-import { CheckCircle2, Trash2 } from 'lucide-react';
+import Link from 'next/link';
+import { CheckCircle2, Pencil, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/confirm';
 import { postCreditNoteAction, reverseCreditNoteAction } from '@/server/actions/compliance-actions';
@@ -28,6 +29,14 @@ export function CreditNoteActions({
 
   return (
     <>
+      {status === 'DRAFT' || status === 'POSTED' ? (
+        <Button asChild size="sm" variant="outline">
+          <Link href={`${basePath}/${id}/edit`} data-testid="credit-note-edit">
+            <Pencil />
+            Edit
+          </Link>
+        </Button>
+      ) : null}
       {status === 'DRAFT' ? (
         <Button size="sm" variant="accent" loading={posting} onClick={() => setConfirmPost(true)}>
           <CheckCircle2 />

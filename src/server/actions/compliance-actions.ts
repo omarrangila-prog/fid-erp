@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { requirePermission } from '@/lib/auth/guards';
 import { PERMISSIONS } from '@/lib/constants';
 import { BusinessRuleError } from '@/lib/errors';
+import { prisma } from '@/lib/db';
 import { fieldErrors } from '@/lib/validation/common';
 import {
   creditNoteSchema,
@@ -16,7 +17,7 @@ import {
   taxReturnFilingSchema,
   bankReconciliationSchema,
 } from '@/lib/validation/trading';
-import { createCreditNote, postCreditNote, reverseCreditNote } from '@/lib/services/credit-note';
+import { createCreditNote, postCreditNote, reverseCreditNote, editCreditNote } from '@/lib/services/credit-note';
 import { createStockCount, recordCount, postStockCount, cancelStockCount } from '@/lib/services/stock-count';
 import { saveTaxCode, archiveTaxCode, enableTax, disableTax } from '@/lib/services/tax';
 import { fileTaxReturn } from '@/lib/services/tax-return';
@@ -106,6 +107,53 @@ export async function saveCreditNoteAction(payload: string): Promise<DocFormStat
 
     for (const path of creditPaths(input.type)) revalidatePath(path);
     return { ok: true, id: note.id, message: `${note.creditNoteNumber} saved as a draft.` };
+  } catch (error) {
+    return toState(error);
+  }
+}
+
+/** Correct a credit or debit note under its own number (client, 21 Dec). */
+export async function updateCreditNoteAction(id: string, payload: string): Promise<DocFormState> {
+  try {
+    const user = await requirePermission(PERMISSIONS.CREDIT_NOTES_CREATE);
+    const input = creditNoteSchema.parse(parseJson(payload));
+    const current = await prisma.creditNote.findFirst({ where: { id, companyId: user.activeCompany.id }, select: { status: true } });
+    // A posted note goes back into the books when saved: that needs the right to post.
+    if (current?.status === 'POSTED') await requirePermission(PERMISSIONS.CREDIT_NOTES_POST);
+    scheduleInventorySplit(user, 'an edited credit note');
+    const note = await editCreditNote(
+      id,
+      {
+        companyId: user.activeCompany.id,
+        type: input.type,
+        creditDate: input.creditDate,
+        customerId: input.customerId,
+        vendorId: input.vendorId,
+        salesInvoiceId: input.salesInvoiceId,
+        purchaseContractId: input.purchaseContractId,
+        currency: input.currency,
+        rateToUsd: input.rateToUsd,
+        rateLocalPerUsd: input.rateLocalPerUsd,
+        reason: input.reason,
+        reference: input.reference,
+        notes: input.notes,
+        lines: input.lines.map((line) => ({
+          description: line.description,
+          batchId: line.batchId,
+          warehouseId: line.warehouseId,
+          quantityKg: line.quantityKg,
+          bags: line.bags,
+          unitPrice: line.unitPrice,
+          amount: line.amount,
+          taxCodeId: line.taxCodeId,
+        })),
+      },
+      user.id,
+    );
+    for (const path of creditPaths(input.type)) revalidatePath(path);
+    revalidatePath('/inventory');
+    revalidatePath('/dashboard');
+    return { ok: true, id: note.id, message: `${note.creditNoteNumber} corrected.` };
   } catch (error) {
     return toState(error);
   }
