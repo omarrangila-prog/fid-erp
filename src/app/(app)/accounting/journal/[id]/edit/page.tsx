@@ -5,6 +5,8 @@ import { PERMISSIONS } from '@/lib/constants';
 import { prisma } from '@/lib/db';
 import { companyToday, toDateInputValue } from '@/lib/format';
 import { PageHeader } from '@/components/shared/page-header';
+import { getFinancialPosition } from '@/lib/services/reports';
+import { TransferEditDialog } from '@/app/(app)/finance/cash-bank/transfer-button';
 import { Callout } from '@/components/ui/feedback';
 import { JournalForm } from '@/app/(app)/accounting/journal/new/journal-form';
 import { loadJournalFormOptions } from '@/app/(app)/accounting/journal/load-journal-options';
@@ -46,6 +48,7 @@ export default async function EditJournalVoucherPage({ params }: { params: Promi
           customerId: true,
           vendorId: true,
           rateLocalPerUsd: true,
+          cashBankAccountId: true,
           account: { select: { name: true, code: true, type: true, systemKey: true } },
         },
       },
@@ -54,6 +57,36 @@ export default async function EditJournalVoucherPage({ params }: { params: Promi
   if (!entry) notFound();
   if (entry.sourceType !== 'MANUAL' || entry.status !== 'POSTED' || entry.isReversal) {
     redirect(`/reports/journal?q=${encodeURIComponent(entry.entryNumber)}`);
+  }
+
+  // A transfer between the company's own accounts opens as the transfer it was (client, 21 Dec).
+  if (entry.sourceId.startsWith('XFER-')) {
+    const to = entry.lines.find((l) => Number(l.debit) > 0 && l.cashBankAccountId);
+    const from = entry.lines.find((l) => Number(l.credit) > 0 && l.cashBankAccountId);
+    if (to?.cashBankAccountId && from?.cashBankAccountId) {
+      const position = await getFinancialPosition({ companyId });
+      return (
+        <div className="space-y-6">
+          <PageHeader
+            title={`Correct transfer ${entry.entryNumber}`}
+            description="Saving takes this transfer back out of the books and posts it again as corrected."
+            breadcrumbs={[{ label: 'Accounting' }, { label: 'Journal', href: '/reports/journal' }, { label: 'Correct transfer' }]}
+          />
+          <TransferEditDialog
+            backHref={`/reports/journal?q=${encodeURIComponent(entry.entryNumber)}`}
+            accounts={position.accounts.map((a) => ({ accountId: a.accountId, name: a.name, currency: a.currency, accountType: a.accountType }))}
+            edit={{
+              entryId: entry.id,
+              transferDate: toDateInputValue(entry.entryDate),
+              fromAccountId: from.cashBankAccountId,
+              toAccountId: to.cashBankAccountId,
+              amount: from.credit.toString(),
+              receivedAmount: from.currency === to.currency ? '' : to.debit.toString(),
+            }}
+          />
+        </div>
+      );
+    }
   }
 
   const { rates, entryOptions } = await loadJournalFormOptions(companyId);

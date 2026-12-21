@@ -16,9 +16,8 @@ import { todayInputValue } from '@/lib/format';
  * would move the customer's statement without moving the general ledger, and
  * the two would disagree from day one.
  *
- * Allowed once per party. Changing an opening balance afterwards is a
- * correction, and a correction belongs in a journal voucher where the reason
- * for it can be read.
+ * Posting again corrects it (client, 21 Dec): the opening already posted is
+ * taken back and the new figure posted in its place; the journal keeps both.
  */
 export function PartyOpeningSheet({
   party,
@@ -47,7 +46,7 @@ export function PartyOpeningSheet({
       label: party === 'CUSTOMER' ? 'Receivable (owed to FID)' : 'Payable (owed by FID)',
       required: true,
       currency,
-      hint: 'The balance outstanding on the date below.',
+      hint: 'The balance outstanding on the date below. Posting again replaces an opening already posted.',
     },
     {
       kind: 'date',

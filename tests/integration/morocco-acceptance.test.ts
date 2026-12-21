@@ -784,18 +784,19 @@ describe('16 — Chart of Accounts edit, deactivate and opening balance', () => 
     expect(rent?.name).toBe('Casablanca warehouse rent');
     expect(Number(rent?.balanceUsd ?? 0)).toBeCloseTo(10000 / 9.85, 2);
 
-    await expect(
-      postAccountOpeningBalance({
-        accountId: created.id,
-        companyId,
-        userId: ctx.admin.id,
-        amount: '1',
-        asOf: utcDate('2026-01-02'),
-        currency: 'MAD',
-        rateToUsd: '9.85',
-        rateLocalPerUsd: '9.85',
-      }),
-    ).rejects.toThrow(/already has an opening/i);
+    // Posting again corrects the opening (client, 21 Dec): the first is taken back.
+    await postAccountOpeningBalance({
+      accountId: created.id,
+      companyId,
+      userId: ctx.admin.id,
+      amount: '1',
+      asOf: utcDate('2026-01-02'),
+      currency: 'MAD',
+      rateToUsd: '9.85',
+      rateLocalPerUsd: '9.85',
+    });
+    const corrected = (await getChartOfAccounts(companyId, 'MAD')).sections.flatMap((section) => section.accounts).find((account) => account.id === created.id);
+    expect(Number(corrected?.balanceUsd ?? 0)).toBeCloseTo(1 / 9.85, 2);
 
     const sales = await prisma.account.findFirstOrThrow({
       where: { companyId, systemKey: 'SALES_REVENUE' },

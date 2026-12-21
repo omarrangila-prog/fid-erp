@@ -3,7 +3,7 @@ import { prisma, transaction } from '@/lib/db';
 import { ACCOUNT_KEYS, EXPENSE_CATEGORY_SEEDS, PORT_SEEDS, REPORT_GROUPS } from '@/lib/constants';
 import { toMoney } from '@/lib/money';
 import { BusinessRuleError, ConflictError, NotFoundError } from '@/lib/errors';
-import { postJournalEntry } from '@/lib/services/accounting';
+import { postJournalEntry, reverseJournalEntry } from '@/lib/services/accounting';
 import { getCompanyContext } from '@/lib/services/company';
 import { ensureTaxCodes } from '@/lib/services/tax';
 import { getRateDefaults } from '@/lib/services/exchange-rate';
@@ -1175,17 +1175,22 @@ export async function postAccountOpeningBalance(input: {
       throw new BusinessRuleError('Opening Balance Equity is the other side of every opening. It cannot have one of its own.');
     }
 
-    const already = await tx.journalLine.findFirst({
-      where: {
-        accountId: account.id,
-        journalEntry: { companyId: input.companyId, sourceType: 'OPENING_BALANCE', status: 'POSTED' },
-      },
-      select: { id: true },
+    // Posting again corrects the opening (client, 21 Dec: everything editable):
+    // the one already posted is taken back and the new figure posted in its place.
+    const already = await tx.journalEntry.findFirst({
+      where: { companyId: input.companyId, sourceType: 'OPENING_BALANCE', sourceId: account.id, status: 'POSTED', isReversal: false, reversedBy: { is: null } },
+      select: { id: true, entryDate: true },
     });
     if (already) {
-      throw new BusinessRuleError(
-        `${account.name} already has an opening balance. Reverse that journal if the figure was wrong.`,
-      );
+      await reverseJournalEntry(tx, {
+        companyId: input.companyId,
+        sourceType: 'OPENING_BALANCE',
+        sourceId: account.id,
+        entryId: already.id,
+        createdById: input.userId,
+        entryDate: already.entryDate,
+        reason: 'Opening balance corrected',
+      });
     }
 
     const company = await getCompanyContext(tx, input.companyId);

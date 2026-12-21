@@ -3,7 +3,8 @@ import type { Decimal } from '@/lib/money';
 import { convertToUsd, dec, toMoney } from '@/lib/money';
 import { BusinessRuleError, NotFoundError } from '@/lib/errors';
 import { ACCOUNT_KEYS } from '@/lib/constants';
-import { postJournalEntry } from '@/lib/services/accounting';
+import { postJournalEntry, reverseJournalEntry } from '@/lib/services/accounting';
+import { assertPeriodOpen } from '@/lib/services/period';
 import { getCompanyContext } from '@/lib/services/company';
 import { getRate } from '@/lib/services/exchange-rate';
 import { writeAudit } from '@/lib/services/audit';
@@ -159,6 +160,34 @@ export async function postCashBankTransfer(input: {
     });
 
     return entry;
+  });
+}
+
+/**
+ * Correct a transfer between the company's own accounts (client, 21 Dec:
+ * everything editable): the entry it made is taken back on its own date and
+ * the transfer posted again as corrected, in one save.
+ */
+export async function correctCashBankTransfer(input: Parameters<typeof postCashBankTransfer>[0] & { entryId: string }) {
+  const { entryId, ...transfer } = input;
+  return transaction(async (tx) => {
+    const entry = await tx.journalEntry.findFirst({
+      where: { id: entryId, companyId: input.companyId, sourceType: 'MANUAL', status: 'POSTED', isReversal: false, reversedBy: { is: null } },
+      select: { id: true, sourceId: true, entryDate: true, entryNumber: true },
+    });
+    if (!entry || !entry.sourceId.startsWith('XFER-')) throw new NotFoundError('Transfer');
+    await assertPeriodOpen(tx, input.companyId, entry.entryDate);
+    await reverseJournalEntry(tx, {
+      companyId: input.companyId,
+      sourceType: 'MANUAL',
+      sourceId: entry.sourceId,
+      entryId: entry.id,
+      createdById: input.userId,
+      entryDate: entry.entryDate,
+      reason: 'Transfer corrected',
+    });
+    const posted = await postCashBankTransfer(transfer);
+    return { ...posted, replaced: entry.entryNumber };
   });
 }
 

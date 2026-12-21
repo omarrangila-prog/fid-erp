@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { prisma, resetDatabase, getContext, utcDate } from '../helpers';
 import { transaction } from '@/lib/db';
+import { reverseJournalEntry } from '@/lib/services/accounting';
 import { postOpeningBalance } from '@/lib/services/chart-of-accounts';
 import { getReceivables, getPayables } from '@/lib/services/receivables';
 import { getCustomerLedger, getVendorLedger } from '@/lib/services/ledger';
@@ -128,5 +129,16 @@ describe('a party opening balance', () => {
         }),
       ),
     ).rejects.toThrow(/cannot be negative/i);
+  }, 120_000);
+
+  it('an opening taken back (corrected, 21 Dec) leaves receivables with its mirror', async () => {
+    const entry = await prisma.journalEntry.findFirstOrThrow({ where: { companyId: ctx.morocco.id, sourceType: 'OPENING_BALANCE', sourceId: customerId } });
+    await transaction((tx) =>
+      reverseJournalEntry(tx, { companyId: ctx.morocco.id, sourceType: 'OPENING_BALANCE', sourceId: customerId, entryId: entry.id, createdById: ctx.admin.id, entryDate: entry.entryDate, reason: 'Opening balance corrected' }),
+    );
+    const receivables = await getReceivables({ companyId: ctx.morocco.id });
+    expect(receivables.filter((r) => r.customerId === customerId)).toEqual([]);
+    const health = await reconcile(ctx.morocco.id);
+    expect(health.healthy, health.checks.filter((c) => !c.passed).map((c) => c.label).join('; ')).toBe(true);
   }, 120_000);
 });

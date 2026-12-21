@@ -4,6 +4,7 @@ import { revalidatePath } from 'next/cache';
 import { companyToday } from '@/lib/format';
 import { z } from 'zod';
 import { prisma, transaction } from '@/lib/db';
+import { reverseJournalEntry } from '@/lib/services/accounting';
 import { requirePermission, assertPermission, requireAnyPermission } from '@/lib/auth/guards';
 import { PERMISSIONS, type PermissionCode } from '@/lib/constants';
 import { BusinessRuleError, ConflictError, NotFoundError } from '@/lib/errors';
@@ -1201,18 +1202,25 @@ export async function postPartyOpeningAction(
     if (!record) throw new NotFoundError(party === 'CUSTOMER' ? 'Customer' : 'Supplier');
     const name = 'customerName' in record ? record.customerName : record.vendorName;
 
+    // Posting again corrects the opening (client, 21 Dec: everything editable):
+    // the one already posted is taken back and the new figure posted in its place.
     const already = await prisma.journalEntry.findFirst({
-      where: { companyId, sourceType: 'OPENING_BALANCE', sourceId: id, status: 'POSTED' },
-      select: { entryNumber: true },
+      where: { companyId, sourceType: 'OPENING_BALANCE', sourceId: id, status: 'POSTED', isReversal: false, reversedBy: { is: null } },
+      select: { id: true, entryNumber: true, entryDate: true },
     });
-    if (already) {
-      return {
-        ok: false,
-        error: `${name} already has an opening balance on ${already.entryNumber}. Post a journal voucher to correct it.`,
-      };
-    }
 
     await transaction(async (tx) => {
+      if (already) {
+        await reverseJournalEntry(tx, {
+          companyId,
+          sourceType: 'OPENING_BALANCE',
+          sourceId: id,
+          entryId: already.id,
+          createdById: user.id,
+          entryDate: already.entryDate,
+          reason: 'Opening balance corrected',
+        });
+      }
       await postOpeningBalance(tx, {
         companyId,
         party: { type: party, id, name },
@@ -1226,7 +1234,7 @@ export async function postPartyOpeningAction(
       await writeAudit(tx, {
         companyId,
         userId: user.id,
-        action: 'PARTY_OPENING_POSTED',
+        action: already ? 'PARTY_OPENING_CORRECTED' : 'PARTY_OPENING_POSTED',
         entityType: party === 'CUSTOMER' ? 'Customer' : 'Vendor',
         entityId: id,
         after: { name, amount: data.amount, currency: data.currency, asOf: data.asOf.toISOString() },
@@ -1238,7 +1246,7 @@ export async function postPartyOpeningAction(
     revalidatePath('/reports/trial-balance');
     revalidatePath(party === 'CUSTOMER' ? '/finance/receivables' : '/finance/payables');
 
-    return { ok: true, id, message: `Opening balance posted for ${name}.` };
+    return { ok: true, id, message: already ? `Opening balance for ${name} corrected (${already.entryNumber} replaced).` : `Opening balance posted for ${name}.` };
   } catch (error) {
     return invalid(error);
   }

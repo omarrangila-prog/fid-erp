@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { prisma, resetDatabase, getContext, getCashAccount, utcDate } from '../helpers';
 import { transaction } from '@/lib/db';
-import { postCashBankTransfer } from '@/lib/services/cash-transfer';
+import { postCashBankTransfer, correctCashBankTransfer } from '@/lib/services/cash-transfer';
 import { postAccountOpeningBalance } from '@/lib/services/chart-of-accounts';
 import { getCashBankBalance, postJournalEntry } from '@/lib/services/accounting';
 import { reconcile } from '@/lib/services/reconciliation';
@@ -73,6 +73,36 @@ describe('a transfer within one currency', () => {
     expect(toMoney(dec(4500)).toString()).toBe(toMoney(fromAfter).toString());
     expect(toMoney(toAfter).toString()).toBe('500');
     expect((await control('FX_GAIN_LOSS')).toString()).toBe(fxBefore.toString());
+  }, 180_000);
+});
+
+describe('correcting (client, 21 Dec)', () => {
+  it('a transfer: the old one is taken back and the corrected one posted', async () => {
+    const from = await getCashAccount(companyId, 'USD');
+    const to = await prisma.cashBankAccount.findFirstOrThrow({ where: { companyId, currency: 'USD', id: { not: from.id } } });
+    const entry = await prisma.journalEntry.findFirstOrThrow({ where: { companyId, sourceType: 'MANUAL', sourceId: { startsWith: 'XFER-' }, isReversal: false } });
+    const saved = await correctCashBankTransfer({ entryId: entry.id, companyId, userId: ctx.admin.id, transferDate: utcDate('2026-02-02'), fromAccountId: from.id, toAccountId: to.id, amount: '700' });
+    expect(saved.replaced).toBe(entry.entryNumber);
+    expect(toMoney(await transaction((tx) => getCashBankBalance(tx, companyId, from.id))).toString()).toBe('4300');
+    expect(toMoney(await transaction((tx) => getCashBankBalance(tx, companyId, to.id))).toString()).toBe('700');
+    await expect(correctCashBankTransfer({ entryId: entry.id, companyId, userId: ctx.admin.id, transferDate: utcDate('2026-02-02'), fromAccountId: from.id, toAccountId: to.id, amount: '1' })).rejects.toThrow();
+    // Put it back as it was, so the tests below start where they did.
+    await correctCashBankTransfer({ entryId: saved.id, companyId, userId: ctx.admin.id, transferDate: utcDate('2026-02-01'), fromAccountId: from.id, toAccountId: to.id, amount: '500' });
+    expect(toMoney(await transaction((tx) => getCashBankBalance(tx, companyId, to.id))).toString()).toBe('500');
+  }, 180_000);
+
+  it("a ledger account's opening: posting again replaces it", async () => {
+    const account = await prisma.account.findFirstOrThrow({
+      where: { companyId, type: 'ASSET', subledgerType: 'NONE', systemKey: null, status: 'ACTIVE', cashBankAccounts: { none: {} } },
+    });
+    const post = (amount: string) =>
+      postAccountOpeningBalance({ accountId: account.id, companyId, userId: ctx.admin.id, amount, asOf: utcDate('2026-01-01'), currency: 'MAD', rateToUsd: '9.85', rateLocalPerUsd: '9.85' });
+    await post('1000');
+    await post('1500');
+    const rows = await prisma.$queryRaw<Array<{ bal: string }>>`
+      SELECT COALESCE(SUM(jl."debitLocal" - jl."creditLocal"), 0)::text AS bal FROM journal_lines jl
+      JOIN journal_entries je ON je."id" = jl."journalEntryId" WHERE jl."accountId" = ${account.id} AND je."status" = 'POSTED'`;
+    expect(toMoney(rows[0].bal).toString()).toBe('1500');
   }, 180_000);
 });
 

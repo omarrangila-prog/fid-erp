@@ -9,7 +9,7 @@ import { Dialog, DialogContent, DialogFooter } from '@/components/ui/dialog';
 import { Input, MoneyInput, Select } from '@/components/ui/input';
 import { Field } from '@/components/ui/field';
 import { todayInputValue } from '@/lib/format';
-import { postCashBankTransferAction } from '@/server/actions/finance-actions';
+import { correctCashBankTransferAction, postCashBankTransferAction } from '@/server/actions/finance-actions';
 
 export function TransferFundsButton({
   accounts,
@@ -30,25 +30,38 @@ export function TransferFundsButton({
   );
 }
 
-function TransferFundsBody({
+/** A transfer being corrected: its figures as posted. */
+export type TransferEdit = {
+  entryId: string;
+  transferDate: string;
+  fromAccountId: string;
+  toAccountId: string;
+  amount: string;
+  receivedAmount: string;
+};
+
+export function TransferFundsBody({
   accounts,
   onClose,
+  edit,
 }: {
   accounts: Array<{ accountId: string; name: string; currency: string; accountType: string }>;
   onClose: () => void;
+  edit?: TransferEdit;
 }) {
   const router = useRouter();
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const cash = accounts.find((account) => account.accountType !== 'BANK');
   const bank = accounts.find((account) => account.accountType === 'BANK' && account.currency === cash?.currency);
-  const [fromAccountId, setFrom] = React.useState(cash?.accountId ?? accounts[0]?.accountId ?? '');
+  const [fromAccountId, setFrom] = React.useState(edit?.fromAccountId ?? cash?.accountId ?? accounts[0]?.accountId ?? '');
   const [toAccountId, setTo] = React.useState(
-    bank?.accountId ?? accounts.find((account) => account.accountId !== cash?.accountId)?.accountId ?? '',
+    edit?.toAccountId ??
+      bank?.accountId ?? accounts.find((account) => account.accountId !== cash?.accountId)?.accountId ?? '',
   );
-  const [amount, setAmount] = React.useState('');
-  const [receivedAmount, setReceived] = React.useState('');
-  const [transferDate, setDate] = React.useState(todayInputValue());
+  const [amount, setAmount] = React.useState(edit?.amount ?? '');
+  const [receivedAmount, setReceived] = React.useState(edit?.receivedAmount ?? '');
+  const [transferDate, setDate] = React.useState(edit?.transferDate ?? todayInputValue());
   const [reference, setReference] = React.useState('');
 
   const from = accounts.find((account) => account.accountId === fromAccountId);
@@ -61,17 +74,16 @@ function TransferFundsBody({
     setError(null);
     setBusy(true);
     try {
-      const result = await postCashBankTransferAction(
-        JSON.stringify({
-          transferDate,
-          fromAccountId,
-          toAccountId,
-          amount,
-          receivedAmount: crossCurrency ? receivedAmount : '',
-          reference,
-          description: '',
-        }),
-      );
+      const payload = JSON.stringify({
+        transferDate,
+        fromAccountId,
+        toAccountId,
+        amount,
+        receivedAmount: crossCurrency ? receivedAmount : '',
+        reference,
+        description: '',
+      });
+      const result = edit ? await correctCashBankTransferAction(edit.entryId, payload) : await postCashBankTransferAction(payload);
       if (!result?.ok) {
         setError(result?.error ?? 'The transfer could not be posted.');
         return;
@@ -86,7 +98,7 @@ function TransferFundsBody({
 
   return (
     <DialogContent
-      title="Transfer between cash and bank"
+      title={edit ? 'Correct the transfer' : 'Transfer between cash and bank'}
       description="Debit the destination and credit the source. Between two currencies, say what actually arrived — the difference against the book rate is a realised exchange gain or loss."
     >
       <div className="grid gap-3 sm:grid-cols-2">
@@ -150,9 +162,28 @@ function TransferFundsBody({
           loading={busy}
           disabled={!fromAccountId || !toAccountId || !amount || (crossCurrency && !receivedAmount)}
         >
-          Post transfer
+          {edit ? 'Save correction' : 'Post transfer'}
         </Button>
       </DialogFooter>
     </DialogContent>
+  );
+}
+
+/** The transfer form, open on its own page, for correcting a posted transfer. */
+export function TransferEditDialog({
+  accounts,
+  edit,
+  backHref,
+}: {
+  accounts: Array<{ accountId: string; name: string; currency: string; accountType: string }>;
+  edit: TransferEdit;
+  backHref: string;
+}) {
+  const router = useRouter();
+  const close = () => router.push(backHref);
+  return (
+    <Dialog open onOpenChange={(open) => (open ? undefined : close())}>
+      <TransferFundsBody accounts={accounts} edit={edit} onClose={close} />
+    </Dialog>
   );
 }

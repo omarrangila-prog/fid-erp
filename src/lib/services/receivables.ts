@@ -115,6 +115,9 @@ async function openingBalanceRows(params: {
     WHERE je."companyId" = $1
       AND je."sourceType" = 'OPENING_BALANCE'
       AND je."status" = 'POSTED'
+      -- A corrected opening: the one taken back and its mirror both drop out.
+      AND je."isReversal" = false
+      AND NOT EXISTS (SELECT 1 FROM journal_entries r WHERE r."reversalOfId" = je."id")
       AND jl."${column}" IS NOT NULL
       AND ($2::text IS NULL OR jl."${column}" = $2)
     ORDER BY je."entryDate" ASC`,

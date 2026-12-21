@@ -45,7 +45,7 @@ import { postRevaluation } from '@/lib/services/revaluation';
 import { deletePostedEntry } from '@/lib/services/document-lifecycle';
 import { postJournalEntry } from '@/lib/services/accounting';
 import { getSupplierOpenItems, localDifference, postSupplierEntry, previewSupplierEntry } from '@/lib/services/supplier-payment-entry';
-import { postCashBankTransfer, postIntercompanyLoan } from '@/lib/services/cash-transfer';
+import { postCashBankTransfer, postIntercompanyLoan, correctCashBankTransfer } from '@/lib/services/cash-transfer';
 import { postLoan } from '@/lib/services/loan';
 import { allocateOverheads, withdrawOverheadAllocation } from '@/lib/services/overhead-allocation';
 import { allocateOverheadsSchema } from '@/lib/validation/finance';
@@ -833,6 +833,30 @@ export async function postCashBankTransferAction(payload: string): Promise<DocFo
   }
 }
 
+
+/** Correct a transfer between the company's own accounts (client, 21 Dec). */
+export async function correctCashBankTransferAction(entryId: string, payload: string): Promise<DocFormState> {
+  try {
+    const user = await requirePermission(PERMISSIONS.ACCOUNTING_POST);
+    const input = cashBankTransferSchema.parse(parseJson(payload));
+    const entry = await correctCashBankTransfer({
+      entryId,
+      companyId: user.activeCompany.id,
+      userId: user.id,
+      transferDate: input.transferDate,
+      fromAccountId: input.fromAccountId,
+      toAccountId: input.toAccountId,
+      amount: input.amount,
+      receivedAmount: input.receivedAmount,
+      reference: input.reference,
+      description: input.description,
+    });
+    revalidateAll([...paths.expenses, '/finance/cash-bank', '/accounting/journal', '/reports', '/dashboard']);
+    return { ok: true, id: entry.id, message: `Transfer corrected: ${entry.replaced} replaced by ${entry.entryNumber}.` };
+  } catch (error) {
+    return toState(error);
+  }
+}
 
 /**
  * Lend money from one FID company to the other.

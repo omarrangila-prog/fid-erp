@@ -177,7 +177,7 @@ export function AccountRowActions({
         description={
           account.cashBank
             ? 'This updates the cash or bank opening. It is not a journal.'
-            : 'Posted against Opening Balance Equity so the trial balance still balances.'
+            : 'Posted against Opening Balance Equity so the trial balance still balances. Posting again replaces an opening already posted.'
         }
         fields={openingFields}
         defaults={{
