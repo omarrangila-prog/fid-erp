@@ -3,7 +3,7 @@ import { prisma, resetDatabase, getContext, createMasters, getCashAccount, utcDa
 import { createPurchaseContract, postPurchaseContract } from '@/lib/services/purchase';
 import { createReceipt, postReceipt } from '@/lib/services/receipt';
 import { createSalesInvoice, postSalesInvoice } from '@/lib/services/sales';
-import { createStockCount, recordCount, postStockCount } from '@/lib/services/stock-count';
+import { createStockCount, recordCount, postStockCount, reopenStockCount } from '@/lib/services/stock-count';
 import {
   openReconciliation, getReconciliationWorkspace, setLineReconciled, completeReconciliation,
 } from '@/lib/services/bank-reconciliation';
@@ -109,6 +109,29 @@ describe('physical stock count', () => {
     // No rate is on file for this test company, so it takes the rate the
     // purchase contract was posted at — 3.6725 — rather than inventing one.
     expect(Number(rows[0].local)).toBeCloseTo(734.5, 2);
+  });
+
+  it('is reopened to correct (client, 21 Dec) and posted again under the same number', async () => {
+    const onHand = async () => Number((await prisma.inventoryBalance.findFirstOrThrow({ where: { batchId, warehouseId: masters.warehouse.id } })).onHandKg);
+    const inventory = async () => {
+      const rows = await prisma.$queryRaw<Array<{ bal: string }>>`
+        SELECT COALESCE(SUM(jl."debitUsd" - jl."creditUsd"), 0)::text AS bal
+        FROM journal_lines jl JOIN journal_entries je ON je."id" = jl."journalEntryId" JOIN accounts a ON a."id" = jl."accountId"
+        WHERE je."companyId" = ${ctx.dubai.id} AND je."sourceType" = 'STOCK_COUNT' AND je."status" = 'POSTED' AND a."systemKey" = 'INVENTORY'`;
+      return Number(rows[0].bal);
+    };
+    const reopened = await reopenStockCount({ id: countId, companyId: ctx.dubai.id, userId: ctx.admin.id });
+    expect(reopened.status).toBe('COUNTED');
+    expect(await onHand()).toBeCloseTo(10000, 3);
+    expect(await inventory()).toBeCloseTo(0, 2);
+    const batch = await prisma.batch.findUniqueOrThrow({ where: { id: batchId } });
+    expect(Number(batch.receivedQuantityKg)).toBeCloseTo(10000, 3);
+
+    // Really 30 KG short, not 50.
+    await recordCount({ id: countId, companyId: ctx.dubai.id, userId: ctx.admin.id, lines: [{ batchId, countedKg: '9970', reason: 'LOSS', notes: 'Recounted' }] });
+    await postStockCount({ id: countId, companyId: ctx.dubai.id, userId: ctx.admin.id });
+    expect(await onHand()).toBeCloseTo(9970, 3);
+    expect(await inventory()).toBeCloseTo(-120, 2);
   });
 
   it('leaves the books balanced and every reconciliation check passing', async () => {

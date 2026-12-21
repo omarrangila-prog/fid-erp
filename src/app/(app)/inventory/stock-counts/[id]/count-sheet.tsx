@@ -3,7 +3,7 @@
 import * as React from 'react';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
-import { Save, CheckCircle2, Printer } from 'lucide-react';
+import { Save, CheckCircle2, Printer, Pencil } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Select, QuantityInput, Input } from '@/components/ui/input';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
@@ -12,7 +12,7 @@ import { ConfirmDialog } from '@/components/ui/confirm';
 import { Table, THead, TBody, TR, TH, TD } from '@/components/ui/table';
 import { tryDec, toMoney, sum, Decimal } from '@/lib/money';
 import { formatQuantityKg, formatMoney } from '@/lib/format';
-import { recordStockCountAction, postStockCountAction } from '@/server/actions/compliance-actions';
+import { recordStockCountAction, postStockCountAction, reopenStockCountAction } from '@/server/actions/compliance-actions';
 
 export type CountLine = {
   batchId: string;
@@ -61,6 +61,8 @@ export function CountSheet({
   const [saving, setSaving] = React.useState(false);
   const [posting, setPosting] = React.useState(false);
   const [confirmPost, setConfirmPost] = React.useState(false);
+  const [confirmReopen, setConfirmReopen] = React.useState(false);
+  const [reopening, setReopening] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
 
   const readOnly = status === 'POSTED' || status === 'CANCELLED' || !canManage;
@@ -126,8 +128,8 @@ export function CountSheet({
 
       {status === 'POSTED' ? (
         <Callout tone="info" title="Posted">
-          The differences below have been written to the stock ledger and valued against inventory. To correct them
-          now, raise a new count.
+          The differences below have been written to the stock ledger and valued against inventory. To correct them,
+          reopen the count: its adjustments are undone, and it is posted again once the figures are right.
         </Callout>
       ) : null}
 
@@ -150,6 +152,12 @@ export function CountSheet({
               <Button size="sm" loading={saving} onClick={save}>
                 <Save />
                 Save
+              </Button>
+            ) : null}
+            {canPost && status === 'POSTED' ? (
+              <Button size="sm" variant="outline" loading={reopening} onClick={() => setConfirmReopen(true)} data-testid="stock-count-reopen">
+                <Pencil />
+                Reopen to correct
               </Button>
             ) : null}
             {canPost && status === 'COUNTED' ? (
@@ -263,7 +271,7 @@ export function CountSheet({
         open={confirmPost}
         onOpenChange={setConfirmPost}
         title="Post this stock count?"
-        description={`${differenceRows.length} difference${differenceRows.length === 1 ? '' : 's'} will be written to the stock ledger and valued at ${formatMoney(netValueUsd, 'USD')} net against Inventory Adjustments. This cannot be undone — a mistake is corrected with a further count.`}
+        description={`${differenceRows.length} difference${differenceRows.length === 1 ? '' : 's'} will be written to the stock ledger and valued at ${formatMoney(netValueUsd, 'USD')} net against Inventory Adjustments. A mistake is corrected by reopening the count.`}
         confirmLabel="Post adjustments"
         onConfirm={async () => {
           setPosting(true);
@@ -277,6 +285,27 @@ export function CountSheet({
             }
           } finally {
             setPosting(false);
+          }
+        }}
+      />
+      <ConfirmDialog
+        open={confirmReopen}
+        onOpenChange={setConfirmReopen}
+        title="Reopen this stock count?"
+        description="Every difference it posted is undone in the warehouse and its entry is taken back. The count stays open under the same number until the corrected figures are posted."
+        confirmLabel="Reopen"
+        onConfirm={async () => {
+          setReopening(true);
+          try {
+            const result = await reopenStockCountAction(id);
+            if (result.ok) {
+              toast.success(result.message ?? 'Count reopened.');
+              router.refresh();
+            } else {
+              throw new Error(result.error);
+            }
+          } finally {
+            setReopening(false);
           }
         }}
       />

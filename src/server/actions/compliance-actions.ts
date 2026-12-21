@@ -18,7 +18,7 @@ import {
   bankReconciliationSchema,
 } from '@/lib/validation/trading';
 import { createCreditNote, postCreditNote, reverseCreditNote, editCreditNote } from '@/lib/services/credit-note';
-import { createStockCount, recordCount, postStockCount, cancelStockCount } from '@/lib/services/stock-count';
+import { createStockCount, recordCount, postStockCount, cancelStockCount, reopenStockCount } from '@/lib/services/stock-count';
 import { saveTaxCode, archiveTaxCode, enableTax, disableTax } from '@/lib/services/tax';
 import { fileTaxReturn } from '@/lib/services/tax-return';
 import {
@@ -250,6 +250,22 @@ export async function postStockCountAction(id: string): Promise<ActionResult<und
     revalidatePath('/inventory');
     revalidatePath('/reports/reconciliation');
     return ok(undefined, 'Count posted and stock adjusted.');
+  } catch (error) {
+    return fail(error);
+  }
+}
+
+/** Reopen a posted count to correct it (client, 21 Dec). */
+export async function reopenStockCountAction(id: string): Promise<ActionResult<undefined>> {
+  try {
+    const user = await requirePermission(PERMISSIONS.STOCK_COUNT_POST);
+    scheduleInventorySplit(user, 'a reopened stock count');
+    await reopenStockCount({ id, companyId: user.activeCompany.id, userId: user.id });
+    revalidatePath(`/inventory/stock-counts/${id}`);
+    revalidatePath('/inventory/stock-counts');
+    revalidatePath('/inventory');
+    revalidatePath('/reports/reconciliation');
+    return ok(undefined, 'Count reopened: its adjustments are undone. Correct the figures and post again.');
   } catch (error) {
     return fail(error);
   }
