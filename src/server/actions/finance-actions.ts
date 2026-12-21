@@ -34,7 +34,7 @@ import {
   reverseExpense,
   deleteDraftExpense,
 } from '@/lib/services/expense';
-import { changeChequeStatus } from '@/lib/services/cheque';
+import { changeChequeStatus, editChequeDetails } from '@/lib/services/cheque';
 import {
   createAgentSettlement,
   postAgentSettlement,
@@ -53,7 +53,7 @@ import {
   createRecurringFromExpense,
   generateFromRecurring,
   setRecurringStatus, deleteRecurring } from '@/lib/services/recurring-expense';
-import { dateString, optionalDateString, requiredText } from '@/lib/validation/common';
+import { dateString, optionalDateString, requiredText, calendarDay } from '@/lib/validation/common';
 import { getCompanyContext } from '@/lib/services/company';
 import { prisma, transaction } from '@/lib/db';
 import { onceForKey } from '@/lib/services/idempotency';
@@ -601,6 +601,23 @@ export async function changeChequeStatusAction(chequeId: string, payload: string
 
     revalidateAll([...paths.cheques, `/finance/cheques/${chequeId}`]);
     return { ok: true, id: chequeId, message: `Cheque marked ${input.toStatus.toLowerCase()}.` };
+  } catch (error) {
+    return toState(error);
+  }
+}
+
+/** Correct a cheque's number, date, bank, beneficiary and notes (client, 21 Dec). */
+export async function editChequeDetailsAction(
+  chequeId: string,
+  input: { chequeNumber: string; chequeDate: string; bankName?: string | null; beneficiary?: string | null; notes?: string | null },
+): Promise<DocFormState> {
+  try {
+    const user = await requirePermission(PERMISSIONS.CHEQUES_UPDATE_STATUS);
+    const chequeDate = calendarDay(input.chequeDate);
+    if (!chequeDate) return { ok: false, error: 'Enter a valid cheque date.' };
+    await editChequeDetails({ chequeId, companyId: user.activeCompany.id, userId: user.id, chequeNumber: input.chequeNumber, chequeDate, bankName: input.bankName, beneficiary: input.beneficiary, notes: input.notes });
+    revalidateAll([...paths.cheques, `/finance/cheques/${chequeId}`]);
+    return { ok: true, id: chequeId, message: 'Cheque details corrected.' };
   } catch (error) {
     return toState(error);
   }

@@ -12,6 +12,8 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/com
 import { Callout } from '@/components/ui/feedback';
 import { DetailRow } from '@/components/shared/stat-card';
 import { ChequeStatusActions } from '@/app/(app)/finance/cheques/[id]/cheque-status-actions';
+import { ChequeEditButton } from '@/app/(app)/finance/cheques/[id]/cheque-edit';
+import { toDateInputValue } from '@/lib/format';
 
 export const dynamic = 'force-dynamic';
 
@@ -76,6 +78,14 @@ export default async function ChequeDetailPage({ params }: { params: Promise<{ i
           { label: 'Cheques', href: '/finance/cheques' },
           { label: cheque.chequeNumber },
         ]}
+        actions={
+          can(user, PERMISSIONS.CHEQUES_UPDATE_STATUS) ? (
+            <ChequeEditButton
+              chequeId={cheque.id}
+              initial={{ chequeNumber: cheque.chequeNumber, chequeDate: toDateInputValue(cheque.chequeDate), bankName: cheque.bankName ?? '', beneficiary: cheque.beneficiary ?? '', notes: cheque.notes ?? '' }}
+            />
+          ) : null
+        }
         meta={
           <>
             <StatusBadge status={cheque.status} meta={CHEQUE_STATUS_META} />

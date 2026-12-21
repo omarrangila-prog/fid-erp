@@ -414,3 +414,48 @@ export async function getChequeSummary(tx: Tx, companyId: string) {
     count: Number(r.count),
   }));
 }
+
+/**
+ * Correct a cheque's own details (client, 21 Dec: everything editable): its
+ * number, date, bank, beneficiary and notes. The amount and the party come
+ * from the receipt or payment it was recorded on, and are corrected there.
+ */
+export async function editChequeDetails(input: {
+  chequeId: string;
+  companyId: string;
+  userId: string;
+  chequeNumber: string;
+  chequeDate: Date;
+  bankName?: string | null;
+  beneficiary?: string | null;
+  notes?: string | null;
+}) {
+  const chequeNumber = input.chequeNumber.trim();
+  if (!chequeNumber) throw new BusinessRuleError('Enter the cheque number.');
+  return transaction(async (tx) => {
+    const cheque = await tx.cheque.findFirst({ where: { id: input.chequeId, companyId: input.companyId } });
+    if (!cheque) throw new NotFoundError('Cheque');
+    if (chequeNumber !== cheque.chequeNumber) {
+      const clash = await tx.cheque.findFirst({ where: { companyId: input.companyId, chequeNumber, direction: cheque.direction, id: { not: cheque.id } }, select: { id: true } });
+      if (clash) throw new BusinessRuleError(`Another ${cheque.direction === 'INBOUND' ? 'received' : 'issued'} cheque already has number ${chequeNumber}.`);
+    }
+    const data = {
+      chequeNumber,
+      chequeDate: input.chequeDate,
+      bankName: input.bankName?.trim() || null,
+      beneficiary: input.beneficiary?.trim() || null,
+      notes: input.notes?.trim() || null,
+    };
+    const saved = await tx.cheque.update({ where: { id: cheque.id }, data });
+    await writeAudit(tx, {
+      companyId: input.companyId,
+      userId: input.userId,
+      action: 'CHEQUE_EDITED',
+      entityType: 'Cheque',
+      entityId: cheque.id,
+      before: { chequeNumber: cheque.chequeNumber, chequeDate: cheque.chequeDate.toISOString().slice(0, 10), bankName: cheque.bankName, beneficiary: cheque.beneficiary, notes: cheque.notes },
+      after: { ...data, chequeDate: data.chequeDate.toISOString().slice(0, 10) },
+    });
+    return saved;
+  });
+}

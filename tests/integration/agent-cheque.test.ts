@@ -4,7 +4,7 @@ import { createPurchaseContract, postPurchaseContract } from '@/lib/services/pur
 import { createGoodsReceipt, postGoodsReceipt } from '@/lib/services/goods-receipt';
 import { createSalesInvoice, postSalesInvoice } from '@/lib/services/sales';
 import { createReceipt, postReceipt, getInvoiceOutstanding } from '@/lib/services/receipt';
-import { changeChequeStatus } from '@/lib/services/cheque';
+import { changeChequeStatus, editChequeDetails } from '@/lib/services/cheque';
 import { createAgentSettlement, postAgentSettlement, getAgentPositions } from '@/lib/services/agent-ledger';
 import { getCashBankBalance } from '@/lib/services/accounting';
 import { reconcile } from '@/lib/services/reconciliation';
@@ -191,6 +191,14 @@ describe('the second payment: a MAD 150,000 cheque the agent takes away', () => 
     expect(cheque.amount.toString()).toBe('150000');
     // No bank of ours stands behind it: the money comes when Ridwan settles.
     expect(cheque.cashBankAccountId).toBeNull();
+  }, 120_000);
+
+  it('its details can be corrected (client, 21 Dec), and the number stays unique', async () => {
+    const saved = await editChequeDetails({ chequeId, companyId, userId: ctx.admin.id, chequeNumber: 'CHQ-889901', chequeDate: utcDate('2026-03-02'), bankName: 'CIH Bank', beneficiary: null, notes: 'Number typed wrong' });
+    expect(saved.bankName).toBe('CIH Bank');
+    expect(saved.amount.toString()).toBe('150000');
+    // Put back as it was for the tests that follow.
+    await editChequeDetails({ chequeId, companyId, userId: ctx.admin.id, chequeNumber: 'CHQ-889900', chequeDate: utcDate('2026-03-24'), bankName: 'Attijariwafa Bank' });
   }, 120_000);
 
   it('clearing it puts nothing in our bank — he still owes us', async () => {
