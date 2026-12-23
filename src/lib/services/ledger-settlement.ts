@@ -69,8 +69,16 @@ type Candidate = {
   cashBankAccounts: Array<{ id: string }>;
 };
 
-/** Why an account cannot take the other side, or null when it can. */
-function refusal(account: Candidate): string | null {
+/**
+ * Why an account cannot take the other side, or null when it can.
+ *
+ * `matchingVoucher`: a payment that only names the bill a journal voucher
+ * already paid (rent-bills.ts). The voucher took the money out of the bank
+ * against Accrued Expenses; the match moves that from Accrued Expenses onto
+ * the supplier's bill, so Accrued Expenses may take this side then, and only
+ * then.
+ */
+function refusal(account: Candidate, matchingVoucher = false): string | null {
   if (account.status !== 'ACTIVE') return `${account.name} is inactive.`;
   if (!['ASSET', 'LIABILITY', 'EQUITY'].includes(account.type)) {
     return `${account.name} is an income or expense account; a settlement moves a balance between accounts.`;
@@ -81,6 +89,7 @@ function refusal(account: Candidate): string | null {
   if (account.subledgerType !== 'NONE') {
     return `${account.name} is kept per customer, supplier or agent and is settled through their own documents.`;
   }
+  if (matchingVoucher && account.systemKey === ACCOUNT_KEYS.ACCRUED_EXPENSES) return null;
   if (account.systemKey && !account.systemKey.startsWith('INTERCOMPANY_')) {
     return `${account.name} is moved only by its own postings.`;
   }
@@ -124,11 +133,12 @@ export async function assertLedgerSettlementAccount(
   companyId: string,
   accountId: string | null | undefined,
   currency: string,
+  matchingVoucher = false,
 ): Promise<{ id: string; name: string; agentId: string | null }> {
   if (!accountId) throw new BusinessRuleError('Choose the ledger account on the other side.');
   const account = await tx.account.findFirst({ where: { id: accountId, companyId }, select: ACCOUNT_SELECT });
   if (!account) throw new NotFoundError('Account');
-  const why = refusal(account);
+  const why = refusal(account, matchingVoucher);
   if (why) throw new BusinessRuleError(why);
   if (account.currency && account.currency.toUpperCase() !== currency.toUpperCase()) {
     throw new BusinessRuleError(`${account.name} is kept in ${account.currency}, so it cannot take a ${currency} amount.`);
@@ -136,7 +146,12 @@ export async function assertLedgerSettlementAccount(
   return { id: account.id, name: account.name, agentId: account.agentId };
 }
 
-export type LedgerTarget = { ledgerAccountId?: string | null; ledgerAgentId?: string | null };
+export type LedgerTarget = {
+  ledgerAccountId?: string | null;
+  ledgerAgentId?: string | null;
+  /** Set on a payment that matches a journal voucher already paid out of the bank. */
+  matchedJournalEntryId?: string | null;
+};
 
 /**
  * The journal line for the other side, checked. `taking` is the amount being
@@ -171,6 +186,6 @@ export async function resolveLedgerSettlement(
       name: `${agent.agentName} — agent account`,
     };
   }
-  const account = await assertLedgerSettlementAccount(tx, companyId, target.ledgerAccountId, currency);
+  const account = await assertLedgerSettlementAccount(tx, companyId, target.ledgerAccountId, currency, Boolean(target.matchedJournalEntryId));
   return { line: { accountId: account.id, agentId: account.agentId }, name: account.name };
 }

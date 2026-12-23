@@ -122,6 +122,7 @@ export default async function ChartOfAccountsPage() {
                             </Badge>
                           ) : null}
                           {account.systemKey ? <Badge tone="neutral">System</Badge> : null}
+                          {account.parentName ? <Badge tone="neutral">Under {account.parentName}</Badge> : null}
                           {account.status === 'INACTIVE' ? <Badge tone="neutral">Inactive</Badge> : null}
                         </span>
                       </TD>
@@ -169,7 +170,13 @@ export default async function ChartOfAccountsPage() {
                               cashBank: account.cashBank
                                 ? { id: account.cashBank.id, currency: account.cashBank.currency }
                                 : null,
+                              parentId: account.parentId,
+                              hasPostings: !account.debitUsd.isZero() || !account.creditUsd.isZero() || !account.debitLocal.isZero() || !account.creditLocal.isZero(),
                             }}
+                            headings={sections
+                              .flatMap((s) => s.accounts)
+                              .filter((a) => a.id !== account.id && a.status === 'ACTIVE')
+                              .map((a) => ({ value: a.id, label: a.name, type: a.type }))}
                             localCurrency={localCurrency}
                             defaultLocalRate={rates.local}
                           />

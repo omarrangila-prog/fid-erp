@@ -993,6 +993,8 @@ export const ACCOUNT_KEYS = {
   SAMPLING_EXPENSE: 'SAMPLING_EXPENSE',
   /** What customers paid for samples: kept apart on the same statement, never coffee sales. */
   SAMPLE_RECEIPTS: 'SAMPLE_RECEIPTS',
+  /** Rent billed monthly by a supplier (rent-bills.ts): an operating expense of its own, owed on the supplier's account. */
+  RENT_EXPENSE: 'RENT_EXPENSE',
   /**
    * The other direction: a customer pays more than the invoice and tells us
    * to keep the difference. That is income, not a debt owed back to them,

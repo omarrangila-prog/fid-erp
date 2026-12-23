@@ -126,8 +126,8 @@ export async function accruedJournalAllocation(companyId: string, companyCountry
     settled: new Map([...settledBy].map(([id, v]) => [id, toMoney(v)])),
     transferred: new Map([...transferredBy].map(([id, v]) => [id, { amount: toMoney(v.amount), to: [...v.to], keys: [...v.keys] }])),
   });
-  const vouchers = await prisma.$queryRaw<Array<{ postedAt: Date; accrued: string; otherLiabilities: string; liabilityNames: string | null; liabilityKeys: string | null }>>`
-    SELECT je."postedAt",
+  const vouchers = await prisma.$queryRaw<Array<{ id: string; postedAt: Date; accrued: string; otherLiabilities: string; liabilityNames: string | null; liabilityKeys: string | null }>>`
+    SELECT je."id", je."postedAt",
            COALESCE(SUM(CASE WHEN acc."systemKey" = 'ACCRUED_EXPENSES' THEN jl."debitLocal" - jl."creditLocal" ELSE 0 END), 0)::text AS accrued,
            COALESCE(SUM(CASE WHEN acc."type" = 'LIABILITY' AND COALESCE(acc."systemKey", '') <> 'ACCRUED_EXPENSES'
                              THEN jl."creditLocal" - jl."debitLocal" ELSE 0 END), 0)::text AS "otherLiabilities",
@@ -145,6 +145,15 @@ export async function accruedJournalAllocation(companyId: string, companyCountry
     GROUP BY je."id", je."postedAt"
     ORDER BY je."postedAt", je."id"`;
   if (!vouchers.some((v) => dec(v.accrued).greaterThan('0.005'))) return result();
+
+  // A voucher matched to a supplier's bill (rent-bills.ts) paid that bill, not
+  // the accrued costs: what was matched comes off what it settles here.
+  const matches = await prisma.payment.groupBy({
+    by: ['matchedJournalEntryId'],
+    where: { companyId, status: 'POSTED', matchedJournalEntryId: { in: vouchers.map((v) => v.id) } },
+    _sum: { amountLocal: true },
+  });
+  const matchedOn = new Map(matches.map((m) => [m.matchedJournalEntryId!, dec(m._sum.amountLocal ?? 0)]));
 
   const accrued = await prisma.expense.findMany({
     where: { companyId, status: 'POSTED', cashBankAccountId: null, ledgerAccountId: null, ledgerAgentId: null, vendorId: null, payableToAgentId: null },
@@ -189,10 +198,12 @@ export async function accruedJournalAllocation(companyId: string, companyCountry
       const net = dec(v.accrued);
       // Of what came off Accrued Expenses, the part that went to another liability only moved.
       const transfer = net.greaterThan(0) ? Decimal_min(net, Decimal_max(dec(v.otherLiabilities), dec(0))) : dec(0);
+      const matched = matchedOn.get(v.id) ?? dec(0);
+      const settle = net.minus(transfer);
       return {
         at: v.postedAt.getTime(),
         cost: null,
-        settle: net.minus(transfer),
+        settle: settle.greaterThan(0) ? Decimal_max(settle.minus(matched), dec(0)) : settle,
         transfer,
         to: v.liabilityNames ? v.liabilityNames.split(', ') : [],
         keys: v.liabilityKeys ? v.liabilityKeys.split(',') : [],

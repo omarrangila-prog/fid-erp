@@ -1028,6 +1028,8 @@ export async function saveLedgerAccountAction(
         code: data.code ?? undefined,
         name: data.name,
         reportGroup: data.reportGroup,
+        parentId: data.parentId ?? undefined,
+        type: data.type ?? undefined,
       });
 
       await transaction((tx) =>

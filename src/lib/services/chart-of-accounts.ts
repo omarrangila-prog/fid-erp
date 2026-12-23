@@ -359,6 +359,14 @@ const STANDARD_ACCOUNTS: AccountSeed[] = [
     reportGroup: REPORT_GROUPS.OPERATING,
     systemKey: ACCOUNT_KEYS.SAMPLE_RECEIPTS,
   },
+  {
+    // Rent billed by the month by a supplier (rent-bills.ts) — never a shipment's cost.
+    code: '6917',
+    name: 'Rent Expense',
+    type: 'EXPENSE',
+    reportGroup: REPORT_GROUPS.OPERATING,
+    systemKey: ACCOUNT_KEYS.RENT_EXPENSE,
+  },
   // --- Operating expenses --------------------------------------------------
   {
     code: '6000',
@@ -662,6 +670,9 @@ export type ChartAccount = {
   currency: string | null;
   cashBank: { id: string; accountType: CashBankAccountType; currency: string } | null;
   expenseCategory: { id: string; code: string } | null;
+  /** The heading it sits under, when it has one. */
+  parentId: string | null;
+  parentName: string | null;
   balanceUsd: ReturnType<typeof toMoney>;
   balanceLocal: ReturnType<typeof toMoney>;
   /** What has gone through the account, each way, rather than only the net. */
@@ -700,6 +711,7 @@ export async function getChartOfAccounts(companyId: string, localCurrency: strin
     include: {
       cashBankAccounts: { select: { id: true, accountType: true, currency: true }, orderBy: { currency: 'asc' } },
       expenseCategories: { select: { id: true, code: true }, take: 1 },
+      parent: { select: { name: true } },
     },
   });
 
@@ -755,6 +767,8 @@ export async function getChartOfAccounts(companyId: string, localCurrency: strin
       expenseCategory: account.expenseCategories[0]
         ? { id: account.expenseCategories[0].id, code: account.expenseCategories[0].code }
         : null,
+      parentId: account.parentId,
+      parentName: account.parent?.name ?? null,
       balanceUsd: signed.usd,
       balanceLocal: signed.local,
       debitUsd,
@@ -1045,6 +1059,10 @@ export async function updateLedgerAccount(input: {
   code?: string;
   name: string;
   reportGroup?: string | null;
+  /** The heading it sits under; 'NONE' or '' for the top level; undefined leaves it. */
+  parentId?: string | null;
+  /** A change of accounting type — only for an account with nothing posted to it. */
+  type?: string | null;
 }) {
   const name = input.name.trim();
   if (!name) throw new BusinessRuleError('Enter an account name.');
@@ -1053,9 +1071,57 @@ export async function updateLedgerAccount(input: {
     const account = await tx.account.findFirst({ where: { id: input.id, companyId: input.companyId } });
     if (!account) throw new NotFoundError('Account');
 
-    const allowed = REPORT_GROUP_FOR_TYPE[account.type];
+    /*
+     * Renaming and moving under another heading never touch a figure. Changing
+     * the type does: every amount already posted would jump between the
+     * balance sheet and the profit and loss. So the type changes only while
+     * the account is empty; one with history keeps its type, and the balance
+     * is moved to a new account of the right type by a journal.
+     */
+    let type = account.type;
+    if (input.type && input.type !== account.type) {
+      if (!(input.type in REPORT_GROUP_FOR_TYPE)) throw new BusinessRuleError('Choose a valid account type.');
+      if (account.isSystem || account.systemKey) {
+        throw new BusinessRuleError(`${account.name} is a system account, so its type cannot be changed.`);
+      }
+      const posted = await tx.journalLine.count({ where: { accountId: account.id, journalEntry: { status: 'POSTED' } } });
+      if (posted > 0) {
+        throw new BusinessRuleError(
+          `${account.name} already has ${posted} posted line${posted === 1 ? '' : 's'}, so its type cannot be changed — that would move posted amounts between the balance sheet and the profit and loss. Open a new account of the right type and move the balance with a journal voucher.`,
+        );
+      }
+      type = input.type as AccountType;
+    }
+
+    let parentId = account.parentId;
+    if (input.parentId !== undefined && input.parentId !== null) {
+      const wanted = input.parentId === 'NONE' || input.parentId === '' ? null : input.parentId;
+      if (wanted) {
+        if (wanted === account.id) throw new BusinessRuleError('An account cannot sit under itself.');
+        const parent = await tx.account.findFirst({ where: { id: wanted, companyId: input.companyId }, select: { id: true, name: true, type: true, parentId: true } });
+        if (!parent) throw new NotFoundError('Heading account');
+        if (parent.type !== type) {
+          throw new BusinessRuleError(`${parent.name} is a ${parent.type.toLowerCase()} account; ${name} can only sit under a heading of its own type.`);
+        }
+        // Walk up from the new heading: meeting this account would make a loop.
+        let up: string | null = parent.parentId;
+        for (let i = 0; up && i < 50; i++) {
+          if (up === account.id) throw new BusinessRuleError(`${parent.name} already sits under ${name}.`);
+          up = (await tx.account.findUnique({ where: { id: up }, select: { parentId: true } }))?.parentId ?? null;
+        }
+      }
+      parentId = wanted;
+    }
+
+    const allowed = REPORT_GROUP_FOR_TYPE[type];
     const reportGroup =
-      input.reportGroup && allowed.includes(input.reportGroup) ? input.reportGroup : account.reportGroup;
+      input.reportGroup && allowed.includes(input.reportGroup)
+        ? input.reportGroup
+        : type === account.type || (account.reportGroup && allowed.includes(account.reportGroup))
+          ? account.reportGroup
+          : type === 'EXPENSE'
+            ? REPORT_GROUPS.OPERATING
+            : allowed[0];
 
     let code = account.code;
     if (input.code && input.code.trim() !== account.code) {
@@ -1071,7 +1137,7 @@ export async function updateLedgerAccount(input: {
 
     return tx.account.update({
       where: { id: account.id },
-      data: { code, name, reportGroup },
+      data: { code, name, reportGroup, type, parentId },
     });
   });
 }

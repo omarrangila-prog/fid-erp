@@ -113,6 +113,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { label: 'Purchase Orders', href: '/purchases', icon: FileText, permissions: [PERMISSIONS.PURCHASES_VIEW] },
       { label: 'Suppliers', href: '/vendors', icon: Factory, permissions: [PERMISSIONS.VENDORS_VIEW] },
       { label: 'Supplier Ledger', href: '/ledgers/vendors', icon: BookOpen, permissions: [PERMISSIONS.LEDGERS_VIEW] },
+      { label: 'Supplier Rent', href: '/purchases/rent', icon: Building2, permissions: [PERMISSIONS.EXPENSES_VIEW] },
       { label: 'Goods Receipts', href: '/goods-receipts', icon: PackageCheck, permissions: [PERMISSIONS.INVENTORY_VIEW] },
       { label: 'Payments Made', href: '/finance/payments', icon: ArrowUpFromLine, permissions: [PERMISSIONS.PAYMENTS_VIEW] },
       { label: 'Payables', href: '/finance/payables', icon: HandCoins, permissions: [PERMISSIONS.PAYABLES_VIEW] },

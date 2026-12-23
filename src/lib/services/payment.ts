@@ -59,6 +59,8 @@ export type PaymentInput = {
   shipmentId?: string | null;
   reference?: string | null;
   description?: string | null;
+  /** A journal voucher that already paid this out of the bank; the payment only names the bill it paid. */
+  matchedJournalEntryId?: string | null;
   allocations?: PaymentAllocationInput[];
   /**
    * The user's explicit choice to leave money not put against a cost on the
@@ -630,6 +632,7 @@ export async function createPayment(input: PaymentInput, userId: string) {
         shipmentId: await ownShipmentId(tx, input.companyId, input.shipmentId),
         reference: input.reference ?? null,
         description: input.description ?? null,
+        matchedJournalEntryId: input.matchedJournalEntryId ?? null,
         status: 'DRAFT',
         createdById: userId,
         allocations: { create: allocations },

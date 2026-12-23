@@ -65,6 +65,8 @@ export type ExpenseInput = {
   roastingBatchId?: string | null;
   reference?: string | null;
   description?: string | null;
+  /** The supplier's invoice date, when the cost belongs to another month (a rent bill). Left alone on edit when not given. */
+  billDate?: Date | null;
 };
 
 function computeExpenseAmounts(input: ExpenseInput & { localCurrency: string }) {
@@ -379,6 +381,7 @@ export async function createExpenseIn(tx: Tx, input: ExpenseInput, userId: strin
         taxAmountUsd: tax.taxAmountUsd,
         reference: input.reference ?? null,
         description: input.description ?? null,
+        billDate: input.billDate ?? null,
         roastingBatchId: input.roastingBatchId ?? null,
         status: 'DRAFT',
         createdById: userId,
@@ -521,6 +524,7 @@ export async function updateExpense(id: string, input: ExpenseInput, userId: str
         data: {
           reference: input.reference ?? null,
           description: input.description ?? null,
+          ...(input.billDate !== undefined ? { billDate: input.billDate } : {}),
         },
       });
 
@@ -617,6 +621,7 @@ export async function updateExpense(id: string, input: ExpenseInput, userId: str
         taxAmountUsd: tax.taxAmountUsd,
         reference: input.reference ?? null,
         description: input.description ?? null,
+        ...(input.billDate !== undefined ? { billDate: input.billDate } : {}),
         // Its posting has just been taken back out, so it is a draft again
         // for as long as it takes to write the new one.
         ...(wasPosted ? { status: 'DRAFT' as const, reversedAt: null, reversalReason: null } : {}),

@@ -1690,6 +1690,8 @@ model Payment {
   shipmentId        String?
   reference         String?
   description       String?
+  /// A payment already made through a journal voucher, matched to a bill: the voucher moved the bank, this only names the bill.
+  matchedJournalEntryId String?
   status            TransactionStatus @default(DRAFT)
   postedAt          DateTime?
   reversedAt        DateTime?
@@ -1714,6 +1716,7 @@ model Payment {
   @@index([companyId, paymentDate])
   @@index([ledgerAccountId])
   @@index([ledgerAgentId])
+  @@index([matchedJournalEntryId])
   @@map("payments")
 }
 
@@ -1793,6 +1796,8 @@ model Expense {
   taxRatePct             Decimal              @default(0) @db.Decimal(9, 4)
   taxAmount              Decimal              @default(0) @db.Decimal(18, 4)
   taxAmountUsd           Decimal              @default(0) @db.Decimal(18, 4)
+  /// The supplier's invoice date, when it differs from the month the cost belongs to (rent billed for a month).
+  billDate               DateTime?            @db.Date
   reference              String?
   description            String?
   status                 TransactionStatus    @default(DRAFT)

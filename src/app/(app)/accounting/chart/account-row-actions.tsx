@@ -30,7 +30,59 @@ export type ChartRowAccount = {
   subledgerType: string;
   cashBank: { id: string; currency?: string } | null;
   currency?: string | null;
+  parentId?: string | null;
+  /** Anything posted to it: then its type is fixed. */
+  hasPostings?: boolean;
 };
+
+const TYPE_OPTIONS = [
+  { value: 'ASSET', label: 'Asset' },
+  { value: 'LIABILITY', label: 'Liability' },
+  { value: 'EQUITY', label: 'Equity' },
+  { value: 'INCOME', label: 'Revenue' },
+  { value: 'EXPENSE', label: 'Expense' },
+];
+const TYPE_WORD: Record<string, string> = Object.fromEntries(TYPE_OPTIONS.map((o) => [o.value, o.label]));
+
+/**
+ * The heading (parent) field, and the type — which is offered only while
+ * nothing is posted to the account. Changing the type of an account with
+ * history would move posted figures between the balance sheet and the profit
+ * and loss, so it is said so instead.
+ */
+function structureFields(account: ChartRowAccount, headings: Array<{ value: string; label: string; type: string }>): FieldSpec[] {
+  const fields: FieldSpec[] = [
+    {
+      kind: 'select',
+      name: 'parentId',
+      label: 'Sits under (heading)',
+      hint: `Only a ${TYPE_WORD[account.type]?.toLowerCase() ?? ''} account can be the heading. Moving it changes no figure.`,
+      options: [
+        { value: 'NONE', label: '— Top level, no heading —' },
+        ...headings.filter((h) => h.type === account.type).map((h) => ({ value: h.value, label: h.label })),
+      ],
+    },
+  ];
+  if (!account.isSystem && !account.hasPostings) {
+    fields.push({
+      kind: 'select',
+      name: 'type',
+      label: 'Account type',
+      required: true,
+      hint: 'Nothing is posted to this account yet, so its type can still be changed.',
+      options: TYPE_OPTIONS,
+    });
+  } else {
+    fields.push({
+      kind: 'section',
+      title: `Account type: ${TYPE_WORD[account.type] ?? account.type} — fixed`,
+      description: account.isSystem
+        ? 'A system account keeps its type: posting depends on it.'
+        : 'Entries are already posted to this account, so its type cannot change — that would move posted amounts between the balance sheet and the profit and loss. To reclassify, open a new account of the right type and move the balance with a journal voucher.',
+    });
+  }
+  return fields;
+}
 
 const EDIT_FIELDS: FieldSpec[] = [
   { kind: 'text', name: 'name', label: 'Account name', required: true },
@@ -58,8 +110,10 @@ export function AccountRowActions({
   account,
   localCurrency,
   defaultLocalRate,
+  headings = [],
 }: {
   account: ChartRowAccount;
+  headings?: Array<{ value: string; label: string; type: string }>;
   localCurrency: string;
   defaultLocalRate: string;
 }) {
@@ -157,14 +211,16 @@ export function AccountRowActions({
         title={account.isSystem ? 'Rename account' : 'Edit account'}
         description={
           account.isSystem
-            ? 'A built-in account can be renamed and moved on the statements.'
-            : undefined
+            ? 'A built-in account can be renamed, put under a heading and moved on the statements.'
+            : 'Rename it, put it under a heading, or move it on the statements.'
         }
-        fields={account.isSystem ? SYSTEM_EDIT_FIELDS : EDIT_FIELDS}
+        fields={[...(account.isSystem ? SYSTEM_EDIT_FIELDS : EDIT_FIELDS), ...structureFields(account, headings)]}
         defaults={{
           code: account.code,
           name: account.name,
           reportGroup: account.reportGroup ?? STATEMENT_GROUP_OPTIONS[0].value,
+          parentId: account.parentId ?? 'NONE',
+          type: account.type,
         }}
         action={saveLedgerAccountAction.bind(null, account.id)}
         submitLabel="Save"

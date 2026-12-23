@@ -489,6 +489,10 @@ export const ledgerAccountUpdateSchema = z.object({
   code: optionalText(20),
   name: requiredText('Account name', 120),
   reportGroup: optionalText(40),
+  /** The heading it sits under; NONE puts it back at the top level. */
+  parentId: optionalText(40),
+  /** Only an account with nothing posted to it may change type. */
+  type: optionalText(20),
 });
 
 export const ledgerOpeningSchema = z.object({
