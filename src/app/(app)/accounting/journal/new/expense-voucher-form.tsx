@@ -1,0 +1,209 @@
+'use client';
+
+import * as React from 'react';
+import { useRouter } from 'next/navigation';
+import { toast } from 'sonner';
+import { Plus, Trash2 } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Input, Select } from '@/components/ui/input';
+import { Field } from '@/components/ui/field';
+import { Combobox, type ComboOption } from '@/components/ui/combobox';
+import { Card, CardContent } from '@/components/ui/card';
+import { useClientKey } from '@/lib/use-client-key';
+import { postExpenseVoucherAction } from '@/server/actions/expense-voucher-actions';
+
+type Line = { key: number; shipmentId: string | null; categoryId: string; amount: string; description: string };
+const validAmount = (v: string) => /^\d+(\.\d{1,2})?$/.test(v.trim()) && Number(v) > 0;
+const fmt = (v: number, currency: string) => `${currency} ${v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+/**
+ * One amount out of cash or bank, spread over several shipments (or general
+ * costs): the bank shows the one amount, each shipment carries its share.
+ */
+export function ExpenseVoucherForm({
+  accounts,
+  shipments,
+  categories,
+  currency,
+  today,
+}: {
+  accounts: Array<{ value: string; label: string; accountType: string }>;
+  shipments: ComboOption[];
+  categories: Array<{ value: string; label: string; kind: 'SHIPMENT' | 'GENERAL' }>;
+  currency: string;
+  today: string;
+}) {
+  const router = useRouter();
+  const clientKey = useClientKey();
+  const [pending, startTransition] = React.useTransition();
+  const [date, setDate] = React.useState(today);
+  const [accountId, setAccountId] = React.useState<string | null>(null);
+  const [cheque, setCheque] = React.useState(false);
+  const [chequeNumber, setChequeNumber] = React.useState('');
+  const [payee, setPayee] = React.useState('');
+  const [kind, setKind] = React.useState<'SHIPMENT' | 'GENERAL'>('SHIPMENT');
+  const [reference, setReference] = React.useState('');
+  const [memo, setMemo] = React.useState('');
+  const next = React.useRef(2);
+  const blank = (key: number): Line => ({ key, shipmentId: null, categoryId: '', amount: '', description: '' });
+  const [lines, setLines] = React.useState<Line[]>([blank(0), blank(1)]);
+  const [saved, setSaved] = React.useState(false);
+
+  const account = accounts.find((a) => a.value === accountId);
+  const isBank = account ? account.accountType !== 'CASH' : false;
+  const shown = categories.filter((c) => c.kind === kind);
+  const total = lines.reduce((t, l) => t + (validAmount(l.amount) ? Number(l.amount) : 0), 0);
+  const ready =
+    Boolean(date && accountId && !saved) &&
+    (!cheque || !isBank || Boolean(chequeNumber.trim() && payee.trim())) &&
+    lines.length > 0 &&
+    lines.every((l) => l.categoryId && validAmount(l.amount) && (kind === 'GENERAL' || l.shipmentId));
+
+  const update = (key: number, patch: Partial<Line>) => setLines((prev) => prev.map((l) => (l.key === key ? { ...l, ...patch } : l)));
+
+  const submit = () => {
+    if (!ready || !account) return;
+    startTransition(async () => {
+      const method = cheque && isBank ? 'CHEQUE' : isBank ? 'BANK_TRANSFER' : 'CASH';
+      const result = await postExpenseVoucherAction({
+        clientKey: clientKey(),
+        date,
+        cashBankAccountId: account.value,
+        method,
+        cheque: method === 'CHEQUE' ? { chequeNumber: chequeNumber.trim(), chequeDate: date, bankName: account.label, beneficiary: payee.trim() } : null,
+        kind,
+        reference: reference.trim() || null,
+        memo: memo.trim() || null,
+        lines: lines.map((l) => ({
+          shipmentId: kind === 'SHIPMENT' ? l.shipmentId : null,
+          expenseCategoryId: l.categoryId,
+          amount: l.amount.trim(),
+          description: l.description.trim() || null,
+        })),
+      });
+      if (!result.ok) {
+        toast.error(result.error);
+        return;
+      }
+      setSaved(true);
+      toast.success(result.message ?? 'Posted.');
+      router.push(`/finance/payments/${result.data.paymentId}`);
+    });
+  };
+
+  return (
+    <Card>
+      <CardContent className="space-y-4 pt-6" data-testid="expense-voucher">
+        <p className="text-sm text-ink-muted">
+          One amount paid out once — for example one cheque of {currency} 10,000 that paid transport on two shipments. The bank shows the one amount; each shipment
+          gets its own share in its landed cost.
+        </p>
+        <div className="grid gap-3 sm:grid-cols-3">
+          <Field label="Date" htmlFor="ev-date" required>
+            <Input id="ev-date" type="date" value={date} onChange={(e) => setDate(e.target.value)} data-testid="ev-date" />
+          </Field>
+          <Field label="Paid from" htmlFor="ev-account" required hint={`Only ${currency} accounts are shown.`}>
+            <Combobox id="ev-account" options={accounts} value={accountId} onChange={setAccountId} placeholder="Choose cash or bank…" />
+          </Field>
+          <Field label="Reference" htmlFor="ev-reference" hint="Bank advice, cheque or receipt number.">
+            <Input id="ev-reference" value={reference} onChange={(e) => setReference(e.target.value)} maxLength={60} data-testid="ev-reference" />
+          </Field>
+        </div>
+        {isBank ? (
+          <div className="flex flex-wrap items-end gap-3">
+            <label className="flex items-center gap-2 text-sm">
+              <input type="checkbox" checked={cheque} onChange={(e) => setCheque(e.target.checked)} data-testid="ev-cheque" />
+              Paid by cheque
+            </label>
+            {cheque ? (
+              <>
+                <Field label="Cheque number" htmlFor="ev-cheque-number" required>
+                  <Input id="ev-cheque-number" value={chequeNumber} onChange={(e) => setChequeNumber(e.target.value)} maxLength={40} />
+                </Field>
+                <Field label="Made out to" htmlFor="ev-payee" required>
+                  <Input id="ev-payee" value={payee} onChange={(e) => setPayee(e.target.value)} maxLength={160} />
+                </Field>
+              </>
+            ) : null}
+          </div>
+        ) : null}
+
+        <fieldset>
+          <legend className="mb-1.5 text-xs font-medium text-ink">What was it for?</legend>
+          <div className="flex gap-2">
+            {(
+              [
+                ['SHIPMENT', 'Shipment expense'],
+                ['GENERAL', 'General expense'],
+              ] as const
+            ).map(([value, label]) => (
+              <label key={value} className={`flex cursor-pointer items-center gap-2 rounded-lg border-2 px-3 py-2 text-xs ${kind === value ? 'border-forest-500 bg-forest-50/60 font-medium' : 'border-line'}`}>
+                <input
+                  type="radio"
+                  name="ev-kind"
+                  value={value}
+                  checked={kind === value}
+                  onChange={() => {
+                    setKind(value);
+                    setLines((prev) => prev.map((l) => ({ ...l, categoryId: '', shipmentId: null })));
+                  }}
+                />
+                {label}
+              </label>
+            ))}
+          </div>
+        </fieldset>
+
+        <div className="space-y-2">
+          {lines.map((l, i) => (
+            <div key={l.key} className="grid items-end gap-2 rounded-md border border-line p-3 sm:grid-cols-12" data-testid="ev-line">
+              {kind === 'SHIPMENT' ? (
+                <Field label={`Shipment ${i + 1}`} htmlFor={`ev-ship-${l.key}`} required className="sm:col-span-4">
+                  <Combobox id={`ev-ship-${l.key}`} options={shipments} value={l.shipmentId} onChange={(v) => update(l.key, { shipmentId: v })} placeholder="Choose the shipment…" wrap />
+                </Field>
+              ) : null}
+              <Field label="Paid for" htmlFor={`ev-cat-${l.key}`} required className={kind === 'SHIPMENT' ? 'sm:col-span-3' : 'sm:col-span-5'}>
+                <Select id={`ev-cat-${l.key}`} value={l.categoryId} onChange={(e) => update(l.key, { categoryId: e.target.value })} data-testid="ev-category">
+                  <option value="">Transport, loading, tips…</option>
+                  {shown.map((c) => (
+                    <option key={c.value} value={c.value}>
+                      {c.label}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              <Field label={`Amount (${currency})`} htmlFor={`ev-amt-${l.key}`} required className="sm:col-span-2">
+                <Input id={`ev-amt-${l.key}`} inputMode="decimal" value={l.amount} onChange={(e) => update(l.key, { amount: e.target.value })} data-testid="ev-amount" />
+              </Field>
+              <Field label="Note" htmlFor={`ev-note-${l.key}`} className={kind === 'SHIPMENT' ? 'sm:col-span-2' : 'sm:col-span-4'}>
+                <Input id={`ev-note-${l.key}`} value={l.description} onChange={(e) => update(l.key, { description: e.target.value })} maxLength={600} />
+              </Field>
+              <div className="sm:col-span-1">
+                <Button type="button" variant="outline" size="sm" aria-label="Remove line" disabled={lines.length === 1} onClick={() => setLines((prev) => prev.filter((x) => x.key !== l.key))}>
+                  <Trash2 />
+                </Button>
+              </div>
+            </div>
+          ))}
+          <Button type="button" variant="outline" size="sm" onClick={() => setLines((prev) => [...prev, blank(next.current++)])} data-testid="ev-add-line">
+            <Plus />
+            Add line
+          </Button>
+        </div>
+
+        <Field label="Memo" htmlFor="ev-memo">
+          <Input id="ev-memo" value={memo} onChange={(e) => setMemo(e.target.value)} maxLength={500} />
+        </Field>
+
+        <div className="flex items-center justify-between gap-3 rounded-md bg-forest-50 p-3 text-sm">
+          <span>
+            Out of {account?.label ?? 'the account'} once: <strong className="tnum" data-testid="ev-total">{fmt(total, currency)}</strong>
+          </span>
+          <Button onClick={submit} disabled={!ready || pending} data-testid="ev-save">
+            {pending ? 'Posting…' : 'Post Expense Payment'}
+          </Button>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}

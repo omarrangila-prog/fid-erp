@@ -4,15 +4,16 @@ import * as React from 'react';
 import { GuidedChooser } from '@/app/(app)/accounting/journal/new/guided-chooser';
 
 /**
- * General Entry's three ways in: the simple two-sided entry most people want,
+ * General Entry's ways in (and an expense paid once over several shipments): the simple two-sided entry most people want,
  * the guided list that sends a business event to its own screen, and the
  * multi-line journal for an accountant. All three stay on the page so a
  * half-filled form is not lost by looking at another tab.
  */
-export function GeneralEntryTabs({ simple, advanced }: { simple: React.ReactNode; advanced: React.ReactNode }) {
-  const [tab, setTab] = React.useState<'simple' | 'guided' | 'advanced'>('simple');
+export function GeneralEntryTabs({ simple, advanced, expense }: { simple: React.ReactNode; advanced: React.ReactNode; expense?: React.ReactNode }) {
+  const [tab, setTab] = React.useState<'simple' | 'expense' | 'guided' | 'advanced'>('simple');
   const tabs = [
     ['simple', 'Simple entry'],
+    ...(expense ? ([['expense', 'Expense — one payment, several shipments']] as const) : []),
     ['guided', 'Guided — open the right screen'],
     ['advanced', 'Advanced journal entry'],
   ] as const;
@@ -36,6 +37,7 @@ export function GeneralEntryTabs({ simple, advanced }: { simple: React.ReactNode
         ))}
       </div>
       <div hidden={tab !== 'simple'}>{simple}</div>
+      {expense ? <div hidden={tab !== 'expense'}>{expense}</div> : null}
       <div hidden={tab !== 'guided'}>
         <GuidedChooser onAdvanced={() => setTab('advanced')} />
       </div>
