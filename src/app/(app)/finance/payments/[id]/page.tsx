@@ -70,7 +70,13 @@ export default async function PaymentDetailPage({ params }: { params: Promise<{ 
 
   const warehouses = await getWarehouseLabels(user.activeCompany.id);
   const applied = sum(payment.allocations.map((a) => dec(a.amountUsd)));
-  const onAccount = dec(payment.amountUsd).minus(applied);
+  // Fully used in its own currency leaves nothing on account: orders with
+  // different USD rates make the two USD totals differ, and that is exchange.
+  const fullyApplied =
+    payment.allocations.length > 0 &&
+    payment.allocations.every((a) => (a.purchaseContract ?? a.expense)?.currency === payment.currency) &&
+    sum(payment.allocations.map((a) => dec(a.amount))).greaterThanOrEqualTo(dec(payment.amount));
+  const onAccount = fullyApplied ? dec(0) : dec(payment.amountUsd).minus(applied);
 
   return (
     <div className="space-y-6">

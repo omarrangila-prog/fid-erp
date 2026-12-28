@@ -9,6 +9,7 @@ import { Input, Select } from '@/components/ui/input';
 import { Field } from '@/components/ui/field';
 import { Combobox, type ComboOption } from '@/components/ui/combobox';
 import { Card, CardContent } from '@/components/ui/card';
+import { safely } from '@/lib/safely';
 import { useClientKey } from '@/lib/use-client-key';
 import { postExpenseVoucherAction } from '@/server/actions/expense-voucher-actions';
 
@@ -48,6 +49,7 @@ export function ExpenseVoucherForm({
   const blank = (key: number): Line => ({ key, shipmentId: null, categoryId: '', amount: '', description: '' });
   const [lines, setLines] = React.useState<Line[]>([blank(0), blank(1)]);
   const [saved, setSaved] = React.useState(false);
+  const [error, setError] = React.useState<string | null>(null);
 
   const account = accounts.find((a) => a.value === accountId);
   const isBank = account ? account.accountType !== 'CASH' : false;
@@ -63,9 +65,10 @@ export function ExpenseVoucherForm({
 
   const submit = () => {
     if (!ready || !account) return;
+    setError(null);
     startTransition(async () => {
       const method = cheque && isBank ? 'CHEQUE' : isBank ? 'BANK_TRANSFER' : 'CASH';
-      const result = await postExpenseVoucherAction({
+      const result = await safely(postExpenseVoucherAction({
         clientKey: clientKey(),
         date,
         cashBankAccountId: account.value,
@@ -80,8 +83,9 @@ export function ExpenseVoucherForm({
           amount: l.amount.trim(),
           description: l.description.trim() || null,
         })),
-      });
+      }));
       if (!result.ok) {
+        setError(result.error);
         toast.error(result.error);
         return;
       }
@@ -194,6 +198,12 @@ export function ExpenseVoucherForm({
         <Field label="Memo" htmlFor="ev-memo">
           <Input id="ev-memo" value={memo} onChange={(e) => setMemo(e.target.value)} maxLength={500} />
         </Field>
+
+        {error ? (
+          <p role="alert" className="rounded-md bg-red-50 p-3 text-sm font-medium text-red-700" data-testid="ev-error">
+            Not posted — nothing was saved. {error}
+          </p>
+        ) : null}
 
         <div className="flex items-center justify-between gap-3 rounded-md bg-forest-50 p-3 text-sm">
           <span>

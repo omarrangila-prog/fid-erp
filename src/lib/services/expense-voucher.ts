@@ -124,10 +124,11 @@ export async function postExpenseVoucher(input: ExpenseVoucherInput, userId: str
         reference: input.reference?.trim() || null,
         description: input.memo?.trim() || `One payment for ${input.lines.length} expense${input.lines.length === 1 ? '' : 's'}`,
         allocations: expenseIds.map((id, i) => ({ expenseId: id, amount: amounts[i].toFixed(4) })),
+        ownCostIds: expenseIds,
       },
       userId,
     );
-    await postPaymentIn(tx, { id: payment.id, companyId: input.companyId, userId });
+    await postPaymentIn(tx, { id: payment.id, companyId: input.companyId, userId, ownCostIds: expenseIds });
     return { paymentId: payment.id, expenseIds };
   }, 120_000);
 }

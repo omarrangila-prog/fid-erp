@@ -59,6 +59,12 @@ export type PaymentInput = {
   shipmentId?: string | null;
   reference?: string | null;
   description?: string | null;
+  /**
+   * Costs booked together with this payment, by the same entry
+   * (expense-voucher.ts): it is what pays them, so an advance waiting on
+   * Accrued Expenses from an earlier voucher does not claim them first.
+   */
+  ownCostIds?: string[];
   /** A journal voucher that already paid this out of the bank; the payment only names the bill it paid. */
   matchedJournalEntryId?: string | null;
   allocations?: PaymentAllocationInput[];
@@ -128,10 +134,15 @@ export async function getContractOutstanding(
   };
 }
 
-/** Outstanding on one supplier-accrued cost, in its own currency and in USD. */
+/**
+ * Outstanding on one supplier-accrued cost, in its own currency and in USD.
+ * `beforeVouchers` leaves out what journal vouchers on Accrued Expenses settle:
+ * for a cost the payment in hand is itself the payment of (see `ownCostIds`).
+ */
 export async function getExpenseOutstanding(
   tx: Tx,
   expenseId: string,
+  beforeVouchers = false,
 ): Promise<{ amount: Decimal; amountUsd: Decimal; currency: string }> {
   const expense = await tx.expense.findUniqueOrThrow({
     where: { id: expenseId },
@@ -184,7 +195,7 @@ export async function getExpenseOutstanding(
   // so what can still be paid here is exactly what every screen calls owed.
   let byJournal = new Decimal(0);
   let byJournalUsd = new Decimal(0);
-  if (isUnpaidBill && !expense.vendorId && !dec(expense.amountLocal).isZero()) {
+  if (!beforeVouchers && isUnpaidBill && !expense.vendorId && !dec(expense.amountLocal).isZero()) {
     const local = (await accruedJournalSettlements(expense.companyId, expense.company.country)).get(expenseId);
     if (local) {
       byJournal = toMoney(local.times(dec(expense.amount)).dividedBy(dec(expense.amountLocal)));
@@ -209,6 +220,7 @@ async function buildAllocations(
     paymentRateToUsd: Decimal;
     allocations: PaymentAllocationInput[];
     keepRemainderAsAdvance?: boolean;
+    ownCostIds?: string[];
   },
 ) {
   const rows: Array<{
@@ -277,7 +289,7 @@ async function buildAllocations(
             status: expense.status,
             currency: expense.currency,
             rateToUsd: expense.rateToUsd,
-            outstanding: await getExpenseOutstanding(tx, expense.id),
+            outstanding: await getExpenseOutstanding(tx, expense.id, params.ownCostIds?.includes(expense.id)),
             isContract: false,
           };
         })();
@@ -606,6 +618,7 @@ export async function createPayment(input: PaymentInput, userId: string) {
       paymentRateToUsd: amounts.rateToUsd,
       allocations: input.allocations ?? [],
       keepRemainderAsAdvance: input.keepRemainderAsAdvance,
+      ownCostIds: input.ownCostIds,
     });
 
     const paymentNumber = await nextReference(tx, {
@@ -701,6 +714,11 @@ export async function updatePayment(id: string, input: PaymentInput, userId: str
       await tx.payment.update({ where: { id }, data: { status: 'DRAFT' } });
     }
 
+    // Taking the posting out frees the costs it paid; correcting it pays them again, before any waiting advance can.
+    const ownCostIds = wasPosted
+      ? (await tx.paymentAllocation.findMany({ where: { paymentId: id, expenseId: { not: null } }, select: { expenseId: true } })).map((a) => a.expenseId!)
+      : [];
+
     const vendor = await requireVendorIfNamed(tx, input);
 
     const company = await getCompanyContext(tx, input.companyId);
@@ -715,6 +733,7 @@ export async function updatePayment(id: string, input: PaymentInput, userId: str
       paymentRateToUsd: amounts.rateToUsd,
       allocations: input.allocations ?? [],
       keepRemainderAsAdvance: input.keepRemainderAsAdvance,
+      ownCostIds,
     });
 
     // The rates this payment's dollars were locked at, by order, to give back when it is posted again.
@@ -776,7 +795,7 @@ export async function updatePayment(id: string, input: PaymentInput, userId: str
 
     if (!wasPosted) return payment;
 
-    await postPaymentIn(tx, { id, companyId: input.companyId, userId, keepRateLocks });
+    await postPaymentIn(tx, { id, companyId: input.companyId, userId, keepRateLocks, ownCostIds });
     // Same payment, same day it reached the books.
     return tx.payment.update({
       where: { id },
@@ -799,6 +818,8 @@ export async function postPaymentIn(
     userId: string;
     /** A posted payment corrected in place keeps the rate its dollars were locked at, by order. */
     keepRateLocks?: Map<string, Decimal>;
+    /** See PaymentInput.ownCostIds. */
+    ownCostIds?: string[];
   },
 ) {
   const locked = await tx.$queryRaw<Array<{ id: string; status: string }>>`
@@ -833,7 +854,7 @@ export async function postPaymentIn(
   for (const alloc of payment.allocations) {
     const outstanding = alloc.purchaseContractId
       ? await getContractOutstanding(tx, alloc.purchaseContractId)
-      : await getExpenseOutstanding(tx, alloc.expenseId!);
+      : await getExpenseOutstanding(tx, alloc.expenseId!, params.ownCostIds?.includes(alloc.expenseId!));
     if (dec(alloc.amount).greaterThan(outstanding.amount)) {
       const label = alloc.purchaseContract
         ? `Contract ${alloc.purchaseContract.contractNumber}`
