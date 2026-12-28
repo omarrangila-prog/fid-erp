@@ -9,6 +9,7 @@ import { Input, Select } from '@/components/ui/input';
 import { Field } from '@/components/ui/field';
 import { Combobox, type ComboOption } from '@/components/ui/combobox';
 import { Card, CardContent } from '@/components/ui/card';
+import { ledgerForCategories } from '@/lib/ledger-sections';
 import { safely } from '@/lib/safely';
 import { useClientKey } from '@/lib/use-client-key';
 import { postExpenseVoucherAction } from '@/server/actions/expense-voucher-actions';
@@ -45,7 +46,8 @@ export function ExpenseVoucherForm({
   const [pending, startTransition] = React.useTransition();
   const [date, setDate] = React.useState(today);
   const [accountId, setAccountId] = React.useState<string | null>(null);
-  const [ledgerId, setLedgerId] = React.useState('');
+  // Null until somebody chooses: the lines decide it. A choice made by hand stays, "No ledger" included.
+  const [chosenLedger, setChosenLedger] = React.useState<string | null>(null);
   const [cheque, setCheque] = React.useState(false);
   const [chequeNumber, setChequeNumber] = React.useState('');
   const [payee, setPayee] = React.useState('');
@@ -60,6 +62,8 @@ export function ExpenseVoucherForm({
 
   const account = accounts.find((a) => a.value === accountId);
   const isBank = account ? account.accountType !== 'CASH' : false;
+  const suggested = ledgerForCategories(lines.map((l) => categories.find((c) => c.value === l.categoryId)?.label ?? ''), ledgers);
+  const ledgerId = chosenLedger ?? suggested;
   const ledger = ledgers.find((l) => l.value === ledgerId);
   const owed = Boolean(ledger) && accountId === OWED;
   const byCheque = cheque && isBank && !ledger;
@@ -86,7 +90,8 @@ export function ExpenseVoucherForm({
         method,
         cheque: method === 'CHEQUE' ? { chequeNumber: chequeNumber.trim(), chequeDate: date, bankName: account!.label, beneficiary: payee.trim() } : null,
         kind,
-        reference: reference.trim() || null,
+        // A cheque ticked before a ledger was chosen: its number is not lost.
+        reference: reference.trim() || (ledger && cheque ? chequeNumber.trim() : '') || null,
         memo: memo.trim() || null,
         lines: lines.map((l) => ({
           shipmentId: kind === 'SHIPMENT' ? l.shipmentId : null,
@@ -117,12 +122,12 @@ export function ExpenseVoucherForm({
           <Field label="Date" htmlFor="ev-date" required>
             <Input id="ev-date" type="date" value={date} onChange={(e) => setDate(e.target.value)} data-testid="ev-date" />
           </Field>
-          <Field label="Ledger (who billed it)" htmlFor="ev-ledger" hint="Optional. The bill and its payment show on this ledger.">
+          <Field label="Ledger (who billed it)" htmlFor="ev-ledger" hint={ledger ? 'Every line goes on this ledger. Choose No ledger to leave it off.' : 'Optional. The bill and its payment show on this ledger.'}>
             <Select
               id="ev-ledger"
               value={ledgerId}
               onChange={(e) => {
-                setLedgerId(e.target.value);
+                setChosenLedger(e.target.value);
                 if (!e.target.value && accountId === OWED) setAccountId(null);
               }}
               data-testid="ev-ledger"
@@ -148,6 +153,9 @@ export function ExpenseVoucherForm({
             <Input id="ev-reference" value={reference} onChange={(e) => setReference(e.target.value)} maxLength={60} data-testid="ev-reference" />
           </Field>
         </div>
+        {isBank && ledger ? (
+          <p className="text-xs text-ink-muted">Paid by cheque? Put its number in Reference. The bank goes down now, not when the cheque clears.</p>
+        ) : null}
         {isBank && !ledger ? (
           <div className="flex flex-wrap items-end gap-3">
             <label className="flex items-center gap-2 text-sm">
@@ -242,7 +250,7 @@ export function ExpenseVoucherForm({
 
         <div className="flex items-center justify-between gap-3 rounded-md bg-forest-50 p-3 text-sm">
           <span>
-            {owed ? `Owed on ${ledger!.label}` : `Out of ${account?.label ?? 'the account'} once`}: <strong className="tnum" data-testid="ev-total">{fmt(total, currency)}</strong>
+            {owed ? `Owed on ${ledger!.label}` : `Out of ${account?.label ?? 'the account'} once${ledger ? `, on the ${ledger.label} ledger` : ''}`}: <strong className="tnum" data-testid="ev-total">{fmt(total, currency)}</strong>
           </span>
           <Button onClick={submit} disabled={!ready || pending} data-testid="ev-save">
             {pending ? 'Posting…' : owed ? 'Post Bill' : 'Post Expense Payment'}

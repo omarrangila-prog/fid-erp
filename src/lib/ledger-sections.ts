@@ -49,3 +49,13 @@ export const isRelatedPartyAccount = (account: { name: string; systemKey: string
  */
 export const isBillLedger = (account: { type: string; name: string; systemKey: string | null; agentId: string | null }): boolean =>
   account.type === 'LIABILITY' && !account.systemKey && !account.agentId && !isRelatedPartyAccount(account) && !/related part/i.test(account.name);
+
+/**
+ * The ledger an expense voucher starts on, from what its lines are paid for
+ * (client, 28 Dec): "ipsen rent & loading etc" is billed by IPSEN, so its
+ * ledger is chosen without being asked for. Empty when no line is Ipsen's.
+ */
+export function ledgerForCategories(categories: string[], ledgers: Array<{ value: string; label: string }>): string {
+  if (!categories.some((name) => /ipsen/i.test(name))) return '';
+  return ledgers.find((l) => /ipsen/i.test(l.label))?.value ?? '';
+}
