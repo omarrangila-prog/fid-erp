@@ -3,6 +3,7 @@ import { dec, toMoney, type Decimal } from '@/lib/money';
 import { getCommissionPaidByExpense } from '@/lib/services/agent-commission';
 import { supplierGrossPayable } from '@/lib/services/tax';
 import { LIVE_ENTRY_SQL } from '@/lib/services/journal-visibility';
+import { isBillLedger } from '@/lib/ledger-sections';
 
 /**
  * Whether a cost has been paid, and from where — one answer for every screen.
@@ -16,6 +17,9 @@ import { LIVE_ENTRY_SQL } from '@/lib/services/journal-visibility';
  *                          booked: the money left then. Paid.
  *   ledger to ledger       settled at once against another account in the
  *                          books (a person, a loan, the other company). Paid.
+ *   owed on a ledger       booked to the ledger of whoever billed it (the
+ *                          warehouse IPSEN); what is paid on that ledger
+ *                          settles its oldest bill first.
  *   owed to an agent       settled by commission paid to that agent.
  *   owed to a supplier,    settled by posted payments allocated to it; a
  *   or to nobody yet       bounced or cancelled cheque settles nothing.
@@ -69,6 +73,8 @@ export type ExpenseSettlement = {
   transferredTo: string[];
   /** System keys of the accounts it moved to. */
   transferredToKeys: string[];
+  /** The ledger it was billed on (see isBillLedger), when it is owed on one. */
+  billLedger: string | null;
 };
 
 type SettlementInput = {
@@ -258,6 +264,57 @@ export async function accruedJournalSettlements(companyId: string, companyCountr
   return (await accruedJournalAllocation(companyId, companyCountry)).settled;
 }
 
+/** The source id of a journal entry that pays the bills it was entered with, and the bills back from it. */
+const VOUCHER_PAYMENT = 'JV-EV-';
+export const voucherPaymentSourceId = (expenseIds: string[]): string => VOUCHER_PAYMENT + expenseIds.join(',');
+const voucherBills = (sourceId: string): string[] =>
+  sourceId.startsWith(VOUCHER_PAYMENT) ? sourceId.slice(VOUCHER_PAYMENT.length).split(',') : [];
+
+/**
+ * Costs booked to the ledger of whoever billed them: what was paid on that
+ * ledger, in the company's currency. A payment entered together with its bills
+ * (expense-voucher.ts) settles those; everything else goes to the oldest bill
+ * first. So what the bills still owe adds up to the balance the ledger shows,
+ * and money paid ahead waits there for the next bill.
+ */
+async function billLedgerSettlements(
+  companyId: string,
+  accountIds: string[],
+): Promise<{ names: Map<string, string>; settled: Map<string, Decimal> }> {
+  const names = new Map<string, string>();
+  const settled = new Map<string, Decimal>();
+  if (accountIds.length === 0) return { names, settled };
+  const accounts = await prisma.account.findMany({
+    where: { companyId, id: { in: accountIds } },
+    select: { id: true, name: true, type: true, systemKey: true, agentId: true },
+  });
+  for (const account of accounts) if (isBillLedger(account)) names.set(account.id, account.name);
+  if (names.size === 0) return { names, settled };
+  const lines = await prisma.$queryRaw<Array<{ accountId: string; sourceType: string; sourceId: string; debit: string; credit: string }>>`
+    SELECT jl."accountId", je."sourceType"::text AS "sourceType", je."sourceId",
+           jl."debitLocal"::text AS debit, jl."creditLocal"::text AS credit
+    FROM journal_lines jl
+    JOIN journal_entries je ON je."id" = jl."journalEntryId"
+    WHERE je."companyId" = ${companyId} AND ${LIVE_ENTRY_SQL} AND jl."accountId" = ANY(${[...names.keys()]})
+    ORDER BY je."entryDate", je."createdAt", jl."lineNumber"`;
+  const bills = lines.filter((l) => dec(l.credit).greaterThan(0)).map((l) => ({ ...l, open: dec(l.credit) }));
+  const settle = (bill: (typeof bills)[number], available: Decimal) => {
+    const take = Decimal_min(available, bill.open);
+    bill.open = bill.open.minus(take);
+    if (bill.sourceType === 'EXPENSE') settled.set(bill.sourceId, (settled.get(bill.sourceId) ?? dec(0)).plus(take));
+    return available.minus(take);
+  };
+  const waiting = new Map<string, Decimal>();
+  for (const line of lines) {
+    let left = dec(line.debit);
+    const own = line.sourceType === 'MANUAL' ? voucherBills(line.sourceId) : [];
+    for (const bill of bills) if (own.includes(bill.sourceId) && bill.accountId === line.accountId) left = settle(bill, left);
+    waiting.set(line.accountId, (waiting.get(line.accountId) ?? dec(0)).plus(left));
+  }
+  for (const bill of bills) waiting.set(bill.accountId, settle(bill, waiting.get(bill.accountId) ?? dec(0)));
+  return { names, settled };
+}
+
 export async function getExpenseSettlements(
   companyId: string,
   expenses: SettlementInput[],
@@ -267,7 +324,7 @@ export async function getExpenseSettlements(
     .filter((e) => !e.cashBankAccountId && !e.ledgerAccountId && !e.ledgerAgentId && !e.payableToAgentId)
     .map((e) => e.id);
 
-  const [company, allocations, commission] = await Promise.all([
+  const [company, allocations, commission, ledgers] = await Promise.all([
     prisma.company.findUniqueOrThrow({ where: { id: companyId }, select: { country: true } }),
     owedIds.length
       ? prisma.$queryRaw<Array<{ expenseId: string; amount: string; accounts: string | null }>>`
@@ -287,6 +344,7 @@ export async function getExpenseSettlements(
           GROUP BY pa."expenseId"`
       : Promise.resolve([]),
     posted.some((e) => e.payableToAgentId) ? getCommissionPaidByExpense(companyId) : Promise.resolve(new Map<string, Decimal>()),
+    billLedgerSettlements(companyId, [...new Set(posted.flatMap((e) => (e.ledgerAccountId ? [e.ledgerAccountId] : [])))]),
   ]);
   const journals: AccruedJournalAllocation = posted.some((e) => owedIds.includes(e.id) && !e.vendorId)
     ? await accruedJournalAllocation(companyId, company.country)
@@ -304,7 +362,12 @@ export async function getExpenseSettlements(
     let transferredTo: string[] = [];
     let transferredToKeys: string[] = [];
 
-    if (e.cashBankAccountId || e.ledgerAccountId || e.ledgerAgentId) {
+    const billLedger = (e.ledgerAccountId && ledgers.names.get(e.ledgerAccountId)) || null;
+    if (billLedger) {
+      gross = toMoney(dec(e.amount).plus(dec(e.taxAmount)));
+      paid = localPerUnit.isZero() ? dec(0) : toMoney((ledgers.settled.get(e.id) ?? dec(0)).dividedBy(localPerUnit));
+      paidFrom = `${billLedger} ledger`;
+    } else if (e.cashBankAccountId || e.ledgerAccountId || e.ledgerAgentId) {
       gross = toMoney(dec(e.amount).plus(dec(e.taxAmount)));
       paid = gross;
       paidFrom = e.cashBankAccountId
@@ -369,6 +432,7 @@ export async function getExpenseSettlements(
       transferredLocal,
       transferredTo,
       transferredToKeys,
+      billLedger,
     });
   }
   return result;

@@ -31,3 +31,21 @@ export const SECTION_ORDER: LedgerSection[] = [
   'OTHER',
   'CONTROL',
 ];
+
+const LOAN_NAME = /loan|financ|borrow|lend/i;
+
+export const isLoanAccount = (account: { name: string; systemKey: string | null }): boolean =>
+  LOAN_NAME.test(account.name) || (account.systemKey ?? '').includes('LOAN');
+
+/** A loan, the other company, or a person's current account: money lent and owed back, not a bill. */
+export const isRelatedPartyAccount = (account: { name: string; systemKey: string | null }): boolean =>
+  isLoanAccount(account) || account.name.toUpperCase().includes('F I D') || /current account/i.test(account.name);
+
+/**
+ * A liability kept in the name of whoever bills FID (client, 28 Dec — the
+ * warehouse IPSEN is a ledger, not a supplier). A cost booked to one is owed
+ * there until the ledger is paid. A cost put on a loan or the other company's
+ * account is different: they paid it, and FID owes them the money back.
+ */
+export const isBillLedger = (account: { type: string; name: string; systemKey: string | null; agentId: string | null }): boolean =>
+  account.type === 'LIABILITY' && !account.systemKey && !account.agentId && !isRelatedPartyAccount(account) && !/related part/i.test(account.name);

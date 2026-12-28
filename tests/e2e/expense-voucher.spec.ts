@@ -64,3 +64,27 @@ test('one bank payment spread over two shipments', async ({ page }) => {
   await page.waitForURL(/\/finance\/payments\/[^/]+$/, { timeout: 90_000 });
   await expect(page.getByText('100.00').first()).toBeVisible({ timeout: 60_000 });
 });
+
+/** Client, 28 Dec: IPSEN is a ledger — its bill and what is paid on it both show there. */
+test('a bill on a ledger, paid from the bank at once', async ({ page }) => {
+  test.setTimeout(300_000);
+  await signIn(page);
+  await page.goto('/accounting/journal/new', { waitUntil: 'domcontentloaded' });
+  await page.getByRole('button', { name: 'Expense — one payment, several shipments' }).click({ timeout: 60_000 });
+  const form = page.getByTestId('expense-voucher');
+  await page.getByTestId('ev-ledger').selectOption({ label: 'Other Payables' });
+  await choose(page, page.locator('#ev-account'), 'Bank');
+  for (const [i, amount] of [[0, '41.25'], [1, '18.75']] as const) {
+    const line = form.getByTestId('ev-line').nth(i);
+    await choose(page, line.locator('[id^="ev-ship-"]'));
+    await line.getByTestId('ev-category').selectOption({ index: 1 });
+    await line.getByTestId('ev-amount').fill(amount);
+  }
+  const reference = `LEDGER-${Date.now()}`;
+  await page.getByTestId('ev-reference').fill(reference);
+  await page.getByTestId('ev-save').click();
+  await page.waitForURL(/\/reports\/general-ledger\?account=/, { timeout: 90_000 });
+  const rows = page.getByRole('row').filter({ hasText: reference });
+  await expect(rows).toHaveCount(3, { timeout: 60_000 });
+  for (const amount of ['41.25', '18.75', '60.00']) await expect(rows.filter({ hasText: amount })).not.toHaveCount(0);
+});

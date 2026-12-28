@@ -9,6 +9,7 @@ import { GeneralEntryTabs } from '@/app/(app)/accounting/journal/new/general-ent
 import { loadJournalFormOptions } from '@/app/(app)/accounting/journal/load-journal-options';
 import { ExpenseVoucherForm } from '@/app/(app)/accounting/journal/new/expense-voucher-form';
 import { loadExpenseFormOptions } from '@/app/(app)/finance/expenses/load-expense-form';
+import { getBillLedgers } from '@/lib/services/ledger-settlement';
 
 export const metadata: Metadata = { title: 'Journal Entry (JV)' };
 export const dynamic = 'force-dynamic';
@@ -16,11 +17,12 @@ export const dynamic = 'force-dynamic';
 export default async function NewJournalEntryPage() {
   const user = await requirePageAccess(PERMISSIONS.ACCOUNTING_POST);
   const canExpense = can(user, PERMISSIONS.EXPENSES_POST) && can(user, PERMISSIONS.PAYMENTS_POST);
-  const [{ rates, entryOptions }, expenseOptions] = await Promise.all([
+  const local = user.activeCompany.localCurrency;
+  const [{ rates, entryOptions }, expenseOptions, billLedgers] = await Promise.all([
     loadJournalFormOptions(user.activeCompany.id),
     canExpense ? loadExpenseFormOptions(user.activeCompany.id) : Promise.resolve(null),
+    canExpense ? getBillLedgers(user.activeCompany.id, local) : Promise.resolve([]),
   ]);
-  const local = user.activeCompany.localCurrency;
   const today = toDateInputValue(companyToday(user.activeCompany.timezone));
 
   return (
@@ -48,6 +50,7 @@ export default async function NewJournalEntryPage() {
           expenseOptions ? (
             <ExpenseVoucherForm
               accounts={expenseOptions.accounts.filter((a) => a.currency === local)}
+              ledgers={billLedgers}
               shipments={expenseOptions.shipments}
               categories={expenseOptions.categories.map((c) => ({ value: c.value, label: c.label, kind: c.kind }))}
               currency={local}

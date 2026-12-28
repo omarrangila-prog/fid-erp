@@ -99,9 +99,9 @@ export default async function ExpensesPage({
         ? equivalentText({ amount: e.amount, currency: local, localCurrency: local, rateLocalPerUsd: orderRateOf(e) })
         : equivalentText({ amount: e.amount, currency: e.currency, localCurrency: local, amountUsd: e.amountUsd, amountLocal: e.amountLocal, rateLocalPerUsd: e.rateLocalPerUsd }),
     ...paymentFields(settlements.get(e.id), e),
-    // Owed to an agent is settled through the agent's account, not here.
+    // Owed to an agent, or on a ledger, is settled through that account, not here.
     needsPayment: Boolean(
-      settlements.get(e.id) && settlements.get(e.id)!.status !== 'PAID' && !e.payableToAgentId,
+      settlements.get(e.id) && settlements.get(e.id)!.status !== 'PAID' && !e.payableToAgentId && !e.ledgerAccountId,
     ),
     capitalise: e.capitaliseToLandedCost,
     kind: e.kind,
@@ -215,11 +215,13 @@ function paymentFields(
     account:
       settlement.status === 'PAID'
         ? (settlement.paidFrom ?? 'Paid')
-        : settlement.paidFrom
-          ? `${settlement.paidFrom} (part)`
-          : owedTo
-            ? `Owed to ${owedTo}`
-            : 'Not paid yet',
+        : settlement.billLedger && settlement.status === 'UNPAID'
+          ? `Owed on ${settlement.billLedger} ledger`
+          : settlement.paidFrom
+            ? `${settlement.paidFrom} (part)`
+            : owedTo
+              ? `Owed to ${owedTo}`
+              : 'Not paid yet',
     outstandingLabel: settlement.outstanding.isZero() ? '—' : formatMoney(settlement.outstanding, e.currency),
     grossLocal: Number(settlement.grossLocal),
     paidLocal: Number(settlement.paidLocal),

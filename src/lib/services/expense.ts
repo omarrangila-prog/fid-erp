@@ -13,6 +13,7 @@ import { resolveSubledgerLeg } from '@/lib/services/subledger';
 import { writeAudit } from '@/lib/services/audit';
 import { resolveTaxCode, computeLineTax, supplierInvoiceIncludesInputTax, supplierGrossPayable } from '@/lib/services/tax';
 import { resolveLedgerSettlement } from '@/lib/services/ledger-settlement';
+import { isBillLedger } from '@/lib/ledger-sections';
 
 /**
  * ExpenseService — shipment and operating costs.
@@ -669,7 +670,8 @@ export async function postExpenseIn(tx: Tx, params: { id: string; companyId: str
       include: {
         expenseCategory: true,
         cashBankAccount: true,
-        ledgerAccount: { select: { name: true, agentId: true } },
+        ledgerAccount: { select: { name: true, agentId: true, type: true, systemKey: true } },
+        shipment: { select: { purchaseContract: { select: { contractReference: true } } } },
         vendor: true,
         payableToAgent: { select: { agentName: true } },
       },
@@ -742,7 +744,11 @@ export async function postExpenseIn(tx: Tx, params: { id: string; companyId: str
           currency: expense.currency,
           amount: grossAmount,
           rateToUsd: expense.rateToUsd,
-          description: `Settled ledger to ledger through ${ledgerSide.name}`,
+          // On the biller's own ledger, what the line needs to say is which shipment it was for.
+          description:
+            expense.ledgerAccount && isBillLedger(expense.ledgerAccount)
+              ? [expense.shipment?.purchaseContract?.contractReference ?? 'General expense', expense.reference?.trim()].filter(Boolean).join(' · ')
+              : `Settled ledger to ledger through ${ledgerSide.name}`,
           shipmentId: expense.shipmentId,
         }
       : expense.payableToAgent

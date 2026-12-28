@@ -27,7 +27,8 @@ const day = (label: string) =>
 const schema = z.object({
   clientKey: z.string().max(64).optional().nullable(),
   date: day('date'),
-  cashBankAccountId: z.string().min(1, 'Choose the account it was paid from.'),
+  ledgerAccountId: z.string().nullable().optional(),
+  cashBankAccountId: z.string().nullable().optional(),
   method: z.enum(['CASH', 'BANK_TRANSFER', 'CHEQUE']),
   cheque: z
     .object({ chequeNumber: z.string().trim().max(40), chequeDate: day('cheque date'), bankName: z.string().trim().max(120), beneficiary: z.string().trim().max(160) })
@@ -53,7 +54,7 @@ const schema = z.object({
     .max(30),
 });
 
-export async function postExpenseVoucherAction(payload: unknown): Promise<ActionResult<{ paymentId: string }>> {
+export async function postExpenseVoucherAction(payload: unknown): Promise<ActionResult<{ paymentId: string | null }>> {
   try {
     const user = await requirePermission(PERMISSIONS.EXPENSES_POST);
     await requirePermission(PERMISSIONS.PAYMENTS_POST);
@@ -62,10 +63,13 @@ export async function postExpenseVoucherAction(payload: unknown): Promise<Action
     const { clientKey, ...input } = parsed.data;
     const once = await onceForKey({ companyId: user.activeCompany.id, userId: user.id, scope: 'EXPENSE_VOUCHER', key: clientKey }, async () => {
       const result = await postExpenseVoucher({ companyId: user.activeCompany.id, ...input }, user.id);
-      return { id: result.paymentId };
+      return { id: result.paymentId ?? result.expenseIds[0] };
     });
-    for (const path of ['/finance/expenses', '/finance/payments', '/finance/cash-bank', '/shipments', '/reports/shipment-cost', '/dashboard', '/reports/journal']) {
+    for (const path of ['/finance/expenses', '/finance/payments', '/finance/cash-bank', '/shipments', '/reports/shipment-cost', '/dashboard', '/reports/journal', '/reports/general-ledger', '/ledgers']) {
       revalidatePath(path);
+    }
+    if (input.ledgerAccountId) {
+      return ok({ paymentId: null }, input.cashBankAccountId ? 'Posted: billed on the ledger and paid once.' : 'Posted: the bill is owed on the ledger.');
     }
     return ok({ paymentId: once.id }, 'Posted: one payment, an expense on each line.');
   } catch (error) {

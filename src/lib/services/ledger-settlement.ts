@@ -4,6 +4,7 @@ import { ACCOUNT_KEYS } from '@/lib/constants';
 import { dec, type Decimal } from '@/lib/money';
 import { formatMoney } from '@/lib/format';
 import { AGENT_PREFIX } from '@/lib/ledger-target';
+import { isBillLedger } from '@/lib/ledger-sections';
 import { agentSetOffAvailable } from '@/lib/services/agent-ledger';
 import type { JournalLineInput } from '@/lib/services/accounting';
 
@@ -125,6 +126,18 @@ export async function getLedgerSettlementAccounts(companyId: string): Promise<Le
         currency: account.currency,
       })),
   ];
+}
+
+/** The ledgers a bill can be put on (see isBillLedger), kept in the company's currency. */
+export async function getBillLedgers(companyId: string, currency: string): Promise<Array<{ value: string; label: string }>> {
+  const accounts = await prisma.account.findMany({
+    where: { companyId, status: 'ACTIVE', type: 'LIABILITY' },
+    orderBy: { name: 'asc' },
+    select: ACCOUNT_SELECT,
+  });
+  return accounts
+    .filter((a) => refusal(a) === null && isBillLedger(a) && (!a.currency || a.currency.toUpperCase() === currency.toUpperCase()))
+    .map((a) => ({ value: a.id, label: a.name }));
 }
 
 /** The chosen account, checked: it belongs here, may take this side, and holds this currency. */

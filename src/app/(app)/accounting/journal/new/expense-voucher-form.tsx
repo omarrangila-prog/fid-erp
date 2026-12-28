@@ -17,18 +17,24 @@ type Line = { key: number; shipmentId: string | null; categoryId: string; amount
 const validAmount = (v: string) => /^\d+(\.\d{1,2})?$/.test(v.trim()) && Number(v) > 0;
 const fmt = (v: number, currency: string) => `${currency} ${v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
+/** "Paid from" for a bill that stays owed on its ledger. */
+const OWED = 'OWED';
+
 /**
  * One amount out of cash or bank, spread over several shipments (or general
- * costs): the bank shows the one amount, each shipment carries its share.
+ * costs): the bank shows the one amount, each shipment carries its share. With
+ * a ledger chosen, the bill goes on that ledger, paid now or left owed.
  */
 export function ExpenseVoucherForm({
   accounts,
+  ledgers,
   shipments,
   categories,
   currency,
   today,
 }: {
   accounts: Array<{ value: string; label: string; accountType: string }>;
+  ledgers: Array<{ value: string; label: string }>;
   shipments: ComboOption[];
   categories: Array<{ value: string; label: string; kind: 'SHIPMENT' | 'GENERAL' }>;
   currency: string;
@@ -39,6 +45,7 @@ export function ExpenseVoucherForm({
   const [pending, startTransition] = React.useTransition();
   const [date, setDate] = React.useState(today);
   const [accountId, setAccountId] = React.useState<string | null>(null);
+  const [ledgerId, setLedgerId] = React.useState('');
   const [cheque, setCheque] = React.useState(false);
   const [chequeNumber, setChequeNumber] = React.useState('');
   const [payee, setPayee] = React.useState('');
@@ -53,27 +60,31 @@ export function ExpenseVoucherForm({
 
   const account = accounts.find((a) => a.value === accountId);
   const isBank = account ? account.accountType !== 'CASH' : false;
+  const ledger = ledgers.find((l) => l.value === ledgerId);
+  const owed = Boolean(ledger) && accountId === OWED;
+  const byCheque = cheque && isBank && !ledger;
   const shown = categories.filter((c) => c.kind === kind);
   const total = lines.reduce((t, l) => t + (validAmount(l.amount) ? Number(l.amount) : 0), 0);
   const ready =
-    Boolean(date && accountId && !saved) &&
-    (!cheque || !isBank || Boolean(chequeNumber.trim() && payee.trim())) &&
+    Boolean(date && (account || owed) && !saved) &&
+    (!byCheque || Boolean(chequeNumber.trim() && payee.trim())) &&
     lines.length > 0 &&
     lines.every((l) => l.categoryId && validAmount(l.amount) && (kind === 'GENERAL' || l.shipmentId));
 
   const update = (key: number, patch: Partial<Line>) => setLines((prev) => prev.map((l) => (l.key === key ? { ...l, ...patch } : l)));
 
   const submit = () => {
-    if (!ready || !account) return;
+    if (!ready) return;
     setError(null);
     startTransition(async () => {
-      const method = cheque && isBank ? 'CHEQUE' : isBank ? 'BANK_TRANSFER' : 'CASH';
+      const method = byCheque ? 'CHEQUE' : isBank ? 'BANK_TRANSFER' : 'CASH';
       const result = await safely(postExpenseVoucherAction({
         clientKey: clientKey(),
         date,
-        cashBankAccountId: account.value,
+        ledgerAccountId: ledger?.value ?? null,
+        cashBankAccountId: account?.value ?? null,
         method,
-        cheque: method === 'CHEQUE' ? { chequeNumber: chequeNumber.trim(), chequeDate: date, bankName: account.label, beneficiary: payee.trim() } : null,
+        cheque: method === 'CHEQUE' ? { chequeNumber: chequeNumber.trim(), chequeDate: date, bankName: account!.label, beneficiary: payee.trim() } : null,
         kind,
         reference: reference.trim() || null,
         memo: memo.trim() || null,
@@ -91,7 +102,7 @@ export function ExpenseVoucherForm({
       }
       setSaved(true);
       toast.success(result.message ?? 'Posted.');
-      router.push(`/finance/payments/${result.data.paymentId}`);
+      router.push(ledger ? `/reports/general-ledger?account=${ledger.value}` : `/finance/payments/${result.data.paymentId}`);
     });
   };
 
@@ -102,18 +113,42 @@ export function ExpenseVoucherForm({
           One amount paid out once — for example one cheque of {currency} 10,000 that paid transport on two shipments. The bank shows the one amount; each shipment
           gets its own share in its landed cost.
         </p>
-        <div className="grid gap-3 sm:grid-cols-3">
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <Field label="Date" htmlFor="ev-date" required>
             <Input id="ev-date" type="date" value={date} onChange={(e) => setDate(e.target.value)} data-testid="ev-date" />
           </Field>
+          <Field label="Ledger (who billed it)" htmlFor="ev-ledger" hint="Optional. The bill and its payment show on this ledger.">
+            <Select
+              id="ev-ledger"
+              value={ledgerId}
+              onChange={(e) => {
+                setLedgerId(e.target.value);
+                if (!e.target.value && accountId === OWED) setAccountId(null);
+              }}
+              data-testid="ev-ledger"
+            >
+              <option value="">No ledger</option>
+              {ledgers.map((l) => (
+                <option key={l.value} value={l.value}>
+                  {l.label}
+                </option>
+              ))}
+            </Select>
+          </Field>
           <Field label="Paid from" htmlFor="ev-account" required hint={`Only ${currency} accounts are shown.`}>
-            <Combobox id="ev-account" options={accounts} value={accountId} onChange={setAccountId} placeholder="Choose cash or bank…" />
+            <Combobox
+              id="ev-account"
+              options={ledger ? [{ value: OWED, label: 'Not paid yet', hint: `stays owed on ${ledger.label}` }, ...accounts] : accounts}
+              value={accountId}
+              onChange={setAccountId}
+              placeholder="Choose cash or bank…"
+            />
           </Field>
           <Field label="Reference" htmlFor="ev-reference" hint="Bank advice, cheque or receipt number.">
             <Input id="ev-reference" value={reference} onChange={(e) => setReference(e.target.value)} maxLength={60} data-testid="ev-reference" />
           </Field>
         </div>
-        {isBank ? (
+        {isBank && !ledger ? (
           <div className="flex flex-wrap items-end gap-3">
             <label className="flex items-center gap-2 text-sm">
               <input type="checkbox" checked={cheque} onChange={(e) => setCheque(e.target.checked)} data-testid="ev-cheque" />
@@ -207,10 +242,10 @@ export function ExpenseVoucherForm({
 
         <div className="flex items-center justify-between gap-3 rounded-md bg-forest-50 p-3 text-sm">
           <span>
-            Out of {account?.label ?? 'the account'} once: <strong className="tnum" data-testid="ev-total">{fmt(total, currency)}</strong>
+            {owed ? `Owed on ${ledger!.label}` : `Out of ${account?.label ?? 'the account'} once`}: <strong className="tnum" data-testid="ev-total">{fmt(total, currency)}</strong>
           </span>
           <Button onClick={submit} disabled={!ready || pending} data-testid="ev-save">
-            {pending ? 'Posting…' : 'Post Expense Payment'}
+            {pending ? 'Posting…' : owed ? 'Post Bill' : 'Post Expense Payment'}
           </Button>
         </div>
       </CardContent>

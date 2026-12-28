@@ -73,8 +73,9 @@ export default async function ExpenseDetailPage({ params }: { params: Promise<{ 
    */
   const settlement =
     expense.status === 'POSTED' ? (await getExpenseSettlements(user.activeCompany.id, [expense])).get(expense.id) : undefined;
-  const paidOnTheSpot = Boolean(expense.cashBankAccountId || expense.ledgerAccountId || expense.ledgerAgentId);
-  const unpaid = expense.status === 'POSTED' && !paidOnTheSpot && settlement !== undefined && settlement.status !== 'PAID';
+  const paidOnTheSpot = !settlement?.billLedger && Boolean(expense.cashBankAccountId || expense.ledgerAccountId || expense.ledgerAgentId);
+  // Owed on a ledger is paid on that ledger, not cost by cost.
+  const unpaid = expense.status === 'POSTED' && !paidOnTheSpot && !settlement?.billLedger && settlement !== undefined && settlement.status !== 'PAID';
   const recordPayment = unpaid && !expense.payableToAgent && can(user, PERMISSIONS.PAYMENTS_CREATE);
   const payAgentCommission =
     unpaid && expense.payableToAgent && can(user, PERMISSIONS.AGENTS_VIEW);
@@ -262,7 +263,7 @@ export default async function ExpenseDetailPage({ params }: { params: Promise<{ 
                   <span data-testid="expense-payment-status">
                     {EXPENSE_PAYMENT_LABEL[settlement.status]}
                     {settlement.status !== 'PAID'
-                      ? ` · payable to ${expense.payableToAgent?.agentName ?? expense.vendor?.vendorName ?? 'nobody named yet (Unpaid Expenses)'}`
+                      ? ` · payable to ${settlement.billLedger ?? expense.payableToAgent?.agentName ?? expense.vendor?.vendorName ?? 'nobody named yet (Unpaid Expenses)'}`
                       : ''}
                   </span>
                 </DetailRow>

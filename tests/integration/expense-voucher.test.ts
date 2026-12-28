@@ -9,6 +9,8 @@ import { getOrderCostSheets } from '@/lib/services/order-cost';
 import { updatePayment } from '@/lib/services/payment';
 import { postExpenseVoucher } from '@/lib/services/expense-voucher';
 import { ACCOUNT_KEYS } from '@/lib/constants';
+import { quickCreateJournalAccount } from '@/lib/services/chart-of-accounts';
+import { getBillLedgers } from '@/lib/services/ledger-settlement';
 
 /**
  * One cheque, two shipments (client, 24 Dec): MAD 10,000 from the bank paid
@@ -127,7 +129,7 @@ describe('one bank payment across two shipments', () => {
 
   it('can be corrected after posting: the date and reference change, the bank still moves once', async () => {
     const before = await bank();
-    const payment = await prisma.payment.findUniqueOrThrow({ where: { id: result.paymentId }, include: { allocations: true } });
+    const payment = await prisma.payment.findUniqueOrThrow({ where: { id: result.paymentId! }, include: { allocations: true } });
     await updatePayment(
       payment.id,
       {
@@ -155,8 +157,129 @@ describe('one bank payment across two shipments', () => {
       },
       ctx.admin.id,
     );
-    const cheque = await prisma.cheque.findFirstOrThrow({ where: { paymentId: res.paymentId } });
+    const cheque = await prisma.cheque.findFirstOrThrow({ where: { paymentId: res.paymentId! } });
     expect(Number(cheque.amount)).toBe(1000);
     expect(await bank()).toBe(before);
+  }, 300_000);
+});
+
+/**
+ * The warehouse IPSEN is a ledger, not a supplier (client, 28 Dec): its bills
+ * are a cost on the shipments and a liability on its own account, and what is
+ * paid on that account settles its oldest bill first.
+ */
+describe('a bill on a ledger', () => {
+  let ledgerId: string;
+  const onLedger = async () => {
+    const t = await prisma.journalLine.aggregate({
+      where: { accountId: ledgerId, journalEntry: { companyId, status: 'POSTED' } },
+      _sum: { debitLocal: true, creditLocal: true, debitUsd: true, creditUsd: true },
+    });
+    return { local: Number(t._sum.creditLocal ?? 0) - Number(t._sum.debitLocal ?? 0), usd: Number(t._sum.creditUsd ?? 0) - Number(t._sum.debitUsd ?? 0) };
+  };
+  const statuses = async (ids: string[]) => {
+    const settled = await getExpenseSettlements(companyId, await prisma.expense.findMany({ where: { id: { in: ids } } }));
+    return ids.map((id) => [settled.get(id)!.status, Number(settled.get(id)!.outstanding), settled.get(id)!.billLedger]);
+  };
+  const pay = (amount: string) =>
+    transaction((tx) =>
+      postJournalEntry(tx, {
+        companyId, entryDate: utcDate('2026-12-20'), description: 'Money paid', sourceType: 'MANUAL', sourceId: `pay-${Date.now()}`,
+        createdById: ctx.admin.id, localCurrency: 'MAD', rateLocalPerUsd: '10',
+        lines: [
+          { accountId: ledgerId, direction: 'DEBIT', currency: 'MAD', amount, rateToUsd: '10' },
+          { cashBankAccountId: bankId, direction: 'CREDIT', currency: 'MAD', amount, rateToUsd: '10' },
+        ],
+      }),
+    );
+  let bill: Awaited<ReturnType<typeof postExpenseVoucher>>;
+
+  beforeAll(async () => {
+    ledgerId = (await quickCreateJournalAccount({ companyId, userId: ctx.admin.id, name: 'IPSEN Warehouse', kind: 'OTHER_LIABILITY', currency: 'MAD' })).id;
+  }, 300_000);
+
+  it('not paid yet: the cost is on the two shipments, the bank does not move, the ledger owes it', async () => {
+    expect((await getBillLedgers(companyId, 'MAD')).map((l) => l.label)).toContain('IPSEN Warehouse');
+    const before = await bank();
+    const [a0, b0] = [await cost('ICUL/EV/A'), await cost('ICUL/EV/B')];
+    bill = await postExpenseVoucher(
+      {
+        companyId, date: utcDate('2026-12-15'), ledgerAccountId: ledgerId, cashBankAccountId: null, method: 'BANK_TRANSFER', kind: 'SHIPMENT',
+        lines: [
+          { shipmentId: ship.a, expenseCategoryId: transportId, amount: '700' },
+          { shipmentId: ship.b, expenseCategoryId: transportId, amount: '300' },
+        ],
+      },
+      ctx.admin.id,
+    );
+    expect(bill.paymentId).toBeNull();
+    expect(await bank()).toBe(before);
+    expect([(await cost('ICUL/EV/A')) - a0, (await cost('ICUL/EV/B')) - b0]).toEqual([700, 300]);
+    expect((await onLedger()).local).toBe(1000);
+    expect(await statuses(bill.expenseIds)).toEqual([['UNPAID', 700, 'IPSEN Warehouse'], ['UNPAID', 300, 'IPSEN Warehouse']]);
+  }, 300_000);
+
+  it('paid later from the bank: the oldest bill first, until the ledger owes nothing', async () => {
+    await pay('800');
+    expect((await onLedger()).local).toBe(200);
+    expect(await statuses(bill.expenseIds)).toEqual([['PAID', 0, 'IPSEN Warehouse'], ['PARTIAL', 200, 'IPSEN Warehouse']]);
+    await pay('200');
+    expect((await onLedger()).local).toBe(0);
+    expect((await statuses(bill.expenseIds)).map((s) => s[0])).toEqual(['PAID', 'PAID']);
+  }, 300_000);
+
+  it('paid now: the bank moves once for the total, and the ledger shows the bill and the payment', async () => {
+    // An older bill still open does not take the money: a payment entered with its bills pays those.
+    const older = await postExpenseVoucher(
+      { companyId, date: utcDate('2026-12-20'), ledgerAccountId: ledgerId, method: 'CASH', kind: 'SHIPMENT', lines: [{ shipmentId: ship.a, expenseCategoryId: transportId, amount: '150' }] },
+      ctx.admin.id,
+    );
+    const before = await bank();
+    const was = await onLedger();
+    const res = await postExpenseVoucher(
+      {
+        companyId, date: utcDate('2026-12-21'), ledgerAccountId: ledgerId, cashBankAccountId: bankId, method: 'BANK_TRANSFER', kind: 'SHIPMENT', reference: 'IPSEN DEC',
+        lines: [
+          { shipmentId: ship.a, expenseCategoryId: transportId, amount: '5000' },
+          { shipmentId: ship.b, expenseCategoryId: transportId, amount: '4350' },
+        ],
+      },
+      ctx.admin.id,
+    );
+    expect(await bank()).toBe(before - 9350);
+    const lines = await prisma.journalLine.findMany({
+      where: { accountId: ledgerId, journalEntry: { companyId, status: 'POSTED', entryDate: utcDate('2026-12-21') } },
+      select: { debitLocal: true, creditLocal: true, description: true },
+    });
+    expect(lines.map((l) => l.description).sort()).toEqual(['ICUL/EV/A · IPSEN DEC', 'ICUL/EV/B · IPSEN DEC', expect.stringMatching(/^Paid from .* · IPSEN DEC$/)]);
+    expect(lines.map((l) => Number(l.debitLocal)).filter(Boolean)).toEqual([9350]);
+    expect(lines.map((l) => Number(l.creditLocal)).filter(Boolean).sort()).toEqual([4350, 5000]);
+    const now = await onLedger();
+    expect(now.local).toBe(was.local);
+    expect(now.usd).toBeCloseTo(was.usd, 2);
+    expect((await statuses(res.expenseIds)).map((s) => s[0])).toEqual(['PAID', 'PAID']);
+    expect(await statuses(older.expenseIds)).toEqual([['UNPAID', 150, 'IPSEN Warehouse']]);
+  }, 300_000);
+
+  it('a general bill is an expense of the Profit & Loss, owed on the ledger', async () => {
+    const general = await prisma.expenseCategory.findFirstOrThrow({ where: { companyId, kind: 'GENERAL', glAccountId: { not: null }, status: 'ACTIVE' } });
+    const was = (await onLedger()).local;
+    const res = await postExpenseVoucher(
+      { companyId, date: utcDate('2026-12-31'), ledgerAccountId: ledgerId, method: 'CASH', kind: 'GENERAL', lines: [{ expenseCategoryId: general.id, amount: '450' }] },
+      ctx.admin.id,
+    );
+    expect((await onLedger()).local).toBe(was + 450);
+    const debit = await prisma.journalLine.findFirstOrThrow({
+      where: { journalEntry: { companyId, sourceType: 'EXPENSE', sourceId: res.expenseIds[0] }, debitLocal: { gt: 0 } }, include: { account: true },
+    });
+    expect([debit.account.type, Number(debit.debitLocal)]).toEqual(['EXPENSE', 450]);
+  }, 300_000);
+
+  it('refuses a loan account, a cheque, and a bill with neither a ledger nor an account', async () => {
+    const loan = await quickCreateJournalAccount({ companyId, userId: ctx.admin.id, name: 'Loan from a friend', kind: 'OTHER_LIABILITY', currency: 'MAD' });
+    const base = { companyId, date: utcDate('2026-12-22'), kind: 'SHIPMENT' as const, lines: [{ shipmentId: ship.a, expenseCategoryId: transportId, amount: '10' }] };
+    await expect(postExpenseVoucher({ ...base, method: 'CASH', ledgerAccountId: loan.id }, ctx.admin.id)).rejects.toThrow(/not a ledger bills are kept on/);
+    await expect(postExpenseVoucher({ ...base, method: 'CHEQUE', ledgerAccountId: ledgerId, cashBankAccountId: bankId }, ctx.admin.id)).rejects.toThrow(/cheque number in Reference/);
+    await expect(postExpenseVoucher({ ...base, method: 'CASH' }, ctx.admin.id)).rejects.toThrow(/Choose the account it was paid from/);
   }, 300_000);
 });

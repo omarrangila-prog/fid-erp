@@ -3,7 +3,7 @@ import { Decimal, dec } from '@/lib/money';
 import { getCustomerBalances, getVendorBalances, getTrialBalanceReport, getFinancialPosition } from '@/lib/services/reports';
 import { getAgentNetBalances, getAgentSummaries, agentRelationship } from '@/lib/services/agent-account';
 import { formatMoney } from '@/lib/format';
-import type { LedgerSection } from '@/lib/ledger-sections';
+import { isLoanAccount, isRelatedPartyAccount, type LedgerSection } from '@/lib/ledger-sections';
 
 /**
  * The General Ledgers directory: every account that is not a customer or a
@@ -67,8 +67,6 @@ export type LedgerEntry = {
   /** The account's system key, where it has one, so a control total can be found. */
   systemKey?: string | null;
 };
-
-const LOAN = /loan|financ|borrow|lend/i;
 
 /**
  * A control account is the total of a sub-ledger, not a party of its own.
@@ -227,7 +225,7 @@ export async function getLedgerDirectory(companyId: string, localCurrency: strin
   const closingUsd = new Map(trial.rows.map((r) => [r.accountId, dec(r.debitUsd).minus(dec(r.creditUsd))]));
   for (const account of accounts) {
     if (cashBankGl.has(account.id)) continue;
-    const loan = LOAN.test(account.name) || (account.systemKey ?? '').includes('LOAN');
+    const loan = isLoanAccount(account);
     const debitNatured = account.type === 'ASSET' || account.type === 'EXPENSE';
     const sign = (value: Decimal) => (debitNatured ? value : value.negated());
     const balance = sign(closingLocal.get(account.id) ?? new Decimal(0));
@@ -240,7 +238,7 @@ export async function getLedgerDirectory(companyId: string, localCurrency: strin
      */
     const controlNote = account.systemKey ? CONTROL_KEYS[account.systemKey] : undefined;
     const inventory = account.systemKey === 'INVENTORY' || /inventor|stock/i.test(account.name);
-    const relatedParty = loan || account.name.toUpperCase().includes('F I D') || /current account/i.test(account.name);
+    const relatedParty = isRelatedPartyAccount(account);
 
     const section: LedgerSection = controlNote
       ? 'CONTROL'
