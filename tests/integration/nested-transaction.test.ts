@@ -63,7 +63,7 @@ describe('one transaction inside another', () => {
 
   it('saves a cost through the idempotency key, which is the path that deadlocked', async () => {
     const category = await prisma.expenseCategory.findFirstOrThrow({
-      where: { companyId },
+      where: { companyId, kind: 'GENERAL', status: 'ACTIVE' },
       select: { id: true },
     });
     const cash = await prisma.cashBankAccount.findFirstOrThrow({
