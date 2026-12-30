@@ -304,7 +304,7 @@ export function Statement({
   const cell = (c: StatementCell, extra?: string) => (
     <td
       className={cn(
-        'tnum whitespace-nowrap px-3 py-1.5 text-right text-sm',
+        'tnum whitespace-nowrap px-2 py-1.5 text-right text-sm sm:px-3',
         c.muted && 'text-ink-muted',
         c.tone === 'negative' && 'text-red-700',
         c.tone === 'positive' && 'text-forest-800',
@@ -326,7 +326,8 @@ export function Statement({
 
   return (
     <div className="overflow-x-auto">
-      <table className="data-grid grid-framed w-full min-w-[32rem]">
+      {/* One amount fits a phone beside its name; more columns than that scroll. */}
+      <table className={cn('data-grid grid-framed w-full', columns.length > 1 && 'min-w-[32rem]')}>
         <thead>
           <tr className="border-b border-line-strong">
             <th className="px-3 py-2 text-left text-[11px] font-semibold uppercase tracking-wider text-ink-muted"> </th>
@@ -345,9 +346,9 @@ export function Statement({
                 type="button"
                 onClick={() => toggle(section)}
                 aria-expanded={shown}
-                className="inline-flex items-center gap-1.5 rounded px-2 py-0.5 text-xs font-semibold uppercase tracking-wider text-ink hover:bg-surface-sunken"
+                className="inline-flex items-center gap-1.5 rounded px-2 py-0.5 text-left text-xs font-semibold uppercase tracking-wider text-ink hover:bg-surface-sunken"
               >
-                {shown ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
+                {shown ? <ChevronDown className="size-3.5 shrink-0" /> : <ChevronRight className="size-3.5 shrink-0" />}
                 {section.title}
               </button>
             );

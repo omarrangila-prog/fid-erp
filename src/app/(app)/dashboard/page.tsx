@@ -773,7 +773,7 @@ export default async function DashboardPage() {
                 <li key={o.id} className="min-w-0">
                   <div className="flex items-baseline justify-between gap-3 text-sm">
                     {o.href ? (
-                      <Link href={o.href} className="truncate font-medium text-ink hover:text-gold-700">
+                      <Link href={o.href} className="relative truncate font-medium text-ink hover:text-gold-700 [@media(pointer:coarse)]:-my-3 [@media(pointer:coarse)]:py-3">
                         {o.reference}
                       </Link>
                     ) : (

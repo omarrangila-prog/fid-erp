@@ -85,10 +85,11 @@ export function KpiCard({
             href={howHref}
             title="How is this worked out?"
             aria-label={`How is ${label} worked out?`}
-            className="inline-grid size-5 place-items-center rounded-full text-ink-subtle hover:bg-forest-50 hover:text-forest-700 print:hidden"
+            // On a phone the whole 44px around it takes the tap; the negative margin keeps the label where it was.
+            className="relative inline-grid size-5 shrink-0 place-items-center rounded-full text-ink-subtle hover:bg-forest-50 hover:text-forest-700 print:hidden [@media(pointer:coarse)]:-m-3 [@media(pointer:coarse)]:size-11"
             data-testid="kpi-how"
           >
-            <Info className="size-3.5" />
+            <Info className="size-3.5 [@media(pointer:coarse)]:size-[18px]" />
           </Link>
         ) : null}
       </p>

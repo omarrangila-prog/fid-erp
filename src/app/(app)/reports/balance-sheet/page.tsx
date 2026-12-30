@@ -162,7 +162,7 @@ export default async function BalanceSheetPage({
         description="What the company owns, owes and is worth, as at any date."
         breadcrumbs={[{ label: 'Reports', href: '/reports' }, { label: 'Balance Sheet' }]}
         meta={
-          <Badge tone={sheet.balancesLocal && sheet.balancesUsd ? 'success' : 'danger'}>
+          <Badge tone={sheet.balancesLocal && sheet.balancesUsd ? 'success' : 'danger'} className="whitespace-normal">
             {sheet.balancesLocal && sheet.balancesUsd ? 'Balance check: Total Assets = Total Liabilities + Total Equity' : 'Balance check failed'}
           </Badge>
         }
