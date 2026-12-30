@@ -3,8 +3,9 @@ import Link from 'next/link';
 import { Building2, Plus } from 'lucide-react';
 import { requirePageAccess, can } from '@/lib/auth/guards';
 import { PERMISSIONS } from '@/lib/constants';
+import { prisma } from '@/lib/db';
 import { dec } from '@/lib/money';
-import { getRentLedger, monthLabel } from '@/lib/services/rent-bills';
+import { getBillLedgerRent, getRentLedger, getRentLedgers, getShipmentRent, monthLabel, type ShipmentRentEntry } from '@/lib/services/rent-bills';
 import { EXPENSE_PAYMENT_LABEL } from '@/lib/services/expense-settlement';
 import { formatDate, formatMoney } from '@/lib/format';
 import { PageHeader } from '@/components/shared/page-header';
@@ -14,23 +15,50 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/feedback';
 import { Table, TableWrap, TBody, TD, TH, THead, TR } from '@/components/ui/table';
-import { MatchPaymentButton, SupplierPicker } from '@/app/(app)/purchases/rent/rent-client';
+import { MatchPaymentButton, PayeePicker } from '@/app/(app)/purchases/rent/rent-client';
+import { LedgerRent } from '@/app/(app)/purchases/rent/ledger-rent';
 
-export const metadata: Metadata = { title: 'Supplier Rent' };
+export const metadata: Metadata = { title: 'Warehouse Rent' };
 export const dynamic = 'force-dynamic';
 
 const STATUS_TONE = { PAID: 'success', PARTIAL: 'progress', UNPAID: 'warning' } as const;
 
+const DESCRIPTION = 'Each month’s rent bill: an expense of the month it is for, and owed until it is paid.';
+
 /**
- * A supplier's monthly rent in one place: every bill, what paid it, and what
- * is still owed. Below it, the rent booked on shipments before monthly bills
- * existed and the bank payments not yet matched to a bill — shown for the
- * operator to reconcile, never changed from here.
+ * Monthly rent in one place: every bill, what paid it, and what is still owed.
+ * It opens on the ledger of whoever bills it (the warehouse IPSEN) and can
+ * show a supplier's rent instead. Below it, the rent booked on shipments
+ * before monthly bills existed and, for suppliers, the bank payments not yet
+ * matched to a bill — shown for the operator to reconcile, never changed from
+ * here.
  */
-export default async function SupplierRentPage({ searchParams }: { searchParams: Promise<{ vendor?: string }> }) {
+export default async function WarehouseRentPage({ searchParams }: { searchParams: Promise<{ vendor?: string; ledger?: string }> }) {
   const user = await requirePageAccess(PERMISSIONS.EXPENSES_VIEW);
-  const { vendor } = await searchParams;
-  const ledger = await getRentLedger(user.activeCompany.id, vendor || null);
+  const { vendor, ledger: chosen } = await searchParams;
+  const ledgers = await getRentLedgers(user.activeCompany.id, user.activeCompany.localCurrency);
+  const payee = vendor ? undefined : (ledgers.find((l) => l.value === chosen) ?? ledgers[0]);
+  if (payee) {
+    const [rent, vendors] = await Promise.all([
+      getBillLedgerRent(user.activeCompany.id, payee.value),
+      prisma.vendor.findMany({ where: { companyId: user.activeCompany.id, status: 'ACTIVE' }, orderBy: { vendorName: 'asc' }, select: { id: true, vendorName: true } }),
+    ]);
+    const onShipments = await getShipmentRent(user.activeCompany.id, new Set(rent.bills.map((b) => b.date.toISOString().slice(0, 7))));
+    return (
+      <LedgerRent
+        accountId={payee.value}
+        rent={rent}
+        currency={user.activeCompany.localCurrency}
+        canEnter={can(user, PERMISSIONS.EXPENSES_POST)}
+        canPay={can(user, PERMISSIONS.ACCOUNTING_POST)}
+        description={DESCRIPTION}
+        picker={<PayeePicker ledgers={ledgers} vendors={vendors.map((v) => ({ id: v.id, name: v.vendorName }))} value={`ledger:${payee.value}`} />}
+        shipmentRent={onShipments.length ? <ShipmentRentCard entries={onShipments} currency={user.activeCompany.localCurrency} /> : null}
+      />
+    );
+  }
+
+  const ledger = await getRentLedger(user.activeCompany.id, vendor && vendor !== 'all' ? vendor : null);
   const cur = ledger.localCurrency;
   const money = (v: Parameters<typeof formatMoney>[0]) => formatMoney(v, cur);
   const canEnter = can(user, PERMISSIONS.EXPENSES_POST);
@@ -43,14 +71,13 @@ export default async function SupplierRentPage({ searchParams }: { searchParams:
     label: `${v.entryNumber} · ${formatDate(v.entryDate)} · ${v.description} · ${money(v.availableLocal)} left`,
     available: v.availableLocal.toFixed(2),
   }));
-  const shipmentTotal = ledger.shipmentRent.reduce((t, e) => t.plus(e.amountLocal), dec(0));
 
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Supplier Rent"
-        description="Monthly rent bills from a supplier: charged to Rent Expense in the month they are for, owed on the supplier's account until paid."
-        breadcrumbs={[{ label: 'Purchases', href: '/purchases' }, { label: 'Supplier Rent' }]}
+        title="Warehouse Rent"
+        description={DESCRIPTION}
+        breadcrumbs={[{ label: 'Purchases', href: '/purchases' }, { label: 'Warehouse Rent' }]}
         actions={
           canEnter ? (
             <Button asChild>
@@ -64,7 +91,7 @@ export default async function SupplierRentPage({ searchParams }: { searchParams:
       />
 
       <div className="flex items-center gap-3">
-        <SupplierPicker vendors={ledger.vendors} value={ledger.vendorId ?? ''} />
+        <PayeePicker ledgers={ledgers} vendors={ledger.vendors} value={ledger.vendorId ?? 'all'} />
         {ledger.vendorId ? (
           <Link href={`/ledgers/vendors/${ledger.vendorId}`} className="text-sm font-medium text-forest-800 hover:underline">
             Full supplier ledger
@@ -162,65 +189,7 @@ export default async function SupplierRentPage({ searchParams }: { searchParams:
         </Card>
       )}
 
-      <Card>
-        <CardHeader>
-          <CardTitle>To reconcile: rent booked on shipments</CardTitle>
-          <CardDescription>
-            Rent entered as a shipment cost before monthly bills. Each one sits in that shipment&apos;s landed cost and, while unpaid, in Accrued Expenses. Where a monthly bill covers the same rent,
-            the shipment entry counts it twice: open it and use Delete (it is reversed, not erased) once the bill is entered. An entry paid in cash when it was booked carries a real payment —
-            correct it rather than delete it. Nothing here changes on its own.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="p-0">
-          {ledger.shipmentRent.length === 0 ? (
-            <p className="px-6 pb-6 text-sm text-ink-muted">No rent is booked on a shipment.</p>
-          ) : (
-            <TableWrap className="rounded-none border-0 border-t">
-              <Table data-testid="rent-shipment-table">
-                <THead>
-                  <TR>
-                    <TH>Date</TH>
-                    <TH>Shipment</TH>
-                    <TH>Description</TH>
-                    <TH numeric>Amount</TH>
-                    <TH>Paid</TH>
-                    <TH>Check</TH>
-                  </TR>
-                </THead>
-                <TBody>
-                  {ledger.shipmentRent.map((e) => (
-                    <TR key={e.expenseId}>
-                      <TD>{formatDate(e.date)}</TD>
-                      <TD>{e.shipment ?? '—'}</TD>
-                      <TD>
-                        <Link href={`/finance/expenses/${e.expenseId}`} className="text-forest-800 hover:underline">
-                          {e.description}
-                        </Link>
-                      </TD>
-                      <TD numeric>{money(e.amountLocal)}</TD>
-                      <TD className="text-xs">{e.paidAtBooking ? `Paid from ${e.paidAtBooking}` : 'Booked unpaid'}</TD>
-                      <TD>
-                        {e.sameMonthBill ? (
-                          <Badge tone="danger">Possible duplicate of the {monthLabel(e.month)} bill</Badge>
-                        ) : (
-                          <Badge tone="neutral">No {monthLabel(e.month)} bill yet</Badge>
-                        )}
-                      </TD>
-                    </TR>
-                  ))}
-                  <TR>
-                    <TD colSpan={3} className="font-medium">
-                      Total still booked on shipments
-                    </TD>
-                    <TD numeric className="font-medium">{money(shipmentTotal)}</TD>
-                    <TD colSpan={2} />
-                  </TR>
-                </TBody>
-              </Table>
-            </TableWrap>
-          )}
-        </CardContent>
-      </Card>
+      <ShipmentRentCard entries={ledger.shipmentRent} currency={cur} />
 
       <Card>
         <CardHeader>
@@ -269,5 +238,71 @@ export default async function SupplierRentPage({ searchParams }: { searchParams:
         </CardContent>
       </Card>
     </div>
+  );
+}
+
+function ShipmentRentCard({ entries, currency }: { entries: ShipmentRentEntry[]; currency: string }) {
+  const money = (v: Parameters<typeof formatMoney>[0]) => formatMoney(v, currency);
+  const shipmentTotal = entries.reduce((t, e) => t.plus(e.amountLocal), dec(0));
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>To reconcile: rent booked on shipments</CardTitle>
+        <CardDescription>
+          Rent entered as a shipment cost before monthly bills. Each one sits in that shipment&apos;s landed cost and, while unpaid, in Accrued Expenses. Where a monthly bill covers the same rent,
+          the shipment entry counts it twice: open it and use Delete (it is reversed, not erased) once the bill is entered. An entry paid in cash when it was booked carries a real payment —
+          correct it rather than delete it. Nothing here changes on its own.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="p-0">
+        {entries.length === 0 ? (
+          <p className="px-6 pb-6 text-sm text-ink-muted">No rent is booked on a shipment.</p>
+        ) : (
+          <TableWrap className="rounded-none border-0 border-t">
+            <Table data-testid="rent-shipment-table">
+              <THead>
+                <TR>
+                  <TH>Date</TH>
+                  <TH>Shipment</TH>
+                  <TH>Description</TH>
+                  <TH numeric>Amount</TH>
+                  <TH>Paid</TH>
+                  <TH>Check</TH>
+                </TR>
+              </THead>
+              <TBody>
+                {entries.map((e) => (
+                  <TR key={e.expenseId}>
+                    <TD>{formatDate(e.date)}</TD>
+                    <TD>{e.shipment ?? '—'}</TD>
+                    <TD>
+                      <Link href={`/finance/expenses/${e.expenseId}`} className="text-forest-800 hover:underline">
+                        {e.description}
+                      </Link>
+                    </TD>
+                    <TD numeric>{money(e.amountLocal)}</TD>
+                    <TD className="text-xs">{e.paidAtBooking ? `Paid from ${e.paidAtBooking}` : 'Booked unpaid'}</TD>
+                    <TD>
+                      {e.sameMonthBill ? (
+                        <Badge tone="danger">Possible duplicate of the {monthLabel(e.month)} bill</Badge>
+                      ) : (
+                        <Badge tone="neutral">No {monthLabel(e.month)} bill yet</Badge>
+                      )}
+                    </TD>
+                  </TR>
+                ))}
+                <TR>
+                  <TD colSpan={3} className="font-medium">
+                    Total still booked on shipments
+                  </TD>
+                  <TD numeric className="font-medium">{money(shipmentTotal)}</TD>
+                  <TD colSpan={2} />
+                </TR>
+              </TBody>
+            </Table>
+          </TableWrap>
+        )}
+      </CardContent>
+    </Card>
   );
 }

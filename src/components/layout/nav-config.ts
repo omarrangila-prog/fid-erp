@@ -114,7 +114,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { label: 'Purchase Orders', href: '/purchases', icon: FileText, permissions: [PERMISSIONS.PURCHASES_VIEW] },
       { label: 'Suppliers', href: '/vendors', icon: Factory, permissions: [PERMISSIONS.VENDORS_VIEW] },
       { label: 'Supplier Ledger', href: '/ledgers/vendors', icon: BookOpen, permissions: [PERMISSIONS.LEDGERS_VIEW] },
-      { label: 'Supplier Rent', href: '/purchases/rent', icon: Building2, permissions: [PERMISSIONS.EXPENSES_VIEW] },
+      { label: 'Warehouse Rent', href: '/purchases/rent', icon: Building2, permissions: [PERMISSIONS.EXPENSES_VIEW] },
       { label: 'Goods Receipts', href: '/goods-receipts', icon: PackageCheck, permissions: [PERMISSIONS.INVENTORY_VIEW] },
       { label: 'Payments Made', href: '/finance/payments', icon: ArrowUpFromLine, permissions: [PERMISSIONS.PAYMENTS_VIEW] },
       { label: 'Payables', href: '/finance/payables', icon: HandCoins, permissions: [PERMISSIONS.PAYABLES_VIEW] },
@@ -247,6 +247,7 @@ export const QUICK_CREATE: QuickCreateItem[] = [
   { label: 'Receive payment', href: '/finance/receipts/new', icon: ArrowDownToLine, group: 'Money', hint: 'Money received from a customer', permission: PERMISSIONS.RECEIPTS_CREATE },
   { label: 'Pay supplier', href: '/finance/payments/new', icon: ArrowUpFromLine, group: 'Money', hint: 'Money paid to a supplier', permission: PERMISSIONS.PAYMENTS_CREATE },
   { label: 'Expense', href: '/finance/expenses/new', icon: Receipt, group: 'Money', hint: 'Freight, clearing, bank charges', permission: PERMISSIONS.EXPENSES_CREATE },
+  { label: 'Rent bill', href: '/purchases/rent/new', icon: Building2, group: 'Money', hint: 'Warehouse rent owed now, paid later', permission: PERMISSIONS.EXPENSES_POST },
 
   { label: 'Customer', href: '/customers?new=1', icon: Users, group: 'Records', hint: 'Someone you sell to', permission: PERMISSIONS.CUSTOMERS_CREATE },
   { label: 'Supplier', href: '/vendors?new=1', icon: Truck, group: 'Records', hint: 'Someone you buy from', permission: PERMISSIONS.VENDORS_CREATE },

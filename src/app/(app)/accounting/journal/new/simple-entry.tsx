@@ -51,6 +51,7 @@ const ALL_BUT_CASH = ['Customers', 'Suppliers', 'Agents', 'Loans & related parti
 const TYPES: EntryType[] = [
   { id: 'GENERAL', label: 'General entry', hint: 'Any two accounts.', debit: { label: 'Debit account', groups: 'ANY' }, credit: { label: 'Credit account', groups: 'ANY' } },
   { id: 'EXPENSE', label: 'Expense', hint: 'A cost paid from cash or a bank.', debit: { label: 'Expense account', groups: ['Expenses'] }, credit: { label: 'Paid from', groups: ['Cash & Bank'] } },
+  { id: 'BILL', label: 'Bill to pay later', hint: 'A cost billed now and paid later, such as the month’s rent. Date it in the month it is for.', debit: { label: 'Expense account', groups: ['Expenses'] }, credit: { label: 'Owed to', groups: ['Other liabilities', 'Suppliers'] } },
   { id: 'RECEIVED', label: 'Money received', hint: 'Money into cash or a bank.', debit: { label: 'Deposit to', groups: ['Cash & Bank'] }, credit: { label: 'Received from', groups: ALL_BUT_CASH } },
   { id: 'PAID', label: 'Money paid', hint: 'Money out of cash or a bank.', debit: { label: 'Paid to', groups: ALL_BUT_CASH }, credit: { label: 'Paid from', groups: ['Cash & Bank'] } },
   { id: 'TRANSFER', label: 'Transfer', hint: 'Between your own cash and bank accounts. No income, no cost.', debit: { label: 'Transfer to', groups: ['Cash & Bank'] }, credit: { label: 'Transfer from', groups: ['Cash & Bank'] } },
@@ -68,21 +69,27 @@ export function SimpleEntryForm({
   defaultLocalRate,
   ratesByCurrency,
   today,
+  owedOn = {},
+  pay,
 }: {
   options: EntryOption[];
   localCurrency: string;
   defaultLocalRate: string;
   ratesByCurrency: Record<string, string>;
   today: string;
+  /** What is owed on the ledger of each biller (the warehouse IPSEN), by account; below zero when paid ahead. */
+  owedOn?: Record<string, string>;
+  /** Opened to pay one of them: the ledger and what it is owed. */
+  pay?: { account: string; amount: string };
 }) {
   const router = useRouter();
   const [pending, startTransition] = React.useTransition();
   const [options, setOptions] = React.useState(initialOptions);
-  const [typeId, setTypeId] = React.useState('GENERAL');
+  const [typeId, setTypeId] = React.useState(pay ? 'PAID' : 'GENERAL');
   const [date, setDate] = React.useState(today);
-  const [debit, setDebit] = React.useState<string | null>(null);
+  const [debit, setDebit] = React.useState<string | null>(pay?.account ?? null);
   const [credit, setCredit] = React.useState<string | null>(null);
-  const [amount, setAmount] = React.useState('');
+  const [amount, setAmount] = React.useState(pay?.amount ?? '');
   const [currency, setCurrency] = React.useState(localCurrency);
   const [rate, setRate] = React.useState(localCurrency === 'USD' ? defaultLocalRate : (ratesByCurrency[localCurrency] ?? defaultLocalRate));
   /*
@@ -92,7 +99,7 @@ export function SimpleEntryForm({
    */
   const [sourceSide, setSourceSide] = React.useState<'DEBIT' | 'CREDIT'>('DEBIT');
   const [reference, setReference] = React.useState('');
-  const [memo, setMemo] = React.useState('');
+  const [memo, setMemo] = React.useState(pay ? `Paid to ${initialOptions.find((o) => o.value === pay.account)?.label ?? 'the ledger'}` : '');
   const [error, setError] = React.useState<string | null>(null);
   const [adding, setAdding] = React.useState<{ side: 'debit' | 'credit'; name: string } | null>(null);
   const clientKey = React.useRef<string>(crypto.randomUUID());
@@ -122,10 +129,19 @@ export function SimpleEntryForm({
    * IPSEN has two accounts: its rent (a cost) and its ledger (what is owed).
    * Paying the cost again would count a rent already entered twice.
    */
-  const billedOn =
-    debitChoice?.group === 'Expenses' && (typeId === 'PAID' || typeId === 'EXPENSE' || creditChoice?.cash)
-      ? options.find((o) => o.value === ledgerForCategories([debitChoice.label], options.filter((x) => x.group === 'Other liabilities')))
-      : undefined;
+  const ledgerOf = (cost: EntryOption | null) =>
+    cost?.group === 'Expenses' ? options.find((o) => o.value === ledgerForCategories([cost.label], options.filter((x) => x.group === 'Other liabilities'))) : undefined;
+  const billedOn = typeId === 'PAID' || typeId === 'EXPENSE' || creditChoice?.cash ? ledgerOf(debitChoice) : undefined;
+  /** The biller's ledger this entry pays, and how much of the payment has no bill on it yet. */
+  const paying = debitChoice && creditChoice?.cash && owedOn[debitChoice.value] !== undefined ? debitChoice : null;
+  const stillOwed = paying ? dec(owedOn[paying.value]) : dec(0);
+
+  /** Choosing IPSEN's rent as the bill says who it is owed to. */
+  function chooseDebit(next: string | null) {
+    setDebit(next);
+    const ledger = typeId === 'BILL' ? ledgerOf(options.find((o) => o.value === next) ?? null) : undefined;
+    if (ledger) setCredit(ledger.value);
+  }
 
   /*
    * An account pinned to one currency is posted in that currency; anything
@@ -155,6 +171,7 @@ export function SimpleEntryForm({
   };
   const debitAmount = amountIn(debitCurrency);
   const creditAmount = amountIn(creditCurrency);
+  const unbilled = Boolean(paying) && (stillOwed.lessThanOrEqualTo(0) || (debitCurrency === localCurrency && dec(debitAmount).greaterThan(stillOwed)));
 
   function onCreated(account: CreatedJournalAccount) {
     const option: EntryOption = {
@@ -219,7 +236,9 @@ export function SimpleEntryForm({
       const result = await postJournalVoucherAction(body);
       if (result?.ok) {
         toast.success('Journal entry posted.');
-        router.push('/reports/journal');
+        // A biller's ledger: straight to what it billed, what was paid and what is owed.
+        const biller = [debitChoice, creditChoice].find((o) => owedOn[o.value] !== undefined);
+        router.push(biller ? `/purchases/rent?ledger=${biller.value}` : '/reports/journal');
       } else {
         setError(result?.error || 'The entry could not be posted.');
       }
@@ -268,7 +287,7 @@ export function SimpleEntryForm({
               id="ge-debit"
               options={debitOptions}
               value={debit}
-              onChange={setDebit}
+              onChange={chooseDebit}
               placeholder="Search accounts, customers, suppliers, agents…"
               emptyText="No matching account"
               createLabel="+ Add Account"
@@ -290,8 +309,20 @@ export function SimpleEntryForm({
           {billedOn && debitChoice ? (
             <div role="status" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900 sm:col-span-2 lg:col-span-3" data-testid="ge-billed-on">
               <p className="min-w-0 flex-1 basis-72">
-                This adds a new expense to the profit and loss. If the bill was entered before and is only being paid now, pay the {billedOn.label} ledger instead.
+                This adds a new expense to the profit and loss. If it is not paid yet, enter it as a bill to pay later. If the bill was entered before and is only being paid now, pay the{' '}
+                {billedOn.label} ledger instead.
               </p>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setTypeId('BILL');
+                  setCredit(billedOn.value);
+                }}
+              >
+                Not paid yet
+              </Button>
               <Button
                 type="button"
                 variant="outline"
@@ -303,6 +334,18 @@ export function SimpleEntryForm({
               >
                 Pay {billedOn.label}
               </Button>
+            </div>
+          ) : null}
+          {paying ? (
+            <div
+              role="status"
+              className={`rounded-lg border p-3 text-sm sm:col-span-2 lg:col-span-3 ${unbilled ? 'border-amber-200 bg-amber-50 text-amber-900' : 'border-line bg-paper text-ink-muted'}`}
+              data-testid="ge-owed"
+            >
+              {stillOwed.greaterThan(0) ? `Owed to ${paying.label}: ${formatMoney(stillOwed, localCurrency)}.` : `Nothing is owed to ${paying.label}: no unpaid bill is entered.`}
+              {unbilled
+                ? ' What is paid beyond that needs its bill entered too, or the cost will be missing from the profit and loss.'
+                : ' Paying it lowers what is owed. The expense is already in the profit and loss.'}
             </div>
           ) : null}
           <Field

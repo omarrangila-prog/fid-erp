@@ -14,6 +14,7 @@ import { getInvoicePaymentStatus } from '@/lib/invoice-payment';
 import { getBatchCostingIndex } from '@/lib/services/landed-cost';
 import { balanceSheetGroup, type BalanceSheetAccountFacts } from '@/lib/balance-sheet-groups';
 import { clientLabel } from '@/lib/trial-balance-view';
+import { isBillLedger } from '@/lib/ledger-sections';
 
 const SETTLEMENT_WORDS = { UNPAID: 'Unpaid', PARTIAL: 'Partially Paid', PAID: 'Paid' } as const;
 
@@ -396,7 +397,7 @@ export async function getBalanceSheetFacts(companyId: string): Promise<Map<strin
   const [accounts, loans, related] = await Promise.all([
     prisma.account.findMany({
       where: { companyId },
-      select: { id: true, code: true, type: true, reportGroup: true, systemKey: true, agentId: true, _count: { select: { cashBankAccounts: true } } },
+      select: { id: true, code: true, name: true, type: true, reportGroup: true, systemKey: true, agentId: true, isSystem: true, _count: { select: { cashBankAccounts: true } } },
     }),
     prisma.$queryRaw<Array<{ id: string }>>`
       SELECT a."id" FROM accounts a
@@ -426,6 +427,7 @@ export async function getBalanceSheetFacts(companyId: string): Promise<Map<strin
         // An agent's own loan account is a loan; his collections and commission controls are not.
         isLoan: loanIds.has(a.id) || (Boolean(a.agentId) && !control.has(a.systemKey ?? '')),
         isRelatedParty: relatedIds.has(a.id),
+        isBillLedger: !a.isSystem && isBillLedger(a),
       },
     ]),
   );
@@ -462,7 +464,10 @@ export async function getBalanceSheet(params: { companyId: string; asOf: Date })
       code: row.code,
       name: row.name,
       // The same plain name as the trial balance (display only; the account is untouched).
-      displayName: clientLabel(row, { systemKey: facts.get(row.accountId)?.systemKey ?? null }),
+      // A biller's ledger below zero was paid before its bill was entered: it says so rather than read as a minus debt.
+      displayName:
+        clientLabel(row, { systemKey: facts.get(row.accountId)?.systemKey ?? null }) +
+        (facts.get(row.accountId)?.isBillLedger && debitMinusCreditLocal.greaterThan(0) ? ' (paid ahead, bill not entered)' : ''),
       amountUsd: toMoney(row.type === 'ASSET' ? debitMinusCreditUsd : debitMinusCreditUsd.negated()),
       amountLocal: toMoney(row.type === 'ASSET' ? debitMinusCreditLocal : debitMinusCreditLocal.negated()),
       // The client document's headings (section 4), by what the account is.

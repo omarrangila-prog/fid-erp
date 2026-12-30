@@ -21,21 +21,21 @@ export async function PoRateBox({ companyId }: { companyId: string }) {
         The average of the {fx.orders.length} approved purchase orders&rsquo; rates, each order once. Every ≈ USD below is the {local} figure ÷{' '}
         {fx.rate.toFixed(8)}.
       </p>
-      <table className="tnum mt-2 w-full max-w-md text-xs">
+      <table className="data-grid grid-framed tnum mt-2 w-full max-w-md text-xs">
         <tbody>
           {fx.orders.map((o) => (
-            <tr key={o.contractId} className="border-b border-line/60">
-              <td className="py-1 pr-3 font-mono">{o.reference}</td>
-              <td className="py-1 text-right">{o.rate.toString()}</td>
+            <tr key={o.contractId}>
+              <td className="px-2 py-1 font-mono">{o.reference}</td>
+              <td className="px-2 py-1 text-right">{o.rate.toString()}</td>
             </tr>
           ))}
           <tr className="font-semibold">
-            <td className="py-1 pr-3">Sum of {fx.orders.length} rates</td>
-            <td className="py-1 text-right">{sum.toString()}</td>
+            <td className="px-2 py-1">Sum of {fx.orders.length} rates</td>
+            <td className="px-2 py-1 text-right">{sum.toString()}</td>
           </tr>
           <tr className="font-semibold">
-            <td className="py-1 pr-3">÷ {fx.orders.length} = rate used</td>
-            <td className="py-1 text-right">{fx.rate.toFixed(8)}</td>
+            <td className="px-2 py-1">÷ {fx.orders.length} = rate used</td>
+            <td className="px-2 py-1 text-right">{fx.rate.toFixed(8)}</td>
           </tr>
         </tbody>
       </table>

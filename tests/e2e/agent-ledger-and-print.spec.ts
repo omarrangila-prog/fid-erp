@@ -408,9 +408,9 @@ test('the cash ledger prints six columns that fit the sheet, with the memo on it
   expect(bodyWidth).toBeLessThanOrEqual(794 + 1);
   const printedHeaders = await table.locator('thead th:visible').allTextContents();
   expect(printedHeaders.map((h) => h.trim()).filter(Boolean)).toEqual(['Date', 'Reference', 'Memo', 'Cash In', 'Cash Out', 'Balance']);
-  // Compact: a row is a few points high, so fifty-plus fit a page.
+  // Compact: one line of 8pt type and the grid's own padding (globals.css), about forty-five rows to a page.
   const rowHeight = await table.locator('tbody tr').first().evaluate((el) => el.getBoundingClientRect().height);
-  expect(rowHeight).toBeLessThan(22);
+  expect(rowHeight).toBeLessThan(23);
   console.log(`  cash ledger print: table ${Math.round(box!.width)}px wide on a 794px sheet, rows ${rowHeight.toFixed(1)}px`);
   await page.emulateMedia({ media: 'screen' });
 });

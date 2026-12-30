@@ -1,10 +1,12 @@
 import type { Metadata } from 'next';
+import Link from 'next/link';
 import { requirePageAccess, can } from '@/lib/auth/guards';
 import { PERMISSIONS } from '@/lib/constants';
 import { prisma } from '@/lib/db';
 import { formatDate, formatMoney } from '@/lib/format';
 import { equivalentText } from '@/lib/dual-currency';
 import { getFormRateDefaults } from '@/lib/services/exchange-rate';
+import { getOwedOnRentLedgers, getRentLedgers } from '@/lib/services/rent-bills';
 import { getUnpaidExpenseLedger, getSetOffSources, UNPAID_STATUS_LABEL, type AgeBucket } from '@/lib/services/unpaid-expenses';
 import { PageHeader } from '@/components/shared/page-header';
 import { PrintButton } from '@/components/shared/print-button';
@@ -45,7 +47,9 @@ export default async function UnpaidExpensesPage({
   const local = user.activeCompany.localCurrency;
   const canSettle = can(user, PERMISSIONS.PAYMENTS_POST);
 
-  const ledger = await getUnpaidExpenseLedger(companyId);
+  const [ledger, rentLedgers, owedOn] = await Promise.all([getUnpaidExpenseLedger(companyId), getRentLedgers(companyId, local), getOwedOnRentLedgers(companyId, local)]);
+  // Owed on a biller's own ledger (the warehouse IPSEN): not in this list, so it says where it is.
+  const elsewhere = rentLedgers.filter((l) => dec(owedOn[l.value]).greaterThan(0));
   const openCurrencies = [...new Set(ledger.rows.filter((r) => r.status !== 'SETTLED').map((r) => r.currency))];
   const [accounts, rates, sources] = await Promise.all([
     canSettle
@@ -208,6 +212,15 @@ export default async function UnpaidExpensesPage({
         actions={<PrintButton />}
       />
       <PrintHeader title="Unpaid Expenses" companyName={user.activeCompany.name} currency={user.activeCompany.localCurrency} country={user.activeCompany.country} />
+
+      {elsewhere.map((l) => (
+        <p key={l.value} className="text-sm text-ink-muted" data-testid="unpaid-on-ledger">
+          Also owed, on its own ledger:{' '}
+          <Link href={`/purchases/rent?ledger=${l.value}`} className="font-medium text-forest-800 hover:underline">
+            {l.label} {formatMoney(owedOn[l.value], local)}
+          </Link>
+        </p>
+      ))}
 
       <Card>
         <CardContent className="pt-5">

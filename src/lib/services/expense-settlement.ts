@@ -270,13 +270,55 @@ export const voucherPaymentSourceId = (expenseIds: string[]): string => VOUCHER_
 const voucherBills = (sourceId: string): string[] =>
   sourceId.startsWith(VOUCHER_PAYMENT) ? sourceId.slice(VOUCHER_PAYMENT.length).split(',') : [];
 
+export type BillLedgerLine = {
+  accountId: string;
+  entryId: string;
+  entryDate: Date;
+  sourceType: string;
+  sourceId: string;
+  description: string;
+  reference: string | null;
+  debit: string;
+  credit: string;
+};
+
 /**
- * Costs booked to the ledger of whoever billed them: what was paid on that
- * ledger, in the company's currency. A payment entered together with its bills
- * (expense-voucher.ts) settles those; everything else goes to the oldest bill
- * first. So what the bills still owe adds up to the balance the ledger shows,
- * and money paid ahead waits there for the next bill.
+ * The ledgers of whoever bills FID, in the company's currency: every bill with
+ * what is still open on it, and the money paid ahead of any bill. A payment
+ * entered together with its bills (expense-voucher.ts) settles those;
+ * everything else goes to the oldest bill first. So what the bills still owe
+ * adds up to the balance the ledger shows, and money paid ahead waits there
+ * for the next bill.
  */
+export async function readBillLedgers(
+  companyId: string,
+  accountIds: string[],
+): Promise<{ lines: BillLedgerLine[]; bills: Array<BillLedgerLine & { open: Decimal }>; ahead: Map<string, Decimal> }> {
+  const lines = await prisma.$queryRaw<BillLedgerLine[]>`
+    SELECT jl."accountId", je."id" AS "entryId", je."entryDate", je."sourceType"::text AS "sourceType", je."sourceId",
+           je."description", je."reference", jl."debitLocal"::text AS debit, jl."creditLocal"::text AS credit
+    FROM journal_lines jl
+    JOIN journal_entries je ON je."id" = jl."journalEntryId"
+    WHERE je."companyId" = ${companyId} AND ${LIVE_ENTRY_SQL} AND jl."accountId" = ANY(${accountIds})
+    ORDER BY je."entryDate", je."createdAt", jl."lineNumber"`;
+  const bills = lines.filter((l) => dec(l.credit).greaterThan(0)).map((l) => ({ ...l, open: dec(l.credit) }));
+  const settle = (bill: (typeof bills)[number], available: Decimal) => {
+    const take = Decimal_min(available, bill.open);
+    bill.open = bill.open.minus(take);
+    return available.minus(take);
+  };
+  const ahead = new Map<string, Decimal>();
+  for (const line of lines) {
+    let left = dec(line.debit);
+    const own = line.sourceType === 'MANUAL' ? voucherBills(line.sourceId) : [];
+    for (const bill of bills) if (own.includes(bill.sourceId) && bill.accountId === line.accountId) left = settle(bill, left);
+    ahead.set(line.accountId, (ahead.get(line.accountId) ?? dec(0)).plus(left));
+  }
+  for (const bill of bills) ahead.set(bill.accountId, settle(bill, ahead.get(bill.accountId) ?? dec(0)));
+  return { lines, bills, ahead };
+}
+
+/** Costs booked to the ledger of whoever billed them: what was paid on each, in the company's currency. */
 async function billLedgerSettlements(
   companyId: string,
   accountIds: string[],
@@ -290,28 +332,9 @@ async function billLedgerSettlements(
   });
   for (const account of accounts) if (isBillLedger(account)) names.set(account.id, account.name);
   if (names.size === 0) return { names, settled };
-  const lines = await prisma.$queryRaw<Array<{ accountId: string; sourceType: string; sourceId: string; debit: string; credit: string }>>`
-    SELECT jl."accountId", je."sourceType"::text AS "sourceType", je."sourceId",
-           jl."debitLocal"::text AS debit, jl."creditLocal"::text AS credit
-    FROM journal_lines jl
-    JOIN journal_entries je ON je."id" = jl."journalEntryId"
-    WHERE je."companyId" = ${companyId} AND ${LIVE_ENTRY_SQL} AND jl."accountId" = ANY(${[...names.keys()]})
-    ORDER BY je."entryDate", je."createdAt", jl."lineNumber"`;
-  const bills = lines.filter((l) => dec(l.credit).greaterThan(0)).map((l) => ({ ...l, open: dec(l.credit) }));
-  const settle = (bill: (typeof bills)[number], available: Decimal) => {
-    const take = Decimal_min(available, bill.open);
-    bill.open = bill.open.minus(take);
-    if (bill.sourceType === 'EXPENSE') settled.set(bill.sourceId, (settled.get(bill.sourceId) ?? dec(0)).plus(take));
-    return available.minus(take);
-  };
-  const waiting = new Map<string, Decimal>();
-  for (const line of lines) {
-    let left = dec(line.debit);
-    const own = line.sourceType === 'MANUAL' ? voucherBills(line.sourceId) : [];
-    for (const bill of bills) if (own.includes(bill.sourceId) && bill.accountId === line.accountId) left = settle(bill, left);
-    waiting.set(line.accountId, (waiting.get(line.accountId) ?? dec(0)).plus(left));
+  for (const bill of (await readBillLedgers(companyId, [...names.keys()])).bills) {
+    if (bill.sourceType === 'EXPENSE') settled.set(bill.sourceId, (settled.get(bill.sourceId) ?? dec(0)).plus(dec(bill.credit).minus(bill.open)));
   }
-  for (const bill of bills) waiting.set(bill.accountId, settle(bill, waiting.get(bill.accountId) ?? dec(0)));
   return { names, settled };
 }
 

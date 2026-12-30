@@ -228,16 +228,15 @@ test('a posted receipt is corrected under its own number, not deleted and retype
   expect(page.url()).toBe(receiptUrl);
 
   /*
-   * Same receipt, same page, still posted — and the journal underneath shows
-   * the whole story: what was written, the entry that took it out, and the
-   * one that stands now.
+   * Same receipt, same page, still posted — and the journal underneath lists
+   * the one entry that stands now, and says an earlier version was taken back.
    */
   const after = page.getByRole('main');
   await expect(after).toContainText(/Posted/i, { timeout: 20_000 });
-  await expect(after).toContainText(/Deletion of JV \d+ — Correction of/i);
+  await expect(page.getByTestId('hidden-corrections')).toContainText(/posted and taken back/i);
   const entries = (await after.innerText()).match(/Receipt PAY \d+/g) ?? [];
-  expect(entries.length, 'the original posting and its replacement').toBeGreaterThanOrEqual(2);
-  console.log('  receipt: corrected in place, still posted, correction visible in the journal');
+  expect(entries.length, 'the entry that stands').toBe(1);
+  console.log('  receipt: corrected in place, still posted, the journal lists the entry that stands');
 });
 
 test('the invoice standing cards filter the list to the invoices behind them', async ({ page }) => {
@@ -421,7 +420,8 @@ test('an unpaid expense does not ask Paid from, and a category can be added on t
 
 test('the customer ledger has separate USD and MAD tabs', async ({ page }) => {
   await page.goto('/ledgers/customers', { waitUntil: 'domcontentloaded' });
-  const first = page.getByRole('main').getByRole('link').first();
+  const first = page.locator('main a[href^="/ledgers/customers/"]').first();
+  await first.waitFor({ timeout: 20_000 }).catch(() => undefined);
   if ((await first.count()) === 0) {
     test.skip(true, 'No customers in this company.');
     return;
@@ -435,7 +435,7 @@ test('the customer ledger has separate USD and MAD tabs', async ({ page }) => {
 
 test('an item shows stock by warehouse', async ({ page }) => {
   await page.goto('/items', { waitUntil: 'domcontentloaded' });
-  const item = page.getByRole('main').getByRole('link').first();
+  const item = page.locator('main a[href^="/items/"]:not([href$="/new"])').first();
   if ((await item.count()) === 0) {
     test.skip(true, 'No items in this company.');
     return;
@@ -460,10 +460,7 @@ test('a plain MAD 7,400 shipment expense does not become 8,880', async ({ page }
   await form.getByLabel(/expense date/i).fill('2026-07-28');
   await form.locator('label').filter({ hasText: /already paid from cash/i }).click();
   await form.getByLabel(/^Amount/).fill('7400');
-  const rate = form.getByLabel(/Rate \(MAD per 1 USD\)/);
-  if (await rate.count()) {
-    await rate.fill('9.6');
-  }
+  // The rate is not typed: it is the shipment's purchase-order rate, 9.85.
   await form.getByLabel(/^Memo/).fill('Transport 7400 integrity');
 
   const tax = form.locator('#expenseTax');
@@ -471,7 +468,7 @@ test('a plain MAD 7,400 shipment expense does not become 8,880', async ({ page }
     await expect(tax).toHaveValue('');
   }
 
-  await expect(form).toContainText(/USD 770\.83/);
+  await expect(form).toContainText(/USD 751\.27/);
 
   await form.getByRole('button', { name: /save and post/i }).click();
   await page.waitForURL(/\/finance\/expenses\/(?!new)[\w-]+/, { waitUntil: 'domcontentloaded', timeout: 40_000 });
@@ -479,8 +476,8 @@ test('a plain MAD 7,400 shipment expense does not become 8,880', async ({ page }
   const expenseUrl = page.url();
   const main = page.getByRole('main');
   await expect(main).toContainText(/MAD 7,400/);
-  await expect(main).toContainText(/USD 770\.83/);
-  await expect(main).toContainText(/9\.6/);
+  await expect(main).toContainText(/USD 751\.27/);
+  await expect(main).toContainText(/9\.85/);
   await expect(main).not.toContainText(/8,880/);
   await expect(main).not.toContainText(/Cash moved 20% more/);
 

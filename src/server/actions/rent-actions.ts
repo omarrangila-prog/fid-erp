@@ -9,7 +9,7 @@ import { matchVoucherToBill, recordRentBill } from '@/lib/services/rent-bills';
 import { fail, ok, type ActionResult } from '@/server/actions/action-utils';
 
 /*
- * Supplier Rent (rent-bills.ts). Entering a bill posts an expense, so it needs
+ * Warehouse Rent (rent-bills.ts). Entering a bill posts an expense, so it needs
  * the right to post expenses; matching a payment posts a payment record, so it
  * needs the right to post payments. Both work on the active company only.
  */
@@ -25,7 +25,8 @@ const day = (label: string) =>
     });
 
 const billSchema = z.object({
-  vendorId: z.string().min(1, 'Choose the supplier.'),
+  vendorId: z.string().optional().nullable(),
+  ledgerAccountId: z.string().optional().nullable(),
   rentMonth: z.string().trim().regex(/^\d{4}-\d{2}$/, 'Choose the month the rent is for.'),
   billDate: day('bill date'),
   reference: z.string().trim().max(80).optional().nullable(),
@@ -36,7 +37,7 @@ const billSchema = z.object({
     .refine((v) => Number(v) > 0, 'The rent must be more than zero.'),
   taxCodeId: z.string().optional().nullable(),
   description: z.string().trim().max(500).optional().nullable(),
-});
+}).refine((b) => b.vendorId || b.ledgerAccountId, 'Choose who billed it.');
 
 const matchSchema = z.object({
   expenseId: z.string().min(1),
@@ -50,7 +51,7 @@ const matchSchema = z.object({
 });
 
 function refresh() {
-  for (const path of ['/purchases/rent', '/finance/unpaid-expenses', '/finance/expenses', '/finance/payments', '/finance/payables', '/ledgers/vendors', '/dashboard']) {
+  for (const path of ['/purchases/rent', '/finance/unpaid-expenses', '/finance/expenses', '/finance/payments', '/finance/payables', '/ledgers/vendors', '/reports', '/dashboard']) {
     revalidatePath(path);
   }
 }

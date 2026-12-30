@@ -26,6 +26,7 @@ import { useClientKey } from '@/lib/use-client-key';
 import { LedgerAccountField } from '@/components/shared/ledger-account-field';
 import { ledgerTargetPayload, ledgerTargetValue } from '@/lib/ledger-target';
 import type { LedgerSettlementOption } from '@/lib/services/ledger-settlement';
+import { ledgerForCategories } from '@/lib/ledger-sections';
 import { AddJournalAccountDialog } from '@/app/(app)/accounting/journal/new/add-account';
 
 export type CategoryOption = ComboOption & { capitaliseByDefault: boolean; kind: 'SHIPMENT' | 'GENERAL' };
@@ -229,13 +230,21 @@ export function ExpenseForm({
   );
   const [payeeAccounts, setPayeeAccounts] = React.useState(ledgerAccounts.filter((o) => !o.value.startsWith('agent:')));
   const [addPayeeOpen, setAddPayeeOpen] = React.useState<string | null>(null);
+  // Until somebody chooses, the category decides it: IPSEN's rent is owed on IPSEN's ledger.
+  const [payeeChosen, setPayeeChosen] = React.useState(Boolean(initial));
+  const billedOn = (label: string | undefined) =>
+    ledgerForCategories([label ?? ''], payeeAccounts.filter((o) => o.hint.startsWith('liability') && (!o.currency || o.currency === form.currency)));
+  const suggested = payeeChosen ? '' : billedOn(category?.label);
   const payee = owedThrough
     ? owedThrough
     : form.payableToAgentId
       ? `agent:${form.payableToAgentId}`
       : form.vendorId
         ? `vendor:${form.vendorId}`
-        : 'general';
+        : suggested
+          ? `ledger:${suggested}`
+          : 'general';
+  const owedOn = payee.startsWith('ledger:') ? payee.slice('ledger:'.length) : null;
   const payeeOptions = React.useMemo(
     () => [
       { value: 'general', label: 'General / unassigned', hint: 'owed, payee not named yet', group: 'General' },
@@ -322,8 +331,8 @@ export function ExpenseForm({
       ...ledgerTargetPayload(
         settlement === 'PAID' && isLedger
           ? form.ledgerTarget
-          : settlement === 'UNPAID' && owedThrough
-            ? owedThrough.slice('ledger:'.length)
+          : settlement === 'UNPAID'
+            ? owedOn
             : null,
       ),
       capitaliseToLandedCost: capitalise,
@@ -490,7 +499,7 @@ export function ExpenseForm({
                     const next = availableCategories.find((option) => option.value === value);
                     setForm({ ...form, expenseCategoryId: value });
                     setCapitaliseOverride(null);
-                    if (isCommissionCategory(next)) setSettlement('UNPAID');
+                    if (isCommissionCategory(next) || (!payeeChosen && billedOn(next?.label))) setSettlement('UNPAID');
                   }}
                   placeholder="Choose a category…"
                   emptyText="No matching category — add a new one"
@@ -645,6 +654,7 @@ export function ExpenseForm({
                   value={payee}
                   onChange={(value) => {
                     const next = value ?? 'general';
+                    setPayeeChosen(true);
                     setOwedThrough(next.startsWith('ledger:') ? next : null);
                     setForm({
                       ...form,
@@ -657,16 +667,16 @@ export function ExpenseForm({
                   onCreate={(query) => setAddPayeeOpen(query ?? '')}
                 />
               </Field>
-              {owedThrough ? (
+              {owedOn ? (
                 <p className="text-xs text-ink-muted">
-                  Recorded as owed on that account, in its own balance — not in Unpaid Expenses and not merged with any other
-                  party.
+                  Recorded as owed on that account, in its own balance on the balance sheet — not in Unpaid Expenses and not merged
+                  with any other party.
                 </p>
               ) : null}
               <Callout tone="info" title="Pay later">
                 Saving this records the cost now
                 {kind === 'SHIPMENT' ? ' and adds it to the shipment' : ''}. Cash and bank are not touched until
-                you settle it from Unpaid Expenses.
+                you {owedOn ? 'pay that account' : 'settle it from Unpaid Expenses'}.
               </Callout>
             </div>
           )}

@@ -7,11 +7,12 @@ import { createPayment } from '@/lib/services/payment';
 import { getCashBankBalance, postJournalEntry } from '@/lib/services/accounting';
 import { getCompanyContext } from '@/lib/services/company';
 import { getExpenseSettlements } from '@/lib/services/expense-settlement';
-import { getProfitAndLoss } from '@/lib/services/reports';
+import { getBalanceSheet, getProfitAndLoss } from '@/lib/services/reports';
 import { getOrderCostSheets } from '@/lib/services/order-cost';
 import { settleUnpaidExpense } from '@/lib/services/unpaid-expenses';
-import { getRentLedger, matchVoucherToBill, recordRentBill } from '@/lib/services/rent-bills';
-import { updateLedgerAccount } from '@/lib/services/chart-of-accounts';
+import { getBillLedgerRent, getOwedOnRentLedgers, getRentLedger, getRentLedgers, matchVoucherToBill, recordRentBill } from '@/lib/services/rent-bills';
+import { quickCreateExpenseCategory } from '@/lib/services/expense-category';
+import { quickCreateJournalAccount, updateLedgerAccount } from '@/lib/services/chart-of-accounts';
 import { ACCOUNT_KEYS } from '@/lib/constants';
 
 /**
@@ -279,5 +280,90 @@ describe('5 — editing an account', () => {
     const fixed = await updateLedgerAccount({ id: empty.id, companyId, name: 'Typed wrong', type: 'EXPENSE' });
     expect(fixed.type).toBe('EXPENSE');
     expect(fixed.reportGroup).toBe('OPERATING');
+  }, 300_000);
+});
+
+/**
+ * The warehouse on its own ledger (client, 30 Dec): "they bill November's
+ * 100,000 and I pay it in December or January — the rent is November's
+ * expense, and until I pay, the balance sheet shows I owe IPSEN".
+ */
+describe('rent owed on the ledger of whoever bills it', () => {
+  let ledgerId: string;
+  const inMonth = async (from: string, to: string) =>
+    Number((await getProfitAndLoss({ companyId, from: utcDate(from), to: utcDate(to) })).operatingExpenses.find((l) => /^IPSEN Warehouse Rent/.test(l.name))?.amountLocal ?? 0);
+  const onSheet = async (asOf: string) => {
+    const sheet = await getBalanceSheet({ companyId, asOf: utcDate(asOf) });
+    expect(sheet.balancesLocal).toBe(true);
+    const line = sheet.liabilities.lines.find((l) => l.accountId === ledgerId);
+    return line ? [line.displayName, Number(line.amountLocal), line.group] : null;
+  };
+  const jv = (date: string, amount: string, other: { accountId: string; direction: 'DEBIT' | 'CREDIT' } | null = null) =>
+    transaction((tx) =>
+      postJournalEntry(tx, {
+        companyId, entryDate: utcDate(date), description: other ? 'IPSEN guard, billed by journal' : 'Money paid', sourceType: 'MANUAL', sourceId: `jv-ipsen-${date}-${amount}`,
+        createdById: ctx.admin.id, localCurrency: 'MAD', rateLocalPerUsd: '10',
+        lines: [
+          { accountId: ledgerId, direction: other ? 'CREDIT' : 'DEBIT', currency: 'MAD', amount, rateToUsd: '10' },
+          other ? { ...other, currency: 'MAD', amount, rateToUsd: '10' } : { cashBankAccountId: bankId, direction: 'CREDIT', currency: 'MAD', amount, rateToUsd: '10' },
+        ],
+      }),
+    );
+  const bill = (rentMonth: string, amount: string, reference: string | null = null) =>
+    recordRentBill({ companyId, ledgerAccountId: ledgerId, rentMonth, billDate: utcDate(`${rentMonth}-15`), amount, reference }, ctx.admin.id);
+
+  beforeAll(async () => {
+    ledgerId = (await quickCreateJournalAccount({ companyId, userId: ctx.admin.id, name: 'IPSEN Warehouse', kind: 'OTHER_LIABILITY', currency: 'MAD' })).id;
+    await quickCreateExpenseCategory({ companyId, userId: ctx.admin.id, name: 'IPSEN Warehouse Rent', kind: 'GENERAL' });
+  }, 300_000);
+
+  it('November billed and not paid: the expense is November’s and the balance sheet owes IPSEN', async () => {
+    expect((await getRentLedgers(companyId, 'MAD')).map((l) => l.label)).toContain('IPSEN Warehouse');
+    const before = await bank();
+    await bill('2026-11', '100000');
+    expect(await bank()).toBe(before);
+    expect(await inMonth('2026-11-01', '2026-11-30')).toBe(100000);
+    expect(await onSheet('2026-11-30')).toEqual(['IPSEN Warehouse', 100000, 'Unpaid freight, warehouse, and other bills']);
+    expect((await getOwedOnRentLedgers(companyId, 'MAD'))[ledgerId]).toBe('100000.00');
+  }, 300_000);
+
+  it('paid in December and January: what is owed falls, no expense is added', async () => {
+    await jv('2026-12-15', '60000');
+    expect(await onSheet('2026-12-31')).toEqual(['IPSEN Warehouse', 40000, 'Unpaid freight, warehouse, and other bills']);
+    let rent = await getBillLedgerRent(companyId, ledgerId);
+    expect(rent.bills.map((b) => [Number(b.billed), Number(b.paid), Number(b.outstanding), b.status])).toEqual([[100000, 60000, 40000, 'PARTIAL']]);
+    await jv('2027-01-10', '40000');
+    expect(await onSheet('2027-01-31')).toBeNull();
+    expect(await inMonth('2026-12-01', '2027-01-31')).toBe(0);
+    expect(await inMonth('2026-11-01', '2027-01-31')).toBe(100000);
+    rent = await getBillLedgerRent(companyId, ledgerId);
+    expect(rent.bills[0].status).toBe('PAID');
+    expect(rent.payments.map((p) => [Number(p.amount), p.from.length > 0])).toEqual([[60000, true], [40000, true]]);
+  }, 300_000);
+
+  it('paid before its bill was entered: it says so, and the bill then settles it', async () => {
+    await jv('2027-02-20', '23870.86');
+    expect(await onSheet('2027-02-28')).toEqual(['IPSEN Warehouse (paid ahead, bill not entered)', -23870.86, 'Unpaid freight, warehouse, and other bills']);
+    expect(Number((await getBillLedgerRent(companyId, ledgerId)).totals.ahead)).toBe(23870.86);
+    await bill('2026-09', '23870.86');
+    expect(await inMonth('2026-09-01', '2026-09-30')).toBe(23870.86);
+    expect(await onSheet('2027-02-28')).toBeNull();
+    const { totals, bills: all } = await getBillLedgerRent(companyId, ledgerId);
+    expect([Number(totals.ahead), Number(totals.outstanding), all.every((b) => b.status === 'PAID')]).toEqual([0, 0, true]);
+  }, 300_000);
+
+  it('refuses the same month twice unless the second bill has its own reference, and any account that is not a bill ledger', async () => {
+    await expect(bill('2026-11', '5')).rejects.toThrow(/already has a rent bill for this month/);
+    await bill('2026-11', '5', 'IPS-11-B');
+    const loan = await quickCreateJournalAccount({ companyId, userId: ctx.admin.id, name: 'Loan from a friend', kind: 'OTHER_LIABILITY', currency: 'MAD' });
+    await expect(recordRentBill({ companyId, ledgerAccountId: loan.id, rentMonth: '2026-11', billDate: utcDate('2026-11-15'), amount: '5' }, ctx.admin.id)).rejects.toThrow(/not a ledger bills are kept on/);
+  }, 300_000);
+
+  it('a bill entered as a journal entry is owed on the ledger like any other', async () => {
+    const cost = await prisma.account.findFirstOrThrow({ where: { companyId, type: 'EXPENSE', name: { startsWith: 'IPSEN Warehouse Rent' } } });
+    await jv('2027-03-31', '700', { accountId: cost.id, direction: 'DEBIT' });
+    expect(await inMonth('2027-03-01', '2027-03-31')).toBe(700);
+    expect((await getBillLedgerRent(companyId, ledgerId)).bills.at(-1)).toMatchObject({ what: 'IPSEN guard, billed by journal', status: 'UNPAID' });
+    expect(await onSheet('2027-03-31')).toEqual(['IPSEN Warehouse', 705, 'Unpaid freight, warehouse, and other bills']);
   }, 300_000);
 });

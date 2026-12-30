@@ -9,7 +9,7 @@ import { chooseCompany } from './settle';
  * on a 390px phone and in print. On each, every visible table must have a
  * dark line between columns and between rows, a strong line under its
  * header and above any totals; the phone page must not be wider than the
- * phone; and on paper the lines must be black. The result is a checklist,
+ * phone; and on paper the lines must be drawn. The result is a checklist,
  * one row per page, written to GRID_QA_OUT when set. Named to run last, so
  * every other suite has created records for the pages to show.
  */
@@ -285,14 +285,16 @@ for (const [area, pages] of AREAS) {
       let print = '—';
       if (desktop.length) {
         await page.emulateMedia({ media: 'print' });
-        const black = await page.evaluate(() => {
+        const lined = await page.evaluate(() => {
           const t = [...document.querySelectorAll('main table')].find((el) => el.getBoundingClientRect().height > 0);
           const cell = t?.querySelector(':scope > tbody > tr > td') as HTMLElement | undefined;
           if (!cell) return null;
           const cs = getComputedStyle(cell);
-          return cs.borderBottomColor === 'rgb(0, 0, 0)' || cs.borderRightColor === 'rgb(0, 0, 0)';
+          // The printed report's grid (globals.css): a hairline in the sheet's own grey, on both sides of the cell.
+          const drawn = (width: string, color: string) => parseFloat(width) > 0 && color === 'rgb(195, 203, 198)';
+          return drawn(cs.borderBottomWidth, cs.borderBottomColor) && drawn(cs.borderRightWidth, cs.borderRightColor);
         });
-        print = black === null ? '—' : black ? 'yes' : 'MISSING';
+        print = lined === null ? '—' : lined ? 'yes' : 'MISSING';
         await page.emulateMedia({ media: 'screen' });
       }
 

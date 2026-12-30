@@ -1,8 +1,8 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
 
 /**
- * Supplier Rent in the browser (client, 23 Dec), SAMPLE figures: Purchases →
- * Supplier Rent → New Rent Bill twice for one supplier, no shipment; the
+ * A supplier's rent in the browser (client, 23 Dec), SAMPLE figures: Purchases →
+ * Warehouse Rent → New Rent Bill twice for one supplier, no shipment; the
  * ledger shows both owed; Pay settles one from the bank through Unpaid
  * Expenses, and the balance payable falls by that bill only. Matching an
  * existing voucher payment is covered by tests/integration/rent-bills.test.ts.
@@ -49,12 +49,12 @@ test('enter two monthly rent bills, see them owed, pay one', async ({ page }) =>
   await signIn(page);
   const tag = `SAMPLE-${Date.now()}`;
 
-  await page.goto('/purchases/rent', { waitUntil: 'domcontentloaded' });
-  await expect(page.getByRole('heading', { name: 'Supplier Rent' })).toBeVisible({ timeout: 60_000 });
+  await page.goto('/purchases/rent?vendor=all', { waitUntil: 'domcontentloaded' });
+  await expect(page.getByRole('heading', { name: 'Warehouse Rent' })).toBeVisible({ timeout: 60_000 });
   await page.getByTestId('rent-new').click({ timeout: 60_000 });
   await page.waitForURL(/\/purchases\/rent\/new/, { timeout: 60_000 });
-  await page.getByTestId('rent-vendor').selectOption({ index: 1 });
-  const vendorId = await page.getByTestId('rent-vendor').inputValue();
+  // The first supplier: ledgers rent is billed on are listed before them.
+  const vendorId = (await page.getByTestId('rent-vendor').locator('option:not([value=""]):not([value^="ledger:"])').first().getAttribute('value'))!;
 
   await page.goto(`/purchases/rent?vendor=${vendorId}`, { waitUntil: 'domcontentloaded' });
   const balanceBefore = money(await page.getByTestId('rent-balance').textContent({ timeout: 60_000 }).catch(() => '0'));

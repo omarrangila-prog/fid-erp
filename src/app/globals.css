@@ -1124,6 +1124,11 @@
     border-top: 1pt solid #1f4d3a !important;
     border-bottom: 2.5pt double #1f4d3a !important;
   }
+  /* Small screen text is bigger than the sheet's own type; on paper a row is one size. */
+  main table td[class*='text-xs'],
+  main table td [class*='text-xs'] {
+    font-size: inherit;
+  }
   /* The ≈ USD equivalent under a figure: smaller and quieter, never lost. */
   main table td span[class*='text-ink-subtle'],
   main table td p[class*='text-ink-subtle'],

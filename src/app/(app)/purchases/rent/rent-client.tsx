@@ -9,18 +9,23 @@ import { Field } from '@/components/ui/field';
 import { Dialog, DialogContent, DialogFooter } from '@/components/ui/dialog';
 import { matchVoucherToBillAction } from '@/server/actions/rent-actions';
 
-/** Chooses whose rent is shown. */
-export function SupplierPicker({ vendors, value }: { vendors: Array<{ id: string; name: string }>; value: string }) {
+/** Chooses whose rent is shown: the ledger of whoever bills it, or a supplier. */
+export function PayeePicker({ ledgers, vendors, value }: { ledgers: Array<{ value: string; label: string }>; vendors: Array<{ id: string; name: string }>; value: string }) {
   const router = useRouter();
   return (
     <Select
-      aria-label="Supplier"
+      aria-label="Whose rent"
       value={value}
-      onChange={(e) => router.push(e.target.value ? `/purchases/rent?vendor=${e.target.value}` : '/purchases/rent')}
+      onChange={(e) => router.push(e.target.value.startsWith('ledger:') ? `/purchases/rent?ledger=${e.target.value.slice(7)}` : `/purchases/rent?vendor=${e.target.value}`)}
       data-testid="rent-supplier"
       className="max-w-xs"
     >
-      <option value="">All suppliers</option>
+      {ledgers.map((l) => (
+        <option key={l.value} value={`ledger:${l.value}`}>
+          {l.label}
+        </option>
+      ))}
+      <option value="all">All suppliers</option>
       {vendors.map((v) => (
         <option key={v.id} value={v.id}>
           {v.name}

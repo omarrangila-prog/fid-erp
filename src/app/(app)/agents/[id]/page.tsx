@@ -266,7 +266,7 @@ export default async function AgentLedgerPage({
               Show what makes this total
             </summary>
             <div className="mt-2 overflow-x-auto">
-              <table className="w-full border-collapse [&_td]:border [&_td]:border-line [&_td]:px-3 [&_td]:py-2 [&_th]:border [&_th]:border-line [&_th]:px-3 [&_th]:py-2">
+              <table className="data-grid grid-framed w-full [&_td]:px-3 [&_td]:py-2 [&_th]:px-3 [&_th]:py-2">
                 <thead className="bg-paper text-xs text-ink-muted">
                   <tr>
                     <th className="text-left font-medium">Balance</th>

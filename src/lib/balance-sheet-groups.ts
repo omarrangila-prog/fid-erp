@@ -62,6 +62,8 @@ export type BalanceSheetAccountFacts = {
   isLoan: boolean;
   /** Carries an entry posted in both FID companies at once: a balance with the other company. */
   isRelatedParty: boolean;
+  /** Kept in the name of whoever bills FID — the warehouse IPSEN (see isBillLedger). */
+  isBillLedger?: boolean;
 };
 
 /**
@@ -71,7 +73,8 @@ export type BalanceSheetAccountFacts = {
  * - money customers paid to an agent and the agent still holds is still to
  *   come in from customers' sales, so it sits with Accounts Receivable;
  * - a loan FID gave, a trip advance, any other asset is an advance paid;
- * - commission owed to an agent and VAT owed are bills still to pay;
+ * - commission owed to an agent, VAT owed and the ledger of whoever bills FID
+ *   (the warehouse IPSEN) are bills still to pay;
  * - loans received, the other company and any other liability are "Loans
  *   and other liabilities";
  * - share capital, owner's current account and reserves are owner's capital;
@@ -92,7 +95,7 @@ export function balanceSheetGroup(a: BalanceSheetAccountFacts): BalanceSheetGrou
     if (key === ACCOUNT_KEYS.ACCOUNTS_PAYABLE) return 'Accounts Payable - suppliers we owe';
     if (key === ACCOUNT_KEYS.CUSTOMER_ADVANCES) return 'Customer advances received';
     if (key === ACCOUNT_KEYS.INTERCOMPANY_LOAN_PAYABLE || a.isRelatedParty || a.isLoan) return 'Loans and other liabilities';
-    if (key === ACCOUNT_KEYS.ACCRUED_EXPENSES || key === ACCOUNT_KEYS.AGENT_COMMISSION_PAYABLE || key === ACCOUNT_KEYS.VAT_OUTPUT) {
+    if (a.isBillLedger || key === ACCOUNT_KEYS.ACCRUED_EXPENSES || key === ACCOUNT_KEYS.AGENT_COMMISSION_PAYABLE || key === ACCOUNT_KEYS.VAT_OUTPUT) {
       return 'Unpaid freight, warehouse, and other bills';
     }
     return 'Loans and other liabilities';

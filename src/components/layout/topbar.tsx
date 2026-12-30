@@ -310,7 +310,7 @@ function CompanySwitcher({ companies, active }: { companies: TopbarCompany[]; ac
   if (companies.length === 1) {
     return (
       <div className="flex min-w-0 items-center gap-2.5 rounded-lg border border-line bg-surface px-3 py-1.5">
-        <span className="text-base leading-none" aria-hidden>
+        <span className="shrink-0 text-base leading-none" aria-hidden>
           {flagFor(active.country)}
         </span>
         <span className="min-w-0">
@@ -328,12 +328,12 @@ function CompanySwitcher({ companies, active }: { companies: TopbarCompany[]; ac
     <DropdownMenu.Root>
       <DropdownMenu.Trigger
         disabled={pending}
-        className="flex min-w-0 items-center gap-2 rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 transition-colors hover:border-forest-300 disabled:opacity-60"
+        className="flex min-w-0 items-center gap-1.5 rounded-lg border border-line-strong bg-surface px-2 py-1.5 sm:gap-2 sm:px-2.5 transition-colors hover:border-forest-300 disabled:opacity-60"
       >
         {pending ? (
           <Loader2 className="size-4 shrink-0 animate-spin text-forest-600" />
         ) : (
-          <span className="text-base leading-none" aria-hidden>
+          <span className="shrink-0 text-base leading-none" aria-hidden>
             {flagFor(active.country)}
           </span>
         )}
@@ -488,8 +488,8 @@ export function Topbar({
   }, []);
 
   return (
-    <header className="sticky top-0 z-30 flex h-[4.5rem] shrink-0 items-center gap-2 border-b border-line bg-surface/95 px-3 backdrop-blur sm:gap-3 sm:px-5">
-      <div className="flex items-center gap-2 lg:hidden">
+    <header className="sticky top-0 z-30 flex h-[4.5rem] shrink-0 items-center gap-1 border-b border-line bg-surface/95 px-3 backdrop-blur min-[360px]:gap-2 sm:gap-3 sm:px-5">
+      <div className="flex shrink-0 items-center gap-2 lg:hidden">
         <div className="grid size-7 shrink-0 place-items-center rounded-md bg-forest-800 text-[11px] font-bold text-white">
           FID
         </div>

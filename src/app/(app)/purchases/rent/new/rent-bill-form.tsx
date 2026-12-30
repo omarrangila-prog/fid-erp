@@ -11,43 +11,51 @@ import { recordRentBillAction } from '@/server/actions/rent-actions';
 
 const validAmount = (v: string) => /^\d+(\.\d{1,2})?$/.test(v.trim()) && Number(v) > 0;
 
-/** One month's rent bill from a supplier: no shipment, no container. */
+/** One month's rent bill, owed on a ledger (the warehouse IPSEN) or to a supplier: no shipment, no container. */
 export function RentBillForm({
+  ledgers,
   vendors,
   taxCodes,
   currency,
   today,
-  vendorId: initialVendor,
+  payee: initialPayee,
+  amount: initialAmount,
 }: {
+  ledgers: Array<{ value: string; label: string }>;
   vendors: Array<{ id: string; name: string }>;
   taxCodes: Array<{ id: string; label: string }>;
   currency: string;
   today: string;
-  vendorId: string;
+  /** `ledger:<id>`, a supplier's id, or empty. */
+  payee: string;
+  /** What was already paid with no bill, when that is what brought them here: the month is then theirs to say. */
+  amount: string;
 }) {
   const router = useRouter();
   const [pending, startTransition] = React.useTransition();
-  const [vendorId, setVendorId] = React.useState(initialVendor);
-  const [rentMonth, setRentMonth] = React.useState(today.slice(0, 7));
+  const [payee, setPayee] = React.useState(initialPayee);
+  const ledger = ledgers.find((l) => `ledger:${l.value}` === payee);
+  const [rentMonth, setRentMonth] = React.useState(initialAmount ? '' : today.slice(0, 7));
   const [billDate, setBillDate] = React.useState(today);
   const [reference, setReference] = React.useState('');
-  const [amount, setAmount] = React.useState('');
+  const [amount, setAmount] = React.useState(initialAmount);
   const [taxCodeId, setTaxCodeId] = React.useState('');
   const [notes, setNotes] = React.useState('');
   const [saved, setSaved] = React.useState(false);
 
-  const ready = Boolean(vendorId && rentMonth && billDate && validAmount(amount) && !saved);
+  const ready = Boolean(payee && rentMonth && billDate && validAmount(amount) && !saved);
 
   const submit = () => {
     if (!ready) return;
     startTransition(async () => {
       const result = await recordRentBillAction({
-        vendorId,
+        vendorId: ledger ? null : payee,
+        ledgerAccountId: ledger?.value ?? null,
         rentMonth,
         billDate,
         reference: reference.trim() || null,
         amount: amount.trim(),
-        taxCodeId: taxCodeId || null,
+        taxCodeId: ledger ? null : taxCodeId || null,
         description: notes.trim() || null,
       });
       if (!result.ok) {
@@ -56,7 +64,7 @@ export function RentBillForm({
       }
       setSaved(true);
       toast.success(result.message ?? 'Rent bill posted.');
-      router.push(`/purchases/rent?vendor=${vendorId}`);
+      router.push(ledger ? `/purchases/rent?ledger=${ledger.value}` : `/purchases/rent?vendor=${payee}`);
     });
   };
 
@@ -64,9 +72,14 @@ export function RentBillForm({
     <Card>
       <CardContent className="space-y-4 pt-6">
         <div className="grid gap-3 sm:grid-cols-3">
-          <Field label="Supplier" htmlFor="rent-vendor" required className="sm:col-span-3" hint={vendors.length === 0 ? 'Add the supplier under Purchases → Suppliers first.' : undefined}>
-            <Select id="rent-vendor" value={vendorId} onChange={(e) => setVendorId(e.target.value)} data-testid="rent-vendor">
-              <option value="">Choose the supplier…</option>
+          <Field label="Billed by" htmlFor="rent-vendor" required className="sm:col-span-3" hint={vendors.length + ledgers.length === 0 ? 'Add the supplier under Purchases → Suppliers first.' : undefined}>
+            <Select id="rent-vendor" value={payee} onChange={(e) => setPayee(e.target.value)} data-testid="rent-vendor">
+              <option value="">Choose who billed it…</option>
+              {ledgers.map((l) => (
+                <option key={l.value} value={`ledger:${l.value}`}>
+                  {l.label}
+                </option>
+              ))}
               {vendors.map((v) => (
                 <option key={v.id} value={v.id}>
                   {v.name}
@@ -77,16 +90,16 @@ export function RentBillForm({
           <Field label="Rent month" htmlFor="rent-month" required hint="The rent is charged to this month's profit and loss.">
             <Input id="rent-month" type="month" value={rentMonth} onChange={(e) => setRentMonth(e.target.value)} data-testid="rent-month" />
           </Field>
-          <Field label="Bill date" htmlFor="rent-bill-date" required hint="The date on the supplier's invoice.">
+          <Field label="Bill date" htmlFor="rent-bill-date" required hint="The date on the bill.">
             <Input id="rent-bill-date" type="date" value={billDate} onChange={(e) => setBillDate(e.target.value)} data-testid="rent-bill-date" />
           </Field>
           <Field label="Invoice reference" htmlFor="rent-reference">
             <Input id="rent-reference" value={reference} onChange={(e) => setReference(e.target.value)} maxLength={80} data-testid="rent-reference" />
           </Field>
-          <Field label={`Rent amount (${currency})`} htmlFor="rent-amount" required hint={taxCodes.length ? 'Before tax, when a tax code is chosen.' : undefined}>
+          <Field label={`Rent amount (${currency})`} htmlFor="rent-amount" required hint={ledger ? 'The whole bill, as you will pay it.' : taxCodes.length ? 'Before tax, when a tax code is chosen.' : undefined}>
             <Input id="rent-amount" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} data-testid="rent-amount" />
           </Field>
-          {taxCodes.length ? (
+          {taxCodes.length && !ledger ? (
             <Field label="Tax" htmlFor="rent-tax" hint="Recoverable tax goes to the tax account, not to rent.">
               <Select id="rent-tax" value={taxCodeId} onChange={(e) => setTaxCodeId(e.target.value)}>
                 <option value="">No tax</option>
@@ -103,7 +116,7 @@ export function RentBillForm({
           <Textarea id="rent-notes" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} maxLength={500} />
         </Field>
         <p className="text-xs text-ink-muted">
-          Posting charges Rent Expense for the month and puts the bill on the supplier&apos;s account. No cash or bank moves until it is paid.
+          Posting puts the rent in that month&apos;s profit and loss and shows it as owed {ledger ? `to ${ledger.label} on the balance sheet` : "on the supplier's account"}. No cash or bank moves until it is paid.
         </p>
         <div className="flex justify-end">
           <Button onClick={submit} disabled={!ready || pending} data-testid="rent-save">

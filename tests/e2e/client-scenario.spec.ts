@@ -632,12 +632,12 @@ test('the profit and loss reads like the statement the client is used to', async
 
   // One line per heading, as the requirements set it out; each opens to its
   // detail, and stays open on return.
-  const income = page.getByRole('button', { name: /^Sales \/ Revenue$/ });
+  const income = page.getByRole('main').getByRole('button', { name: /^Sales$/ });
   await expect(income).toHaveAttribute('aria-expanded', 'false');
   await income.click();
   await expect(income).toHaveAttribute('aria-expanded', 'true');
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await expect(page.getByRole('button', { name: /^Sales \/ Revenue$/ })).toHaveAttribute('aria-expanded', 'true', { timeout: 30_000 });
+  await expect(page.getByRole('main').getByRole('button', { name: /^Sales$/ })).toHaveAttribute('aria-expanded', 'true', { timeout: 30_000 });
 
   // Columns by month, and a comparison with the previous period.
   await page.getByRole('combobox', { name: 'Display columns by' }).selectOption('month');
@@ -651,7 +651,7 @@ test('the profit and loss reads like the statement the client is used to', async
   await expect(page.getByRole('columnheader', { name: /% change/ })).toBeVisible();
 
   // Every account line drills into its transactions.
-  const drill = page.locator('main table tbody a[href*="/reports/general-ledger?account="]').first();
+  const drill = page.locator('main table tbody').locator('a[href*="/reports/general-ledger?account="], a[href*="/reports/sales?"]').first();
   await expect(drill).toBeVisible();
   console.log('  statement: collapsible sections remembered, columns by month, previous-period comparison, drilldown');
 });
