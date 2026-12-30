@@ -11,6 +11,7 @@ import { reversePurchaseContract } from '@/lib/services/purchase';
 import { cancelStockCount } from '@/lib/services/stock-count';
 import { reverseKgLoss } from '@/lib/services/kg-loss';
 import { cancelRoasting, undoRoastingCompletion } from '@/lib/services/roasting';
+import { deleteBlend } from '@/lib/services/blending';
 import { reverseSample } from '@/lib/services/samples';
 
 /**
@@ -126,6 +127,10 @@ export async function deletePostedEntry(params: {
       // Stock moves with the entry: the completion is undone, or the roasting cancelled, as a whole.
       if (entry.sourceId.endsWith(':completion')) await undoRoastingCompletion({ id: entry.sourceId.split(':')[0], ...common });
       else await cancelRoasting({ id: entry.sourceId, ...common });
+      return entry;
+    case 'BLENDING':
+      // The roasted coffees go back to stock with the entry.
+      await deleteBlend({ id: entry.sourceId, ...common });
       return entry;
     case 'SAMPLE':
       // The KG go back to the batch with the entry.

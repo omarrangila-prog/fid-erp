@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Gift, Plus } from 'lucide-react';
 import { requirePageAccess, can } from '@/lib/auth/guards';
-import { PERMISSIONS } from '@/lib/constants';
+import { COFFEE_FORM_LABELS, PERMISSIONS } from '@/lib/constants';
 import { dec } from '@/lib/money';
 import { listSamples, type SampleRow } from '@/lib/services/samples';
 import { formatDate, formatMoney, formatQuantityKg } from '@/lib/format';
@@ -95,7 +95,7 @@ export default async function SamplesPage() {
                           {r.batchNumber}
                         </Link>
                         <span className="block text-xs text-ink-subtle">
-                          {r.itemName} · {r.itemForm === 'ROASTED' ? 'Roasted' : 'Green'}
+                          {r.itemName} · {COFFEE_FORM_LABELS[r.itemForm]}
                         </span>
                       </TD>
                       <TD>{r.warehouseName}</TD>

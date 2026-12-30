@@ -100,6 +100,7 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
             container: { select: { containerNumber: true } },
             purchaseContract: { select: { contractReference: true, contractNumber: true } },
             shipmentId: true,
+            blendOutput: { select: { id: true } },
             lot: { select: { lotNumber: true } },
           },
         },
@@ -153,7 +154,7 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
       batchNumber: balance.batch.batchNumber,
       reference: balance.batch.purchaseContract?.contractReference ?? '—',
       contractNumber: balance.batch.purchaseContract?.contractNumber ?? '—',
-      shipment: balance.batch.shipmentId ? shipmentOrdinalLabel(ordinals.get(balance.batch.shipmentId)) : 'Roasted',
+      shipment: balance.batch.shipmentId ? shipmentOrdinalLabel(ordinals.get(balance.batch.shipmentId)) : balance.batch.blendOutput ? 'Blend' : 'Roasted',
       lotNumber: balance.batch.lot?.lotNumber ?? '—',
       container: balance.batch.container?.containerNumber ?? '—',
       onHandLabel: formatQuantityKg(onHand),
@@ -319,10 +320,11 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
         <GreenRoastedCards
           green={coffeeSide(coffeeSplit.green)}
           roasted={coffeeSide(coffeeSplit.roasted)}
+          blended={coffeeSplit.blended && coffeeSide(coffeeSplit.blended)}
           atRoasterKg={coffeeSplit.atRoasterKg}
           local={local}
           usdRate={usdRate}
-          note="The two add up to the totals below."
+          note={`${coffeeSplit.blended ? 'The three' : 'The two'} add up to the totals below.`}
         />
       ) : null}
 

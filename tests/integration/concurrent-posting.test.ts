@@ -42,7 +42,7 @@ beforeAll(async () => {
     data: { companyId, quoteCurrency: 'MAD', rate: '9.6', effectiveDate: utcDate('2026-01-01') },
   });
   cashId = (await getCashAccount(companyId, 'MAD')).id;
-  categoryId = (await prisma.expenseCategory.findFirstOrThrow({ where: { companyId }, select: { id: true } })).id;
+  categoryId = (await prisma.expenseCategory.findFirstOrThrow({ where: { companyId, kind: 'GENERAL' }, select: { id: true } })).id;
 
   const contract = await createPurchaseContract(
     {

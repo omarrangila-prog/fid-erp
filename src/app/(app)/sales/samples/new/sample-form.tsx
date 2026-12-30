@@ -1,6 +1,7 @@
 'use client';
 
 import * as React from 'react';
+import { COFFEE_FORM_LABELS } from '@/lib/constants';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import { Gift } from 'lucide-react';
@@ -17,7 +18,7 @@ export type SampleStockChoice = ComboOption & {
   batchId: string;
   warehouseId: string;
   warehouseName: string;
-  form: 'GREEN' | 'ROASTED';
+  form: keyof typeof COFFEE_FORM_LABELS;
   availableKg: string;
   /** Landed cost per KG, or null when this person may not see costs. */
   perKgLocal: string | null;
@@ -36,7 +37,7 @@ export type SampleEdit = {
   customerId: string;
   date: string;
   warehouseId: string;
-  form: 'GREEN' | 'ROASTED';
+  form: keyof typeof COFFEE_FORM_LABELS;
   choice: string;
   kg: string;
   received: string;
@@ -70,7 +71,7 @@ export function SampleForm({
   const [addName, setAddName] = React.useState('');
   const [date, setDate] = React.useState(edit?.date ?? today);
   const [warehouseId, setWarehouseId] = React.useState(edit?.warehouseId ?? (warehouses.length === 1 ? warehouses[0][0] : ''));
-  const [form, setForm] = React.useState<'GREEN' | 'ROASTED'>(edit?.form ?? 'GREEN');
+  const [form, setForm] = React.useState<keyof typeof COFFEE_FORM_LABELS>(edit?.form ?? 'GREEN');
   const [choice, setChoice] = React.useState<string | null>(edit?.choice ?? null);
   const [kg, setKg] = React.useState(edit?.kg ?? '');
   const [received, setReceived] = React.useState(edit?.received ?? '0');
@@ -201,7 +202,7 @@ export function SampleForm({
           </Field>
           <Field label="Coffee" htmlFor="sample-form" required>
             <div className="flex gap-2" role="radiogroup" id="sample-form">
-              {(['GREEN', 'ROASTED'] as const).map((f) => (
+              {(['GREEN', 'ROASTED', 'BLEND'] as const).filter((f) => f !== 'BLEND' || form === 'BLEND' || stock.some((s) => s.form === 'BLEND')).map((f) => (
                 <Button
                   key={f}
                   type="button"
@@ -213,7 +214,7 @@ export function SampleForm({
                     setChoice(null);
                   }}
                 >
-                  {f === 'GREEN' ? 'Green coffee' : 'Roasted coffee'}
+                  {COFFEE_FORM_LABELS[f]}
                 </Button>
               ))}
             </div>
@@ -222,7 +223,7 @@ export function SampleForm({
             label="Batch"
             htmlFor="sample-batch"
             required
-            hint={picked ? `${fmtKg(Number(picked.availableKg))} available` : warehouseId && batches.length === 0 ? `No ${form === 'GREEN' ? 'green' : 'roasted'} coffee in this warehouse.` : undefined}
+            hint={picked ? `${fmtKg(Number(picked.availableKg))} available` : warehouseId && batches.length === 0 ? `No ${COFFEE_FORM_LABELS[form].toLowerCase()} in this warehouse.` : undefined}
           >
             <Combobox id="sample-batch" options={batches} value={choice} onChange={setChoice} placeholder={warehouseId ? 'Choose the batch…' : 'Choose the warehouse first'} wrap />
           </Field>

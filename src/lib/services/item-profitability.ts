@@ -626,6 +626,7 @@ export async function getItemProfitability(filters: ItemProfitFilters): Promise<
         purchaseContract: { select: { contractReference: true } },
         shipment: { select: { jobNumber: true } },
         roastingOutput: { select: { roastingNumber: true } },
+        blendOutput: { select: { blendNumber: true } },
         item: { select: { itemName: true, itemCode: true, originCountry: true } },
       },
     }),
@@ -844,8 +845,8 @@ export async function getItemProfitability(filters: ItemProfitFilters): Promise<
       batchNumber: batch.batchNumber,
       containerNumber: batch.container?.containerNumber ?? null,
       shipmentId: batch.shipmentId ?? '',
-      shipmentLabel: batch.shipmentId ? shipmentOrdinalLabel(ordinals.get(batch.shipmentId)) : 'Roasted',
-      reference: batch.purchaseContract?.contractReference ?? batch.roastingOutput?.roastingNumber ?? '—',
+      shipmentLabel: batch.shipmentId ? shipmentOrdinalLabel(ordinals.get(batch.shipmentId)) : batch.blendOutput ? 'Blend' : 'Roasted',
+      reference: batch.purchaseContract?.contractReference ?? batch.roastingOutput?.roastingNumber ?? batch.blendOutput?.blendNumber ?? '—',
       warehouseId: row.warehouseId ?? '',
       warehouseName: warehouseName.get(row.warehouseId ?? '') ?? '—',
       quantityKg: toQuantity(quantityKg),
@@ -950,11 +951,12 @@ export async function getItemProfitability(filters: ItemProfitFilters): Promise<
     const measures = measure(item.acc);
     const shipments: ShipmentNode[] = [...item.shipments.entries()]
       .map(([shipmentId, shipment]) => {
-        const sample = batches.find((b) => (b.shipmentId ?? '') === shipmentId)!;
+        // The item's own batch: roasted and blended coffee have no shipment to tell them apart by.
+        const sample = batches.find((b) => (b.shipmentId ?? '') === shipmentId && b.itemId === itemId) ?? batches.find((b) => (b.shipmentId ?? '') === shipmentId)!;
         return {
           shipmentId,
-          shipmentLabel: shipmentId ? shipmentOrdinalLabel(ordinals.get(shipmentId)) : 'Roasted',
-          reference: sample.purchaseContract?.contractReference ?? sample.roastingOutput?.roastingNumber ?? '—',
+          shipmentLabel: shipmentId ? shipmentOrdinalLabel(ordinals.get(shipmentId)) : sample.blendOutput ? 'Blend' : 'Roasted',
+          reference: sample.purchaseContract?.contractReference ?? sample.roastingOutput?.roastingNumber ?? sample.blendOutput?.blendNumber ?? '—',
           jobNumber: sample.shipment?.jobNumber ?? '—',
           ...measure(shipment.acc),
           containers: [...shipment.containers.entries()]

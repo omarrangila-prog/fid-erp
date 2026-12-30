@@ -107,8 +107,10 @@ export async function getCostOfSalesBreakdown(params: {
     // Roasted coffee has no purchase order of its own (roasting.ts): it is a line under the order its green coffee came from.
     const roasted = line.itemForm === 'ROASTED' && !line.contractId;
     const source = roasted && line.batchId ? roastedSource.get(line.batchId) : undefined;
-    const key = roasted ? `roasted:${source?.contractId ?? ''}` : (line.contractId ?? 'none');
-    const o = orders.get(key) ?? { contractId: line.contractId, roastedFrom: source?.contractId ?? null, reference: roasted ? (source?.reference ? `${source.reference} — Roasted coffee` : 'Roasted coffee') : line.contractReference || 'No purchase order', soldKg: dec(0), revenueLocal: dec(0), revenueUsd: dec(0), cogsLocal: dec(0), cogsUsd: dec(0), expenseLocal: dec(0), expenseUsd: dec(0) };
+    // A blend mixes coffees of several orders, so it is a line of its own (blending.ts).
+    const blended = line.itemForm === 'BLEND';
+    const key = blended ? 'blended' : roasted ? `roasted:${source?.contractId ?? ''}` : (line.contractId ?? 'none');
+    const o = orders.get(key) ?? { contractId: line.contractId, roastedFrom: source?.contractId ?? null, reference: blended ? 'Blended coffee' : roasted ? (source?.reference ? `${source.reference} — Roasted coffee` : 'Roasted coffee') : line.contractReference || 'No purchase order', soldKg: dec(0), revenueLocal: dec(0), revenueUsd: dec(0), cogsLocal: dec(0), cogsUsd: dec(0), expenseLocal: dec(0), expenseUsd: dec(0) };
     orders.set(key, o);
     return o;
   };

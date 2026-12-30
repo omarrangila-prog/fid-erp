@@ -1417,8 +1417,8 @@ export async function getExpenseSplit(params: { companyId: string; from?: Date; 
   const rows = await prisma.$queryRaw<
     Array<{ kind: string; capitalised: boolean; amountUsd: string; amountLocal: string; count: bigint }>
   >`
-    SELECT -- A roasting bill goes into the roasted coffee's cost (Roasting Work in Progress), never the period.
-           CASE WHEN e."roastingBatchId" IS NOT NULL THEN 'ROASTING' ELSE e."kind"::text END AS kind,
+    SELECT -- A roasting bill goes into the roasted coffee's cost (Roasting Work in Progress), never the period; a blending expense into the blend's.
+           CASE WHEN e."roastingBatchId" IS NOT NULL THEN 'ROASTING' WHEN e."blendBatchId" IS NOT NULL THEN 'BLENDING' ELSE e."kind"::text END AS kind,
            e."capitaliseToLandedCost" AS capitalised,
            COALESCE(SUM(e."amountUsd"), 0)::text AS "amountUsd",
            COALESCE(SUM(e."amountLocal"), 0)::text AS "amountLocal",
@@ -1443,10 +1443,12 @@ export async function getExpenseSplit(params: { companyId: string; from?: Date; 
   const shipmentPeriod = toMoney(pick('SHIPMENT', false));
   const general = toMoney(pick('GENERAL'));
   const roasting = toMoney(pick('ROASTING'));
+  const blending = toMoney(pick('BLENDING'));
   const capitalisedLocal = toMoney(pick('SHIPMENT', true, 'amountLocal'));
   const shipmentPeriodLocal = toMoney(pick('SHIPMENT', false, 'amountLocal'));
   const generalLocal = toMoney(pick('GENERAL', undefined, 'amountLocal'));
   const roastingLocal = toMoney(pick('ROASTING', undefined, 'amountLocal'));
+  const blendingLocal = toMoney(pick('BLENDING', undefined, 'amountLocal'));
 
   return {
     /** Into the landed cost of the coffee; reaches the P&L as cost of sales. */
@@ -1461,14 +1463,17 @@ export async function getExpenseSplit(params: { companyId: string; from?: Date; 
     /** Roasting bills: part of the roasted coffee's cost, like shipment costs, never the period's. */
     roastingUsd: roasting,
     roastingLocal,
-    totalSpendUsd: toMoney(capitalised.plus(shipmentPeriod).plus(general).plus(journalUsd).plus(roasting)),
+    /** Blending expenses: part of the blend's cost, the same way. */
+    blendingUsd: blending,
+    blendingLocal,
+    totalSpendUsd: toMoney(capitalised.plus(shipmentPeriod).plus(general).plus(journalUsd).plus(roasting).plus(blending)),
     /** What the period's profit and loss is charged as operating expenses — the statement's own figure. */
     periodChargeUsd: toMoney(shipmentPeriod.plus(general).plus(journalUsd)),
     capitalisedLocal,
     shipmentPeriodLocal,
     generalLocal,
     journalLocal,
-    totalSpendLocal: toMoney(capitalisedLocal.plus(shipmentPeriodLocal).plus(generalLocal).plus(journalLocal).plus(roastingLocal)),
+    totalSpendLocal: toMoney(capitalisedLocal.plus(shipmentPeriodLocal).plus(generalLocal).plus(journalLocal).plus(roastingLocal).plus(blendingLocal)),
     periodChargeLocal: toMoney(shipmentPeriodLocal.plus(generalLocal).plus(journalLocal)),
     counts: {
       shipment: rows.filter((r) => r.kind === 'SHIPMENT').reduce((n, r) => n + Number(r.count), 0),

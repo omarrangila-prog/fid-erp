@@ -396,7 +396,7 @@ export async function getStockTransferDetail(companyId: string, id: string) {
       lines: {
         orderBy: { lineNumber: 'asc' },
         include: {
-          item: { select: { id: true, itemName: true } },
+          item: { select: { id: true, itemName: true, form: true } },
           container: { select: { containerNumber: true } },
           batch: {
             select: {

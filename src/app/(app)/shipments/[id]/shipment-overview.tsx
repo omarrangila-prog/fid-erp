@@ -225,7 +225,7 @@ function RoastedCoffee({ finance: f, greenSoldKg, roasted }: { finance: Overview
                 </TD>
                 <TD numeric>
                   {formatQuantityKg(r.soldKg)}
-                  <span className="block text-[11px] text-ink-subtle">{formatQuantityKg(r.onHandKg)} in stock</span>
+                  <span className="block text-[11px] text-ink-subtle">{formatQuantityKg(r.onHandKg)} in stock{r.blendedKg.isZero() ? '' : ` · ${formatQuantityKg(r.blendedKg)} in blends`}</span>
                 </TD>
                 <TD numeric>{money(r.revenueLocal)}</TD>
                 <TD numeric>{money(r.cogsLocal)}</TD>
@@ -248,6 +248,7 @@ function RoastedCoffee({ finance: f, greenSoldKg, roasted }: { finance: Overview
       </TableWrap>
       <p className="text-xs text-ink-subtle">
         The green coffee sent to the roaster left this shipment&rsquo;s stock at its landed cost and is inside the roasted batch&rsquo;s cost, with the roasting bill. It is in neither the green cost above nor deducted twice, and the normal roasting loss is inside that cost too.
+        {roasted.some((r) => !r.blendedKg.isZero()) ? ' Roasted coffee used in a blend left at its cost, and is sold and shown as the blend (Inventory → Blend Calculation).' : ''}
       </p>
     </section>
   );

@@ -7,6 +7,7 @@ import { PERMISSIONS } from '@/lib/constants';
 import { prisma } from '@/lib/db';
 import { dec } from '@/lib/money';
 import { getRoasting, roastingBillAmount } from '@/lib/services/roasting';
+import { getBlendedKgByBatch } from '@/lib/services/blending';
 import { companyToday, formatDate, formatDateTime, formatMoney, formatPercent, formatQuantityKg, formatRate, toDateInputValue } from '@/lib/format';
 import { PageHeader } from '@/components/shared/page-header';
 import { Metric, MetricGrid, DetailRow } from '@/components/shared/stat-card';
@@ -53,6 +54,7 @@ export default async function RoastingDetailPage({ params }: { params: Promise<{
   ]);
   // The green order's own dollar rate, recorded on the batch when it left stock: the rate a bill in the other currency is entered at by default.
   const orderRate = r.greenCostUsd.greaterThan(0) ? r.greenCostLocal.dividedBy(r.greenCostUsd) : dec(1);
+  const blendedKg = (r.roastedBatchId ? (await getBlendedKgByBatch(companyId, [r.roastedBatchId])).get(r.roastedBatchId) : null) ?? dec(0);
   const status = ROASTING_STATUS[r.status];
   const bill = r.roastRatePerKg ? roastingBillAmount(r.roastRatePerKg, r.inputKg) : null;
 
@@ -119,6 +121,7 @@ export default async function RoastingDetailPage({ params }: { params: Promise<{
             {r.status === 'COMPLETED' ? (
               <>
                 <Metric label="Roasted sold" value={formatQuantityKg(r.roastedSoldKg)} />
+                {blendedKg.greaterThan(0) ? <Metric label="Used in blends" value={formatQuantityKg(blendedKg)} /> : null}
                 <Metric label="Roasted in stock" value={formatQuantityKg(r.roastedOnHandKg)} />
               </>
             ) : null}

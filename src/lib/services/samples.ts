@@ -1,3 +1,4 @@
+import type { CoffeeForm } from '@prisma/client';
 import type { Tx } from '@/lib/db';
 import { prisma, transaction } from '@/lib/db';
 import { type Decimal, dec, toMoney, toQuantity } from '@/lib/money';
@@ -297,7 +298,7 @@ export type SampleRow = {
   batchId: string;
   batchNumber: string;
   itemName: string;
-  itemForm: 'GREEN' | 'ROASTED';
+  itemForm: CoffeeForm;
   quantityKg: Decimal;
   costPerKgLocal: Decimal;
   costLocal: Decimal;

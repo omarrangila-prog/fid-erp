@@ -70,6 +70,13 @@ const STANDARD_ACCOUNTS: AccountSeed[] = [
     reportGroup: REPORT_GROUPS.CURRENT_ASSET,
     systemKey: ACCOUNT_KEYS.ROASTING_WIP,
   },
+  {
+    code: '1261',
+    name: 'Blending Work in Progress',
+    type: 'ASSET',
+    reportGroup: REPORT_GROUPS.CURRENT_ASSET,
+    systemKey: ACCOUNT_KEYS.BLENDING_WIP,
+  },
   // --- Liabilities ---------------------------------------------------------
   {
     code: '1300',

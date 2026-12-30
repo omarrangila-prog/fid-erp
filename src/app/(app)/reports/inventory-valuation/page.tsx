@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { can, requirePageAccessAll } from '@/lib/auth/guards';
-import { PERMISSIONS } from '@/lib/constants';
+import { COFFEE_FORM_LABELS, PERMISSIONS } from '@/lib/constants';
 import { getInventoryValuation, getInventoryValuationSummary, getInventoryValuationDetail } from '@/lib/services/stock';
 import { StatementHeader, FavouriteStar } from '@/components/reports/report-statement';
 import { formatDate, titleCase, dayParam } from '@/lib/format';
@@ -51,8 +51,9 @@ export default async function InventoryValuationPage({ searchParams }: { searchP
   const local = user.activeCompany.localCurrency;
   const showLocal = showCost && local !== 'USD';
   const totalLocal = rows.reduce((sum, row) => sum.plus(row.valueLocal), dec(0));
-  // Green and roasted coffee apart (roasting.ts): quantity, value and cost per KG of each.
-  const byForm = { GREEN: { kg: dec(0), local: dec(0), usd: dec(0) }, ROASTED: { kg: dec(0), local: dec(0), usd: dec(0) } };
+  // Green, roasted and blended coffee apart: quantity, value and cost per KG of each.
+  const nothing = () => ({ kg: dec(0), local: dec(0), usd: dec(0) });
+  const byForm = { GREEN: nothing(), ROASTED: nothing(), BLEND: nothing() };
   for (const row of rows) {
     const t = byForm[row.itemForm];
     t.kg = t.kg.plus(row.onHandKg);
@@ -90,13 +91,13 @@ export default async function InventoryValuationPage({ searchParams }: { searchP
         {tab('detail', 'Detail')}
       </div>
 
-      {byForm.ROASTED.kg.greaterThan(0) ? (
+      {byForm.ROASTED.kg.greaterThan(0) || byForm.BLEND.kg.greaterThan(0) ? (
         <Card data-testid="valuation-green-roasted">
           <CardContent className="pt-4">
             <MetricGrid>
-              {(['GREEN', 'ROASTED'] as const).map((form) => {
+              {(['GREEN', 'ROASTED', 'BLEND'] as const).filter((form) => form !== 'BLEND' || byForm.BLEND.kg.greaterThan(0)).map((form) => {
                 const t = byForm[form];
-                const label = form === 'GREEN' ? 'Green coffee' : 'Roasted coffee';
+                const label = COFFEE_FORM_LABELS[form];
                 return (
                   <Metric
                     key={form}

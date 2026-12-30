@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { Bean, Flame } from 'lucide-react';
+import { Bean, Blend, Flame } from 'lucide-react';
 import type { Decimal } from '@/lib/money';
 import { formatMoney, formatPercent, formatQuantityKg } from '@/lib/format';
 import { cn } from '@/lib/utils';
@@ -18,11 +18,13 @@ export type CoffeeSide = {
 /**
  * Green coffee beans in one card and roasted coffee beans in another, side by
  * side (client, 15 Dec) — the same two cards on every screen that carries
- * both, so neither is ever read as the other.
+ * both, so neither is ever read as the other. Blended coffee is a third card
+ * where the company blends.
  */
 export function GreenRoastedCards({
   green,
   roasted,
+  blended,
   atRoasterKg,
   local,
   usdRate,
@@ -31,6 +33,8 @@ export function GreenRoastedCards({
 }: {
   green: CoffeeSide;
   roasted: CoffeeSide;
+  /** Blends made in Blend Calculation. Left out where the company has none. */
+  blended?: CoffeeSide;
   /** Green KG now with the roaster: in neither stock until it comes back. */
   atRoasterKg?: Decimal;
   local: string;
@@ -62,7 +66,7 @@ export function GreenRoastedCards({
           <Icon className="size-4 shrink-0" aria-hidden />
           {title}
         </h3>
-        <dl className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+        <dl className={cn('grid grid-cols-2 gap-3 sm:grid-cols-3', blended && 'lg:grid-cols-2 2xl:grid-cols-3')}>
           {figures.map(([label, value, color]) => (
             <div key={label} className="min-w-0">
               <dt className="text-[11px] text-ink-muted">{label}</dt>
@@ -75,9 +79,10 @@ export function GreenRoastedCards({
   };
   return (
     <div className="space-y-2" data-testid="green-roasted-cards">
-      <div className="grid gap-3 lg:grid-cols-2">
+      <div className={cn('grid gap-3', blended ? 'lg:grid-cols-3' : 'lg:grid-cols-2')}>
         {card('Green coffee beans', green, 'green-card', Bean, 'border-t-emerald-600')}
         {card('Roasted coffee beans', roasted, 'roasted-card', Flame, 'border-t-amber-700', atRoasterKg)}
+        {blended ? card('Blended coffee', blended, 'blended-card', Blend, 'border-t-gold-500') : null}
       </div>
       {note ? (
         <p className="text-xs text-ink-subtle">
@@ -85,6 +90,14 @@ export function GreenRoastedCards({
           <Link href="/roasting" className="text-forest-800 hover:underline print:hidden">
             Coffee Roasting
           </Link>
+          {blended ? (
+            <>
+              {' · '}
+              <Link href="/blending" className="text-forest-800 hover:underline print:hidden">
+                Blend Calculation
+              </Link>
+            </>
+          ) : null}
         </p>
       ) : null}
     </div>

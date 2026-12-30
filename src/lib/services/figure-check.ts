@@ -274,6 +274,9 @@ export async function getFigureCheck(companyId: string): Promise<FigureCheckResu
   // Roasted coffee has no purchase order of its own (roasting.ts): its own line.
   const roastedStock = add(valuation.filter((l) => l.itemForm === 'ROASTED'), (l) => l.valueLocal);
   if (!roastedStock.isZero()) byOrderStock.set('Roasted coffee', roastedStock);
+  // Blends (blending.ts) the same.
+  const blendStock = add(valuation.filter((l) => l.itemForm === 'BLEND'), (l) => l.valueLocal);
+  if (!blendStock.isZero()) byOrderStock.set('Blended coffee', blendStock);
   figure({
     key: 'stock',
     label: 'Coffee in stock, at cost',
@@ -281,7 +284,7 @@ export async function getFigureCheck(companyId: string): Promise<FigureCheckResu
     screens: [
       { screen: 'Stock on Hand — Stock value', href: '/inventory', local: stockLocal },
       { screen: 'Dashboard — Inventory Value', href: '/dashboard', local: stockLocal },
-      { screen: 'Profitability — Remaining inventory, all shipments (+ roasted coffee)', href: '/profitability', local: add(shipments, (s) => s.closingStockValueLocal).plus(roastedStock) },
+      { screen: `Profitability — Remaining inventory, all shipments (+ roasted${blendStock.isZero() ? '' : ' and blended'} coffee)`, href: '/profitability', local: add(shipments, (s) => s.closingStockValueLocal).plus(roastedStock).plus(blendStock) },
       { screen: 'The books — Inventory account', href: '/reports/trial-balance', local: stockBooks },
     ],
     steps: [

@@ -483,10 +483,11 @@ export default async function DashboardPage() {
         <GreenRoastedCards
           green={coffeeSide(coffeeSplit.green)}
           roasted={coffeeSide(coffeeSplit.roasted)}
+          blended={coffeeSplit.blended && coffeeSide(coffeeSplit.blended)}
           atRoasterKg={coffeeSplit.atRoasterKg}
           local={local}
           usdRate={fxRate}
-          note="To date. Roasted coffee costs the green coffee in it plus the roasting bill."
+          note={`To date. Roasted coffee costs the green coffee in it plus the roasting bill.${coffeeSplit.blended ? ' A blend costs the roasted coffees in it plus the blending expense.' : ''}`}
         />
       ) : null}
 

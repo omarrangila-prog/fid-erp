@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { requirePageAccess, can } from '@/lib/auth/guards';
-import { PERMISSIONS } from '@/lib/constants';
+import { COFFEE_FORM_LABELS, PERMISSIONS } from '@/lib/constants';
 import { listSamples } from '@/lib/services/samples';
 import { formatDate, formatMoney, formatQuantityKg } from '@/lib/format';
 import { PageHeader } from '@/components/shared/page-header';
@@ -59,7 +59,7 @@ export default async function SamplePage({ params }: { params: Promise<{ id: str
               <Link href={`/inventory/batches/${s.batchId}`} className="text-gold-700 hover:underline">
                 {s.batchNumber}
               </Link>{' '}
-              · {s.itemName} · {s.itemForm === 'ROASTED' ? 'Roasted' : 'Green'}
+              · {s.itemName} · {COFFEE_FORM_LABELS[s.itemForm]}
             </DetailRow>
             <DetailRow label="Quantity">{formatQuantityKg(s.quantityKg)}</DetailRow>
             {showCost ? <DetailRow label="Batch cost / KG">{formatMoney(s.costPerKgLocal, local)}</DetailRow> : null}

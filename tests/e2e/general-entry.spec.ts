@@ -99,6 +99,28 @@ test('a ledger adjustment moves no cash, and an account can be added without lea
   await page.waitForURL(/\/reports\/journal/, { timeout: 60_000 });
 });
 
+test('paying a rent already billed goes on the ledger, not on the expense again', async ({ page }) => {
+  const form = await open(page);
+  await form.getByLabel('Transaction type').selectOption({ label: 'Money paid' });
+  const add = async (name: string, kind: string) => {
+    await form.locator('#ge-debit').click();
+    await page.keyboard.type(name, { delay: 20 });
+    await page.getByRole('button', { name: /\+ Add Account/ }).click();
+    const dialog = page.getByRole('dialog').filter({ hasNot: page.getByPlaceholder('Search…') });
+    await dialog.locator('#newAccountKind').selectOption(kind);
+    await dialog.getByRole('button', { name: /^Save$/ }).click();
+    await expect(dialog).toHaveCount(0, { timeout: 20_000 });
+    await expect(form.locator('#ge-debit')).toContainText(name);
+  };
+  await add(`IPSEN Store ${RUN}`, 'OTHER_LIABILITY');
+  await expect(page.getByTestId('ge-billed-on')).toHaveCount(0);
+  await add(`IPSEN Store Rent ${RUN}`, 'EXPENSE');
+  await page.getByTestId('ge-billed-on').getByRole('button', { name: /^Pay IPSEN/ }).click();
+  await expect(page.getByTestId('ge-billed-on')).toHaveCount(0);
+  await expect(form.locator('#ge-debit')).not.toContainText('Rent');
+  await expect(form.locator('#ge-debit')).toContainText('IPSEN');
+});
+
 test('the multi-line journal is still one click away', async ({ page }) => {
   await open(page);
   await page.getByRole('button', { name: /advanced journal entry/i }).click();

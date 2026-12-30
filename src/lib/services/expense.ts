@@ -64,6 +64,8 @@ export type ExpenseInput = {
   taxCodeId?: string | null;
   /** A roasting bill or charge (roasting.ts): part of that batch's cost, never a cost on its own. */
   roastingBatchId?: string | null;
+  /** A blend's expense (blending.ts): part of that blend's cost, never a cost on its own. */
+  blendBatchId?: string | null;
   reference?: string | null;
   description?: string | null;
   /** The supplier's invoice date, when the cost belongs to another month (a rent bill). Left alone on edit when not given. */
@@ -146,11 +148,14 @@ async function validateReferences(tx: Tx, input: ExpenseInput) {
   });
   if (!category) throw new NotFoundError('Expense category');
   if (category.status !== 'ACTIVE') throw new BusinessRuleError(`${category.name} is an inactive expense category.`);
-  // Roasting charges go to Roasting Work in Progress, which only a roasting batch may move.
-  if (category.glAccountId && !input.roastingBatchId) {
+  // Roasting charges go to Roasting Work in Progress, which only a roasting batch may move; blending expenses the same.
+  if (category.glAccountId && !input.roastingBatchId && !input.blendBatchId) {
     const gl = await tx.account.findUnique({ where: { id: category.glAccountId }, select: { systemKey: true } });
     if (gl?.systemKey === ACCOUNT_KEYS.ROASTING_WIP) {
       throw new BusinessRuleError(`${category.name} are entered on a roasting batch (Inventory → Roasting), where they become part of the roasted coffee's cost.`);
+    }
+    if (gl?.systemKey === ACCOUNT_KEYS.BLENDING_WIP) {
+      throw new BusinessRuleError(`${category.name} are entered on a blend (Inventory → Blend Calculation), where they become part of the blend's cost.`);
     }
   }
 
@@ -384,6 +389,7 @@ export async function createExpenseIn(tx: Tx, input: ExpenseInput, userId: strin
         description: input.description ?? null,
         billDate: input.billDate ?? null,
         roastingBatchId: input.roastingBatchId ?? null,
+        blendBatchId: input.blendBatchId ?? null,
         status: 'DRAFT',
         createdById: userId,
       },
@@ -417,7 +423,7 @@ export async function updateExpense(id: string, input: ExpenseInput, userId: str
     if (existing.status !== 'DRAFT' && existing.status !== 'POSTED') {
       throw new BusinessRuleError('This expense has been deleted, so it can no longer be edited.');
     }
-    await assertNotRoastingCharge(tx, input.companyId, id);
+    await assertNotProductionCharge(tx, input.companyId, id);
 
     /*
      * A posted cost can be corrected in place.
@@ -1054,12 +1060,15 @@ async function unwindPostedExpense(
   return expense;
 }
 
-/** A roasting bill or charge is part of a roasting batch's cost: it changes only through the batch. */
-async function assertNotRoastingCharge(tx: Tx, companyId: string, expenseId: string) {
+/** A roasting bill or a blend's expense is part of that batch's cost: it changes only through the batch. */
+async function assertNotProductionCharge(tx: Tx, companyId: string, expenseId: string) {
   const row = await tx.expense.findFirst({
     where: { id: expenseId, companyId },
-    select: { roastingBatch: { select: { roastingNumber: true } } },
+    select: { roastingBatch: { select: { roastingNumber: true } }, blendBatch: { select: { name: true } } },
   });
+  if (row?.blendBatch) {
+    throw new BusinessRuleError(`This is an expense of the blend ${row.blendBatch.name}. It is part of the blend's cost, so change it from the blend (Inventory → Blend Calculation), not here.`);
+  }
   if (row?.roastingBatch) {
     throw new BusinessRuleError(
       `This is a charge of roasting batch ${row.roastingBatch.roastingNumber}. It is part of the roasted coffee's cost, so change it from the roasting batch (undo the completion), not here.`,
@@ -1069,13 +1078,13 @@ async function assertNotRoastingCharge(tx: Tx, companyId: string, expenseId: str
 
 export async function reverseExpense(params: { id: string; companyId: string; userId: string; reason: string }) {
   return transaction(async (tx) => {
-    await assertNotRoastingCharge(tx, params.companyId, params.id);
+    await assertNotProductionCharge(tx, params.companyId, params.id);
     return reverseExpenseIn(tx, params);
   });
 }
 
-/** The body of `reverseExpense`, for a caller already inside a transaction (a roasting batch undone). */
-export async function reverseExpenseIn(tx: Tx, params: { id: string; companyId: string; userId: string; reason: string }) {
+/** The body of `reverseExpense`, for a caller already inside a transaction (a roasting batch undone, a blend corrected). */
+export async function reverseExpenseIn(tx: Tx, params: { id: string; companyId: string; userId: string; reason: string; /** The day the reversal is posted on. Today when not given. */ asOf?: Date }) {
   {
     const locked = await tx.$queryRaw<Array<{ id: string; status: string }>>`
       SELECT "id", "status"::text FROM expenses
@@ -1091,7 +1100,7 @@ export async function reverseExpenseIn(tx: Tx, params: { id: string; companyId: 
       expenseId: params.id,
       userId: params.userId,
       reason: params.reason,
-      asOf: reversalDate,
+      asOf: params.asOf ?? reversalDate,
     });
 
     const reversed = await tx.expense.update({
@@ -1122,7 +1131,7 @@ export async function deleteDraftExpense(params: { id: string; companyId: string
     if (expense.status !== 'DRAFT') {
       throw new BusinessRuleError('Only draft expenses can be deleted. Posted expenses must be reversed.');
     }
-    await assertNotRoastingCharge(tx, params.companyId, params.id);
+    await assertNotProductionCharge(tx, params.companyId, params.id);
     await writeAudit(tx, {
       companyId: params.companyId,
       userId: params.userId,

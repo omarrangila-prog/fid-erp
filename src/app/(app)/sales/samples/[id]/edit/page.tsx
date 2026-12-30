@@ -39,7 +39,7 @@ export default async function EditSamplePage({ params }: { params: Promise<{ id:
           customerId: s.customerId,
           date: toDateInputValue(s.sampleDate),
           warehouseId: s.warehouseId,
-          form: s.batch.item.form === 'ROASTED' ? 'ROASTED' : 'GREEN',
+          form: s.batch.item.form,
           choice: `${s.batchId}:${s.warehouseId}`,
           kg: s.quantityKg.toString(),
           received: s.receivedAmount.toFixed(2),

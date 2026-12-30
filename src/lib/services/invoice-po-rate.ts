@@ -4,6 +4,21 @@ import { type Decimal, dec } from '@/lib/money';
 import { weightedPoRate } from '@/lib/calc/invoice-rate';
 import { effectiveLocalRate } from '@/lib/purchase-fx';
 
+type OrderRate = { rateLocalPerUsd: Decimal; actualRateLocalPerUsd: Decimal | null };
+
+/** The rate a blend was bought at: its coffees' orders, weighted by the KG of each. Nil when one has no rate. */
+export function blendPoRate(components: Array<{ quantityKg: Decimal; batch: { roastingOutput: { greenBatch: { purchaseContract: OrderRate | null } } | null } }>): Decimal {
+  let kg = dec(0);
+  let weighted = dec(0);
+  for (const c of components) {
+    const order = c.batch.roastingOutput?.greenBatch.purchaseContract;
+    if (!order) return dec(0);
+    kg = kg.plus(c.quantityKg);
+    weighted = weighted.plus(dec(c.quantityKg).times(effectiveLocalRate(order)));
+  }
+  return kg.isZero() ? dec(0) : weighted.dividedBy(kg);
+}
+
 /**
  * Locked on the invoice when it is saved, so a later change to an order's rate
  * does not move an invoice already raised. The order's rate is the bank's
@@ -23,11 +38,20 @@ export async function poRateForLines(
       purchaseContract: { select: { rateLocalPerUsd: true, actualRateLocalPerUsd: true } },
       // Roasted coffee has no order of its own: it was bought under its green batch's.
       roastingOutput: { select: { greenBatch: { select: { purchaseContract: { select: { rateLocalPerUsd: true, actualRateLocalPerUsd: true } } } } } },
+      // A blend under the orders of the coffees in it, weighted by the KG of each.
+      blendOutput: {
+        select: {
+          components: {
+            select: { quantityKg: true, batch: { select: { roastingOutput: { select: { greenBatch: { select: { purchaseContract: { select: { rateLocalPerUsd: true, actualRateLocalPerUsd: true } } } } } } } } },
+          },
+        },
+      },
     },
   });
   const rateOf = new Map(
     batches.map((b) => {
       const order = b.purchaseContract ?? b.roastingOutput?.greenBatch.purchaseContract;
+      if (!order && b.blendOutput) return [b.id, blendPoRate(b.blendOutput.components)];
       return [b.id, order ? effectiveLocalRate(order) : dec(0)];
     }),
   );

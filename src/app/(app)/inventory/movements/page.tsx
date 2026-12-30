@@ -23,6 +23,7 @@ const REFERENCE_LINKS: Record<string, (id: string) => string> = {
   STOCK_TRANSFER: () => '/inventory/transfers',
   KG_LOSS: (id) => `/kg-loss/${id}`,
   ROASTING: (id) => `/roasting/${id}`,
+  BLENDING: (id) => `/blending/${id}`,
 };
 
 const PAGE_SIZE = 100;

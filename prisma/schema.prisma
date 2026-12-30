@@ -210,6 +210,8 @@ enum JournalSourceType {
   KG_LOSS
   /// Green coffee sent to the roaster (to Work in Progress) and the roasted coffee back (to stock).
   ROASTING
+  /// Roasted coffees mixed into a blend: out of stock at their roasted cost, and the blend in, with its own expense.
+  BLENDING
   /// Coffee given to a customer as a sample: stock out at cost to Sampling Expense, anything they paid beside it.
   SAMPLE
   MANUAL
@@ -314,6 +316,7 @@ model Company {
   stockCounts         StockCount[]
   kgLosses            KgLoss[]
   roastingBatches     RoastingBatch[]
+  blendBatches        BlendBatch[]
   bankReconciliations BankReconciliation[]
   backupRuns          BackupRun[]
   taxCodes            TaxCode[]
@@ -382,6 +385,7 @@ model User {
   stockCountsCreated      StockCount[]                    @relation("StockCountCreatedBy")
   kgLossesCreated         KgLoss[]                        @relation("KgLossCreatedBy")
   roastingsCreated        RoastingBatch[]                 @relation("RoastingCreatedBy")
+  blendsCreated           BlendBatch[]                    @relation("BlendCreatedBy")
   stockCountsCounted      StockCount[]                    @relation("StockCountCountedBy")
   stockCountsApproved     StockCount[]                    @relation("StockCountApprovedBy")
   reconciliations         BankReconciliation[]            @relation("ReconciliationCreatedBy")
@@ -581,7 +585,7 @@ model CoffeeItem {
   /// Nominal weight of one bag in KG. 60 for most Arabica origins, 30 for Ethiopia.
   bagWeightKg   Decimal       @default(60) @db.Decimal(18, 3)
   defaultUnit   UnitOfMeasure @default(KG)
-  /// Green (as bought) or roasted (made by a roasting batch).
+  /// Green (as bought), roasted (made by a roasting batch) or a blend (made by a blend batch).
   form          CoffeeForm    @default(GREEN)
   /// For a roasted item: the green coffee it is roasted from.
   greenItemId   String?
@@ -608,6 +612,8 @@ model CoffeeItem {
   transferLines   StockTransferLine[]
   creditNoteLines CreditNoteLine[]
   sampleIssues    SampleIssue[]
+  blendBatches    BlendBatch[]
+  blendComponents BlendComponent[]
 
   @@unique([companyId, itemCode])
   @@index([companyId, status])
@@ -644,6 +650,8 @@ model Warehouse {
   kgLosses        KgLoss[]
   roastingBatches RoastingBatch[]
   sampleIssues    SampleIssue[]
+  blendBatches    BlendBatch[]
+  blendComponents BlendComponent[]
 
   @@unique([companyId, code])
   @@index([companyId, status])
@@ -1228,6 +1236,7 @@ model Batch {
   /// A roasted (production) batch has no purchase order or shipment: its cost
   /// is the roasting batch's — green coffee at its landed cost plus the
   /// roasting bill and charges — held here exactly, in the company's currency.
+  /// A blend's batch the same: its roasted coffees plus the blending expense.
   producedCostLocal      Decimal?     @db.Decimal(18, 4)
   status                 RecordStatus @default(ACTIVE)
   createdAt              DateTime     @default(now())
@@ -1255,6 +1264,8 @@ model Batch {
   roastingsFrom    RoastingBatch[]        @relation("RoastingGreenBatch")
   roastingOutput   RoastingBatch?         @relation("RoastingOutputBatch")
   sampleIssues     SampleIssue[]
+  blendOutput      BlendBatch?            @relation("BlendOutputBatch")
+  blendComponents  BlendComponent[]
 
   @@unique([companyId, batchNumber])
   @@index([companyId, itemId])
@@ -1830,6 +1841,9 @@ model Expense {
   /// A roasting bill or production charge: part of a roasting batch's cost, changed only through it.
   roastingBatchId    String?
   roastingBatch      RoastingBatch?      @relation(fields: [roastingBatchId], references: [id], onDelete: Restrict)
+  /// A blending cost: part of a blend's cost, changed only through it.
+  blendBatchId       String?
+  blendBatch         BlendBatch?         @relation(fields: [blendBatchId], references: [id], onDelete: Restrict)
   agentSettlements   AgentSettlement[]
 
   @@unique([companyId, expenseNumber])
@@ -2645,10 +2659,11 @@ model KgLoss {
   @@map("kg_losses")
 }
 
-/// Green coffee as bought, or roasted by a roasting batch.
+/// Green coffee as bought, roasted by a roasting batch, or mixed from roasted coffees by a blend.
 enum CoffeeForm {
   GREEN
   ROASTED
+  BLEND
 }
 
 enum RoastingStatus {
@@ -2726,6 +2741,84 @@ model RoastingBatch {
   @@index([greenBatchId])
   @@index([purchaseContractId])
   @@map("roasting_batches")
+}
+
+/// Whole beans, or ground to powder.
+enum BlendGrind {
+  POWDER
+  BEANS
+}
+
+/// One blend (client, 30 Dec): roasted coffees mixed by percentage into a
+/// batch of its own. Each roasted coffee leaves stock at its roasted cost per
+/// KG — never the green cost — and the blend comes into stock carrying them
+/// all plus the blending expense, over the KG that came out.
+model BlendBatch {
+  id              String     @id @default(cuid())
+  companyId       String
+  blendNumber     String
+  /// What the blend is called; its coffee item carries the same name.
+  name            String
+  grind           BlendGrind @default(POWDER)
+  blendDate       DateTime   @db.Date
+  /// Where the blend is kept.
+  warehouseId     String
+  /// Roasted KG that went in, what was lost in blending or grinding, and what came out.
+  inputKg         Decimal    @db.Decimal(18, 3)
+  lossKg          Decimal    @default(0) @db.Decimal(18, 3)
+  outputKg        Decimal    @db.Decimal(18, 3)
+  coffeeCostLocal Decimal    @default(0) @db.Decimal(18, 4)
+  coffeeCostUsd   Decimal    @default(0) @db.Decimal(18, 4)
+  chargesLocal    Decimal    @default(0) @db.Decimal(18, 4)
+  chargesUsd      Decimal    @default(0) @db.Decimal(18, 4)
+  /// Roasted coffee + blending expense, as the ledger booked it on the day.
+  costLocal       Decimal    @default(0) @db.Decimal(18, 4)
+  costUsd         Decimal    @default(0) @db.Decimal(18, 4)
+  /// The blending expense per KG blended, when it was worked out from one.
+  ratePerKg       Decimal?   @db.Decimal(18, 4)
+  blendItemId     String?
+  blendBatchId    String?    @unique
+  notes           String?
+  createdById     String
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
+
+  company    Company          @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  warehouse  Warehouse        @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+  blendItem  CoffeeItem?      @relation(fields: [blendItemId], references: [id], onDelete: Restrict)
+  blendBatch Batch?           @relation("BlendOutputBatch", fields: [blendBatchId], references: [id], onDelete: Restrict)
+  createdBy  User             @relation("BlendCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  components BlendComponent[]
+  charges    Expense[]
+
+  @@unique([companyId, blendNumber])
+  @@index([companyId, blendDate])
+  @@map("blend_batches")
+}
+
+/// One roasted coffee in a blend: its share, and what it cost on the day.
+model BlendComponent {
+  id             String  @id @default(cuid())
+  blendId        String
+  position       Int
+  batchId        String
+  itemId         String
+  warehouseId    String
+  sharePct       Decimal @db.Decimal(7, 4)
+  quantityKg     Decimal @db.Decimal(18, 3)
+  costPerKgLocal Decimal @db.Decimal(18, 8)
+  costPerKgUsd   Decimal @db.Decimal(18, 8)
+  costLocal      Decimal @db.Decimal(18, 4)
+  costUsd        Decimal @db.Decimal(18, 4)
+
+  blend     BlendBatch @relation(fields: [blendId], references: [id], onDelete: Cascade)
+  batch     Batch      @relation(fields: [batchId], references: [id], onDelete: Restrict)
+  item      CoffeeItem @relation(fields: [itemId], references: [id], onDelete: Restrict)
+  warehouse Warehouse  @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+
+  @@index([blendId])
+  @@index([batchId])
+  @@map("blend_components")
 }
 
 /// Coffee given to a customer as a sample (client, 17 Dec). The KG leave one

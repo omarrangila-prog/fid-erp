@@ -987,6 +987,8 @@ export const ACCOUNT_KEYS = {
    * back. Cleared into the roasted coffee's stock value on completion.
    */
   ROASTING_WIP: 'ROASTING_WIP',
+  /** A blend's own expense on its way into the blend's cost (blending.ts). Every blend leaves it at nil. */
+  BLENDING_WIP: 'BLENDING_WIP',
   /** Roasting loss beyond normal, reviewed and expensed on its own — never inside the roasted coffee's cost. */
   ABNORMAL_ROASTING_LOSS: 'ABNORMAL_ROASTING_LOSS',
   /** Coffee given to customers as samples, at its full cost (samples.ts): its own line on the profit and loss. */
@@ -1142,10 +1144,14 @@ export const DOC_TYPES = {
   STOCK_COUNT: 'SC',
   KG_LOSS: 'KGL',
   ROASTING: 'RST',
+  BLEND: 'BLD',
   SAMPLE: 'SMP',
   /// Money handed over by a collection agent, or commission paid to one.
   AGENT_SETTLEMENT: 'AGS',
 } as const;
+
+/** What a coffee item is: as bought, roasted by a roasting batch, or made in Blend Calculation. */
+export const COFFEE_FORM_LABELS = { GREEN: 'Green coffee', ROASTED: 'Roasted coffee', BLEND: 'Blended coffee' } as const;
 
 export const DOC_TYPE_LABELS: Record<string, string> = {
   PO: 'Purchase Contract',
@@ -1162,6 +1168,7 @@ export const DOC_TYPE_LABELS: Record<string, string> = {
   CN: 'Credit Note',
   DN: 'Debit Note',
   SMP: 'Sample',
+  BLD: 'Blend',
 };
 
 

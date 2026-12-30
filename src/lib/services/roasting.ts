@@ -1,3 +1,4 @@
+import type { CoffeeForm } from '@prisma/client';
 import type { Tx } from '@/lib/db';
 import { prisma, transaction } from '@/lib/db';
 import { type Decimal, dec, sum, toMoney, toQuantity, toUnitCost } from '@/lib/money';
@@ -933,7 +934,7 @@ export async function undoRoastingCompletion(params: { id: string; companyId: st
     const movements = await tx.inventoryTransaction.findMany({ where: { batchId: row.roastedBatchId }, select: { referenceType: true, referenceId: true } });
     const others = movements.filter((m) => !(m.referenceType === REFERENCE_TYPE && m.referenceId === row.id));
     if (others.length > 0) {
-      throw new BusinessRuleError(`The roasted coffee of ${row.roastingNumber} (batch ${roasted.batchNumber}) has already been sold, moved or reserved, so the completion cannot be undone.`);
+      throw new BusinessRuleError(`The roasted coffee of ${row.roastingNumber} (batch ${roasted.batchNumber}) has already been sold, moved, blended or reserved, so the completion cannot be undone.`);
     }
     const paid = await tx.paymentAllocation.findFirst({
       where: { expenseId: { in: row.charges.map((c) => c.id) }, payment: { status: { in: ['DRAFT', 'POSTED'] } } },
@@ -1227,13 +1228,14 @@ export type ProductGrossProfit = { kg: Decimal; revenueLocal: Decimal; cogsLocal
  * coffee, apart (client spec: "show green coffee sales/COGS separately from
  * roasted coffee sales/COGS"). Line by line from the documents, each priced at
  * its own batch's cost: the roasted coffee at its roasting batch's cost, which
- * already holds the normal loss and the roasting charges.
+ * already holds the normal loss and the roasting charges — and a blend
+ * (blending.ts) at its own, which holds its roasted coffees.
  */
 export async function getGreenRoastedGrossProfit(params: { companyId: string; from?: Date; to?: Date }) {
   const { getCogsReport } = await import('@/lib/services/profitability');
   const lines = await getCogsReport(params);
   const empty = (): ProductGrossProfit => ({ kg: dec(0), revenueLocal: dec(0), cogsLocal: dec(0), grossProfitLocal: dec(0) });
-  const out = { GREEN: empty(), ROASTED: empty() };
+  const out = { GREEN: empty(), ROASTED: empty(), BLEND: empty() };
   for (const l of lines) {
     const t = out[l.itemForm];
     t.kg = t.kg.plus(l.quantityKg);
@@ -1245,12 +1247,12 @@ export async function getGreenRoastedGrossProfit(params: { companyId: string; fr
     t.cogsLocal = toMoney(t.cogsLocal);
     t.grossProfitLocal = toMoney(t.revenueLocal.minus(t.cogsLocal));
   }
-  return { green: out.GREEN, roasted: out.ROASTED };
+  return { green: out.GREEN, roasted: out.ROASTED, blended: out.BLEND };
 }
 
 /**
- * Green and roasted coffee apart — stock, sales, cost and gross profit — from
- * the Stock on Hand report's own rows, so the two always add up to its totals.
+ * Green, roasted and blended coffee apart — stock, sales, cost and gross profit — from
+ * the Stock on Hand report's own rows, so they always add up to its totals.
  * Null for a company that has never roasted: it has nothing to tell apart.
  */
 export async function getGreenRoastedSplit(companyId: string, report?: ItemProfitReport) {
@@ -1260,13 +1262,14 @@ export async function getGreenRoastedSplit(companyId: string, report?: ItemProfi
   });
   if (batches.length === 0) return null;
   const { getItemProfitability } = await import('@/lib/services/item-profitability');
-  const [items, roastedItems] = await Promise.all([
+  const [items, madeItems, blends] = await Promise.all([
     report ? report.items : getItemProfitability({ companyId }).then((r) => r.items),
-    prisma.coffeeItem.findMany({ where: { companyId, form: 'ROASTED' }, select: { id: true } }),
+    prisma.coffeeItem.findMany({ where: { companyId, form: { not: 'GREEN' } }, select: { id: true, form: true } }),
+    prisma.blendBatch.count({ where: { companyId } }),
   ]);
-  const roastedIds = new Set(roastedItems.map((i) => i.id));
-  const side = (roasted: boolean) => {
-    const mine = items.filter((i) => roastedIds.has(i.itemId) === roasted);
+  const formOf = new Map(madeItems.map((i) => [i.id, i.form]));
+  const side = (form: CoffeeForm) => {
+    const mine = items.filter((i) => (formOf.get(i.itemId) ?? 'GREEN') === form);
     return {
       stockKg: sum(mine.map((i) => i.onHandKg)),
       stockValueLocal: toMoney(sum(mine.map((i) => i.stockValue.local))),
@@ -1276,7 +1279,7 @@ export async function getGreenRoastedSplit(companyId: string, report?: ItemProfi
       profitLocal: toMoney(sum(mine.map((i) => i.grossProfit.local))),
     };
   };
-  return { green: side(false), roasted: side(true), atRoasterKg: sum(batches.filter((b) => b.status === 'IN_ROASTING').map((b) => dec(b.inputKg))) };
+  return { green: side('GREEN'), roasted: side('ROASTED'), blended: blends > 0 ? side('BLEND') : undefined, atRoasterKg: sum(batches.filter((b) => b.status === 'IN_ROASTING').map((b) => dec(b.inputKg))) };
 }
 
 /**
@@ -1315,6 +1318,8 @@ export type RoastedBatchResult = {
   outputKg: Decimal;
   soldKg: Decimal;
   onHandKg: Decimal;
+  /** KG that went on into blends (blending.ts), each costed and sold as itself. */
+  blendedKg: Decimal;
   costPerKgLocal: Decimal;
   revenueLocal: Decimal;
   revenueUsd: Decimal;
@@ -1354,8 +1359,10 @@ export async function getRoastedBatchResults(params: { companyId: string; contra
   });
   if (rows.length === 0) return [];
   const [{ getCogsReport }, { getReportUsdRate, reportUsd }] = await Promise.all([import('@/lib/services/profitability'), import('@/lib/services/management-fx')]);
-  const [lines, usdRate, costing] = await Promise.all([
+  const { getBlendedKgByBatch } = await import('@/lib/services/blending');
+  const [lines, blended, usdRate, costing] = await Promise.all([
     getCogsReport({ companyId: params.companyId, from: params.from, to: params.to }),
+    getBlendedKgByBatch(params.companyId, rows.map((r) => r.roastedBatchId!)),
     getReportUsdRate(params.companyId),
     getBatchCostingIndex({ companyId: params.companyId, batchIds: [...new Set(rows.flatMap((r) => [r.roastedBatchId!, r.greenBatchId]))] }),
   ]);
@@ -1385,6 +1392,7 @@ export async function getRoastedBatchResults(params: { companyId: string; contra
       outputKg: dec(r.outputKg ?? 0),
       soldKg: sum(mine.map((l) => l.quantityKg)),
       onHandKg: sum(r.roastedBatch!.balances.map((b) => dec(b.onHandKg))),
+      blendedKg: blended.get(r.roastedBatchId!) ?? dec(0),
       costPerKgLocal: dec(costing.get(r.roastedBatchId!)?.landedPerKgLocal ?? 0),
       revenueLocal,
       revenueUsd,

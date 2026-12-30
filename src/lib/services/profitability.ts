@@ -1,3 +1,4 @@
+import type { CoffeeForm } from '@prisma/client';
 import { getOverheadByShipment } from '@/lib/services/overhead-allocation';
 import { salesProgress, type SalesProgress } from '@/lib/shipment-progress';
 import { getLostKgByOrder } from '@/lib/services/kg-loss';
@@ -1066,8 +1067,8 @@ export type CogsLine = {
    */
   rateLocalPerUsd: Decimal | null;
   source: 'INVOICE' | 'CREDIT';
-  /** Green coffee as bought, or roasted (roasting.ts): the Profit and Loss shows each apart. */
-  itemForm: 'GREEN' | 'ROASTED';
+  /** Green coffee as bought, roasted (roasting.ts) or a blend (blending.ts): the Profit and Loss shows each apart. */
+  itemForm: CoffeeForm;
 };
 
 /** Posted cost of goods sold, line by line, for the named report. */
@@ -1181,7 +1182,7 @@ export async function getCogsReport(params: { companyId: string; from?: Date; to
       grossProfitLocal: toMoney(revenueLocal.minus(cogsLocal)),
       rateLocalPerUsd: usdRate ?? batchCosting?.rateLocalPerUsd ?? null,
       source: row.source === 'CREDIT' ? 'CREDIT' : 'INVOICE',
-      itemForm: row.itemForm === 'ROASTED' ? 'ROASTED' : 'GREEN',
+      itemForm: (row.itemForm as CoffeeForm | null) ?? 'GREEN',
     };
   });
 }

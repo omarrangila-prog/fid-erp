@@ -41,6 +41,8 @@ export function journalSourceHref(
       return `/kg-loss/${sourceId}`;
     case 'ROASTING':
       return `/roasting/${sourceId.split(':')[0]}`;
+    case 'BLENDING':
+      return `/blending/${sourceId}`;
     case 'SAMPLE':
       return `/sales/samples/${sourceId}`;
     default:
@@ -80,6 +82,8 @@ export function journalSourceEditHref(
       return sourceId ? `/sales/samples/${sourceId}/edit` : null;
     case 'ROASTING':
       return sourceId ? `/roasting/${sourceId.split(':')[0]}/edit` : null;
+    case 'BLENDING':
+      return sourceId ? `/blending/${sourceId}/edit` : null;
     default:
       return sourceId ? journalSourceHref(sourceType, sourceId) : null;
   }

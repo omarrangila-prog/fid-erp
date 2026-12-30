@@ -1,4 +1,4 @@
-import { Prisma } from '@prisma/client';
+import { Prisma, type CoffeeForm } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { Decimal, dec, toMoney, toQuantity, toUnitCost } from '@/lib/money';
 import { bagsForKg, addBags } from '@/lib/bags';
@@ -60,6 +60,8 @@ export type BatchStockRow = {
   status: string;
   /** Roasted coffee: the roasting batch it came from. Its shipment and order fields are empty. */
   roastingBatchId: string | null;
+  /** A blend: the blend calculation it came from. The same fields are empty. */
+  blendBatchId: string | null;
 };
 
 export async function getBatchStock(filters: StockFilters): Promise<BatchStockRow[]> {
@@ -82,8 +84,8 @@ export async function getBatchStock(filters: StockFilters): Promise<BatchStockRo
            ${SHELF_UNIT_COST}::text      AS "unitCostUsd",
            i."id" AS "itemId", i."itemCode", i."itemName",
            s."id" AS "shipmentId", s."shipmentNumber", s."status"::text AS "shipmentStatus", s."etaDate",
-           pc."id" AS "contractId", pc."contractNumber", COALESCE(pc."contractReference", rb."roastingNumber") AS "contractReference",
-           COALESCE(v."vendorName", rv."vendorName") AS "vendorName", rb."id" AS "roastingBatchId"
+           pc."id" AS "contractId", pc."contractNumber", COALESCE(pc."contractReference", rb."roastingNumber", bb."blendNumber") AS "contractReference",
+           COALESCE(v."vendorName", rv."vendorName") AS "vendorName", rb."id" AS "roastingBatchId", bb."id" AS "blendBatchId"
     FROM batches b
     JOIN coffee_items i ON i."id" = b."itemId"
     JOIN lots l ON l."id" = b."lotId"
@@ -93,9 +95,11 @@ export async function getBatchStock(filters: StockFilters): Promise<BatchStockRo
     LEFT JOIN vendors v ON v."id" = pc."vendorId"
     LEFT JOIN roasting_batches rb ON rb."roastedBatchId" = b."id"
     LEFT JOIN vendors rv ON rv."id" = rb."vendorId"
+    -- A blend (blending.ts) the same: it comes from its blend calculation.
+    LEFT JOIN blend_batches bb ON bb."blendBatchId" = b."id"
     LEFT JOIN containers ct ON ct."id" = b."containerId"
     WHERE b."companyId" = ${filters.companyId}
-      AND (pc."status" = 'POSTED' OR (b."purchaseContractId" IS NULL AND rb."id" IS NOT NULL))
+      AND (pc."status" = 'POSTED' OR (b."purchaseContractId" IS NULL AND (rb."id" IS NOT NULL OR bb."id" IS NOT NULL)))
       AND (${filters.itemId ?? null}::text IS NULL OR b."itemId" = ${filters.itemId ?? null})
       AND (${filters.shipmentId ?? null}::text IS NULL OR b."shipmentId" = ${filters.shipmentId ?? null})
       AND (${filters.purchaseContractId ?? null}::text IS NULL OR b."purchaseContractId" = ${filters.purchaseContractId ?? null})
@@ -127,6 +131,7 @@ export async function getBatchStock(filters: StockFilters): Promise<BatchStockRo
       contractReference: String(row.contractReference ?? ''),
       vendorName: row.vendorName ? String(row.vendorName) : '—',
       roastingBatchId: row.roastingBatchId ? String(row.roastingBatchId) : null,
+      blendBatchId: row.blendBatchId ? String(row.blendBatchId) : null,
       receivedKg: toQuantity(String(row.receivedKg)),
       allocatedKg: toQuantity(String(row.allocatedKg)),
       bags: bagsForKg(availableKg.plus(String(row.allocatedKg)), String(row.bagWeightKg)),
@@ -379,7 +384,7 @@ export type SellableStockRow = {
   originCountry: string;
   grade: string | null;
   /** Green as bought, or roasted (roasting.ts). */
-  itemForm: 'GREEN' | 'ROASTED';
+  itemForm: CoffeeForm;
   containerNumber: string | null;
   warehouseName: string;
   warehouseCode: string;
@@ -407,9 +412,10 @@ export async function getSellableStock(companyId: string): Promise<SellableStock
            ci."id" AS "itemId", ci."itemName", ci."itemCode", ci."originCountry", ci."grade", ci."form"::text AS "itemForm",
            c."containerNumber", w."name" AS "warehouseName", w."code" AS "warehouseCode",
            s."id" AS "shipmentId", s."shipmentNumber",
-           CASE WHEN rb."id" IS NULL THEN pc."contractReference"
+           CASE WHEN bl."id" IS NOT NULL THEN bl."blendNumber" || ' · blend of ' || bl."coffees"
+                WHEN rb."id" IS NULL THEN pc."contractReference"
                 ELSE rb."roastingNumber" || ' · roasted from ' || pc."contractReference" END AS "contractReference",
-           COALESCE(NULLIF(pc."actualRateLocalPerUsd", 0), pc."rateLocalPerUsd")::text AS "poRate",
+           COALESCE(NULLIF(pc."actualRateLocalPerUsd", 0), pc."rateLocalPerUsd", bl."poRate")::text AS "poRate",
            ib."availableKg"::text        AS "availableKg",
            b."bagWeightKg"::text         AS "bagWeightKg",
            b."landedUnitCostUsd"::text   AS "landedUnitCostUsd"
@@ -422,9 +428,24 @@ export async function getSellableStock(companyId: string): Promise<SellableStock
     LEFT JOIN roasting_batches rb ON rb."roastedBatchId" = b."id" AND rb."status" = 'COMPLETED'
     LEFT JOIN batches gb ON gb."id" = rb."greenBatchId"
     LEFT JOIN shipments s ON s."id" = b."shipmentId"
-    JOIN purchase_contracts pc ON pc."id" = COALESCE(b."purchaseContractId", gb."purchaseContractId")
+    LEFT JOIN purchase_contracts pc ON pc."id" = COALESCE(b."purchaseContractId", gb."purchaseContractId")
+    -- A blend was bought under its coffees' orders: their rates, weighted by the KG of each (as invoice-po-rate.ts locks it).
+    LEFT JOIN (
+      SELECT bb."id", bb."blendBatchId", bb."blendNumber",
+             string_agg(bci."itemName", ' + ' ORDER BY bc."position") AS "coffees",
+             SUM(bc."quantityKg" * COALESCE(NULLIF(bpc."actualRateLocalPerUsd", 0), bpc."rateLocalPerUsd")) / NULLIF(SUM(bc."quantityKg"), 0) AS "poRate"
+        FROM blend_batches bb
+        JOIN blend_components bc ON bc."blendId" = bb."id"
+        JOIN coffee_items bci ON bci."id" = bc."itemId"
+        JOIN roasting_batches brb ON brb."roastedBatchId" = bc."batchId"
+        JOIN batches bgb ON bgb."id" = brb."greenBatchId"
+        JOIN purchase_contracts bpc ON bpc."id" = bgb."purchaseContractId"
+       WHERE bb."companyId" = ${companyId}
+       GROUP BY bb."id"
+    ) bl ON bl."blendBatchId" = b."id"
     LEFT JOIN containers c ON c."id" = b."containerId"
     WHERE ib."companyId" = ${companyId}
+      AND (pc."id" IS NOT NULL OR bl."id" IS NOT NULL)
       AND b."status" = 'ACTIVE'
       AND ib."availableKg" > 0
     ORDER BY ci."itemName", b."batchNumber", w."name"
@@ -440,7 +461,7 @@ export async function getSellableStock(companyId: string): Promise<SellableStock
     itemCode: String(row.itemCode),
     originCountry: String(row.originCountry),
     grade: row.grade,
-    itemForm: row.itemForm === 'ROASTED' ? 'ROASTED' : 'GREEN',
+    itemForm: row.itemForm as CoffeeForm,
     containerNumber: row.containerNumber,
     warehouseName: String(row.warehouseName),
     warehouseCode: String(row.warehouseCode),
@@ -988,7 +1009,7 @@ export type InventoryValuationLine = {
   itemId: string;
   itemName: string;
   /** Green as bought, or roasted (roasting.ts): the valuation shows each apart. */
-  itemForm: 'GREEN' | 'ROASTED';
+  itemForm: CoffeeForm;
   batchId: string;
   batchNumber: string;
   lotNumber: string;
@@ -1060,7 +1081,7 @@ export async function getInventoryValuation(companyId: string): Promise<Inventor
       warehouseCode: row.warehouseCode,
       itemId: row.itemId,
       itemName: row.itemName,
-      itemForm: row.itemForm === 'ROASTED' ? 'ROASTED' : 'GREEN',
+      itemForm: row.itemForm as CoffeeForm,
       batchId: row.batchId,
       batchNumber: row.batchNumber,
       lotNumber: row.lotNumber,

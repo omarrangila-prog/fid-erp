@@ -9,6 +9,7 @@ import { Input, MoneyInput, Select } from '@/components/ui/input';
 import { Combobox, type ComboOption } from '@/components/ui/combobox';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { FormError } from '@/components/shared/form-error';
+import { ledgerForCategories } from '@/lib/ledger-sections';
 import { dec, toMoney, tryDec } from '@/lib/money';
 import { formatMoney } from '@/lib/format';
 import { transactionCurrencies, sellsInLocalCurrencyOnly } from '@/lib/company-currencies';
@@ -109,12 +110,22 @@ export function SimpleEntryForm({
    */
   const fits = (side: Side) => (o: EntryOption) =>
     side.groups === 'ANY' || (side.groups === 'NON_CASH' ? !o.cash : side.groups.includes(o.group));
-  const debitOptions = options.filter(fits(type.debit));
+  const allDebits = options.filter(fits(type.debit));
+  // Money paid mostly clears what is owed, so the costs come last in its list.
+  const debitOptions = typeId === 'PAID' ? [...allDebits.filter((o) => o.group !== 'Expenses'), ...allDebits.filter((o) => o.group === 'Expenses')] : allDebits;
   const creditOptions = options.filter(fits(type.credit));
   const debitChoice = options.find((o) => o.value === debit) ?? null;
   const creditChoice = options.find((o) => o.value === credit) ?? null;
   const value = tryDec(amount);
   const moneyMoves = Boolean(debitChoice?.cash || creditChoice?.cash);
+  /*
+   * IPSEN has two accounts: its rent (a cost) and its ledger (what is owed).
+   * Paying the cost again would count a rent already entered twice.
+   */
+  const billedOn =
+    debitChoice?.group === 'Expenses' && (typeId === 'PAID' || typeId === 'EXPENSE' || creditChoice?.cash)
+      ? options.find((o) => o.value === ledgerForCategories([debitChoice.label], options.filter((x) => x.group === 'Other liabilities')))
+      : undefined;
 
   /*
    * An account pinned to one currency is posted in that currency; anything
@@ -276,6 +287,24 @@ export function SimpleEntryForm({
               onCreate={(query) => setAdding({ side: 'credit', name: query ?? '' })}
             />
           </Field>
+          {billedOn && debitChoice ? (
+            <div role="status" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900 sm:col-span-2 lg:col-span-3" data-testid="ge-billed-on">
+              <p className="min-w-0 flex-1 basis-72">
+                This adds a new expense to the profit and loss. If the bill was entered before and is only being paid now, pay the {billedOn.label} ledger instead.
+              </p>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setTypeId('PAID');
+                  setDebit(billedOn.value);
+                }}
+              >
+                Pay {billedOn.label}
+              </Button>
+            </div>
+          ) : null}
           <Field
             label={crossCurrency ? `Amount (${entered})` : 'Amount'}
             htmlFor="ge-amount"

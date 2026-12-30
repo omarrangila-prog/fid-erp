@@ -452,6 +452,7 @@ export default async function ProfitLossPage({
         <GreenRoastedCards
           green={pnlSide(productSplit.green)}
           roasted={pnlSide(productSplit.roasted)}
+          blended={productSplit.blended.kg.isZero() && productSplit.blended.revenueLocal.isZero() ? undefined : pnlSide(productSplit.blended)}
           local={local}
           usdRate={usdRate}
           note="Each sale at its own batch's cost: a roasted batch's cost already holds the green coffee, the normal weight loss and the roasting bill, so none is expensed again. Together they are the Sales and Cost of Goods Sold above."

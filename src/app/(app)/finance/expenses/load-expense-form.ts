@@ -6,6 +6,7 @@ import { getLedgerSettlementAccounts } from '@/lib/services/ledger-settlement';
 import type { CategoryOption, ShipmentTrace } from '@/app/(app)/finance/expenses/expense-form';
 import { effectiveLocalRate } from '@/lib/purchase-fx';
 import { ROASTING_CHARGE_CATEGORY_CODE } from '@/lib/services/roasting';
+import { BLENDING_CHARGE_CATEGORY_CODE } from '@/lib/services/blending';
 
 export async function loadExpenseFormOptions(companyId: string) {
   await transaction((tx) => ensureExpenseCategories(tx, companyId));
@@ -14,7 +15,7 @@ export async function loadExpenseFormOptions(companyId: string) {
     await Promise.all([
       prisma.expenseCategory.findMany({
         // Roasting charges are entered on their roasting batch (roasting.ts), not here.
-        where: { companyId, status: 'ACTIVE', code: { not: ROASTING_CHARGE_CATEGORY_CODE } },
+        where: { companyId, status: 'ACTIVE', code: { notIn: [ROASTING_CHARGE_CATEGORY_CODE, BLENDING_CHARGE_CATEGORY_CODE] } },
         orderBy: [{ kind: 'asc' }, { name: 'asc' }],
         select: { id: true, name: true, code: true, capitaliseByDefault: true, kind: true },
       }),

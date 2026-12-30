@@ -7,6 +7,7 @@ import { getTaxSettings, listTaxCodes } from '@/lib/services/tax';
 import { prisma } from '@/lib/db';
 import { dec } from '@/lib/money';
 import { getSellableStock } from '@/lib/services/stock';
+import { blendPoRate } from '@/lib/services/invoice-po-rate';
 import { formatQuantityKg, toDateInputValue } from '@/lib/format';
 import { PageHeader } from '@/components/shared/page-header';
 import { SaleForm, type StockOption } from '@/app/(app)/sales/sale-form';
@@ -27,7 +28,7 @@ export default async function EditSalePage({ params }: { params: Promise<{ id: s
       lines: {
         orderBy: { lineNumber: 'asc' },
         include: {
-          batch: { select: { id: true, batchNumber: true, bagWeightKg: true, shipmentId: true, purchaseContract: { select: { contractReference: true, rateLocalPerUsd: true, actualRateLocalPerUsd: true } }, roastingOutput: { select: { roastingNumber: true, greenBatch: { select: { purchaseContract: { select: { contractReference: true, rateLocalPerUsd: true, actualRateLocalPerUsd: true } } } } } } } },
+          batch: { select: { id: true, batchNumber: true, bagWeightKg: true, shipmentId: true, purchaseContract: { select: { contractReference: true, rateLocalPerUsd: true, actualRateLocalPerUsd: true } }, roastingOutput: { select: { roastingNumber: true, greenBatch: { select: { purchaseContract: { select: { contractReference: true, rateLocalPerUsd: true, actualRateLocalPerUsd: true } } } } } }, blendOutput: { select: { blendNumber: true, components: { select: { quantityKg: true, batch: { select: { roastingOutput: { select: { greenBatch: { select: { purchaseContract: { select: { rateLocalPerUsd: true, actualRateLocalPerUsd: true } } } } } } } } } } } } } },
           warehouse: { select: { id: true, name: true } },
           item: { select: { itemName: true } },
         },
@@ -101,10 +102,11 @@ export default async function EditSalePage({ params }: { params: Promise<{ id: s
         itemId: line.itemId,
         warehouseName: line.warehouse?.name ?? 'Warehouse',
         shipmentId: line.batch.shipmentId ?? '',
-        contractReference: line.batch.purchaseContract?.contractReference ?? line.batch.roastingOutput?.roastingNumber ?? undefined,
+        contractReference: line.batch.purchaseContract?.contractReference ?? line.batch.roastingOutput?.roastingNumber ?? line.batch.blendOutput?.blendNumber ?? undefined,
         poRate: (() => {
           // Roasted coffee was bought under its green batch's order.
           const order = line.batch.purchaseContract ?? line.batch.roastingOutput?.greenBatch.purchaseContract;
+          if (!order && line.batch.blendOutput) return blendPoRate(line.batch.blendOutput.components).toString();
           return order ? effectiveLocalRate(order).toString() : undefined;
         })(),
       });

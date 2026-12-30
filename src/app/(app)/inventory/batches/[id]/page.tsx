@@ -73,6 +73,14 @@ export default async function BatchDetailPage({ params }: { params: Promise<{ id
           greenBatch: { select: { id: true, batchNumber: true, purchaseContract: { select: { id: true, contractReference: true } } } },
         },
       },
+      blendOutput: {
+        select: {
+          id: true,
+          blendNumber: true,
+          blendDate: true,
+          components: { orderBy: { position: 'asc' }, select: { id: true, sharePct: true, quantityKg: true, batchId: true, item: { select: { itemName: true } } } },
+        },
+      },
       invoiceLines: {
         where: { salesInvoice: { status: 'POSTED' } },
         include: {
@@ -90,6 +98,7 @@ export default async function BatchDetailPage({ params }: { params: Promise<{ id
 
   // Roasted coffee has no shipment or order: it came from a roasting batch.
   const roasting = batch.roastingOutput;
+  const blend = batch.blendOutput;
   const siblings = batch.shipment?.purchaseContract.shipments ?? [];
   const shipmentOrdinal = siblings.findIndex((s) => s.id === batch.shipment?.id) + 1;
   const shipmentLabel =
@@ -133,6 +142,10 @@ export default async function BatchDetailPage({ params }: { params: Promise<{ id
               <Link href={`/roasting/${roasting.id}`}>
                 <Badge tone="info">Roasted · {roasting.roastingNumber}</Badge>
               </Link>
+            ) : blend ? (
+              <Link href={`/blending/${blend.id}`}>
+                <Badge tone="info">Blend · {blend.blendNumber}</Badge>
+              </Link>
             ) : null}
           </>
         }
@@ -167,9 +180,10 @@ export default async function BatchDetailPage({ params }: { params: Promise<{ id
             <CardTitle>What this batch cost</CardTitle>
             <CardDescription>
               From {costing.reference}
-              {costing.containerNumber ? `, container ${costing.containerNumber}` : ''}. The supplier&rsquo;s price
-              plus this container&rsquo;s share of the job&rsquo;s local charges, at the rate the contract was
-              struck at.
+              {costing.containerNumber ? `, container ${costing.containerNumber}` : ''}.{' '}
+              {blend
+                ? 'The roasted coffees in the blend at their roasted cost, plus the blending expense.'
+                : 'The supplier’s price plus this container’s share of the job’s local charges, at the rate the contract was struck at.'}
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -257,6 +271,24 @@ export default async function BatchDetailPage({ params }: { params: Promise<{ id
                   ) : null}
                   <DetailRow label="Sent to roaster">{formatDate(roasting.sentDate)}</DetailRow>
                   <DetailRow label="Roasted">{formatDate(roasting.completedDate)}</DetailRow>
+                </>
+              ) : null}
+              {blend ? (
+                <>
+                  <DetailRow label="Blend">
+                    <Link href={`/blending/${blend.id}`} className="text-gold-700 hover:underline">
+                      {blend.blendNumber}
+                    </Link>
+                  </DetailRow>
+                  {blend.components.map((c) => (
+                    <DetailRow key={c.id} label={`${dec(c.sharePct).toString()}%`}>
+                      <Link href={`/inventory/batches/${c.batchId}`} className="text-gold-700 hover:underline">
+                        {c.item.itemName}
+                      </Link>{' '}
+                      · {formatQuantityKg(c.quantityKg)}
+                    </DetailRow>
+                  ))}
+                  <DetailRow label="Blended">{formatDate(blend.blendDate)}</DetailRow>
                 </>
               ) : null}
               {batch.purchaseContract && batch.shipment ? (

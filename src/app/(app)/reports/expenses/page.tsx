@@ -127,6 +127,15 @@ export default async function ExpenseReportPage({
             note="What the roaster charged. Part of the roasted coffee's cost per KG, so it reaches the profit and loss as cost of sales when the roasted coffee is sold."
           />
         )}
+        {split.blendingLocal.isZero() ? null : (
+          <SplitTile
+            label="Blending expenses"
+            amount={split.blendingLocal}
+            value={formatMoney(split.blendingLocal, local)}
+            usd={formatMoney(split.blendingUsd, 'USD')}
+            note="Entered in Blend Calculation. Part of the blend's cost per KG, so it reaches the profit and loss as cost of sales when the blend is sold."
+          />
+        )}
         <SplitTile
           label="Expenses entered as journal entries"
           amount={split.journalLocal}

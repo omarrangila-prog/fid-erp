@@ -1003,6 +1003,8 @@ export type BatchCosting = {
   rateLocalPerUsd: Decimal;
   /** The roasting batch that made this coffee, when it is roasted. */
   roastingBatchId: string | null;
+  /** The blend that made this coffee, when it is a blend. */
+  blendBatchId: string | null;
 };
 
 /**
@@ -1068,18 +1070,22 @@ export async function getBatchCostings(params: {
   const contractIds = [...new Set(batches.map((b) => b.purchaseContractId).filter((id): id is string => !!id))];
   const capitalisedRates = await getCapitalisedRates(params.companyId, contractIds);
   const lossCosts = await getOrderLossCosts(params.companyId, contractIds);
-  const roasted = await roastedCostings(params.companyId, batches.filter((b) => !b.purchaseContractId).map((b) => b.id));
+  const made = batches.filter((b) => !b.purchaseContractId).map((b) => b.id);
+  const roasted = await roastedCostings(params.companyId, made);
+  const blended = await blendCostings(params.companyId, made.filter((id) => !roasted.has(id)));
 
   return batches.map((batch): BatchCosting => {
     const orderedKg = toQuantity(batch.orderedQuantityKg);
     const availableKg = toQuantity(batch.availableQuantityKg);
-    const made = roasted.get(batch.id);
+    const made = roasted.get(batch.id) ?? blended.get(batch.id);
     if (!batch.purchaseContract || !batch.purchaseContractId) {
       /*
        * Roasted coffee: no order, no shipment. Its cost is the roasting
        * batch's — the green KG roasted at the green batch's landed cost now,
        * plus the roasting bill and charges, less any abnormal loss expensed
-       * on its own — over the KG that came out of the roaster.
+       * on its own — over the KG that came out of the roaster. A blend the
+       * same: its roasted coffees at their roasted cost now, plus the
+       * blending expense, over the KG that came out.
        */
       const landedUsd = made?.landedUsd ?? toMoney(dec(batch.purchaseCostUsd).plus(batch.capitalisedCostUsd));
       const landedLocal = made?.landedLocal ?? toMoney(dec(batch.producedCostLocal ?? 0));
@@ -1093,7 +1099,7 @@ export async function getBatchCostings(params: {
         itemName: batch.item.itemName,
         shipmentId: null,
         jobNumber: made?.jobNumber ?? '—',
-        reference: made?.roastingNumber ?? '—',
+        reference: made?.number ?? '—',
         containerId: batch.containerId,
         containerNumber: batch.container?.containerNumber ?? null,
         warehouseId: batch.warehouseId,
@@ -1118,6 +1124,7 @@ export async function getBatchCostings(params: {
         localCurrency,
         rateLocalPerUsd,
         roastingBatchId: made?.roastingBatchId ?? null,
+        blendBatchId: made?.blendBatchId ?? null,
       };
     }
     // The order's USD/MAD rate, as saved on it now. The coffee only:
@@ -1186,6 +1193,7 @@ export async function getBatchCostings(params: {
       localCurrency,
       rateLocalPerUsd,
       roastingBatchId: null,
+      blendBatchId: null,
     };
   });
 }
@@ -1197,8 +1205,10 @@ export async function getBatchCostings(params: {
  * after the roasting reaches the roasted coffee too — the same rule the KG
  * loss follows — so the coffee is counted once, wherever it went.
  */
+type MadeCosting = { landedLocal: Decimal; landedUsd: Decimal; number: string; roastingBatchId: string | null; blendBatchId: string | null; jobNumber: string };
+
 async function roastedCostings(companyId: string, roastedBatchIds: string[]) {
-  const out = new Map<string, { landedLocal: Decimal; landedUsd: Decimal; roastingNumber: string; roastingBatchId: string; jobNumber: string }>();
+  const out = new Map<string, MadeCosting>();
   if (roastedBatchIds.length === 0) return out;
   const roastings = await prisma.roastingBatch.findMany({
     where: { companyId, status: 'COMPLETED', roastedBatchId: { in: roastedBatchIds } },
@@ -1213,9 +1223,38 @@ async function roastedCostings(companyId: string, roastedBatchIds: string[]) {
     out.set(r.roastedBatchId, {
       landedLocal: toMoney(keptKg.times(g.landedPerKgLocal).plus(r.chargesLocal)),
       landedUsd: toMoney(keptKg.times(g.landedPerKgUsd).plus(r.chargesUsd)),
-      roastingNumber: r.roastingNumber,
+      number: r.roastingNumber,
       roastingBatchId: r.id,
+      blendBatchId: null,
       jobNumber: g.jobNumber,
+    });
+  }
+  return out;
+}
+
+/**
+ * Blends' cost now (blending.ts): each roasted coffee's KG at its roasted cost
+ * per KG today, plus the blending expense. A cost that reaches the roasted
+ * coffee later reaches the blend too, so the coffee is still counted once.
+ */
+async function blendCostings(companyId: string, blendBatchIds: string[]) {
+  const out = new Map<string, MadeCosting>();
+  if (blendBatchIds.length === 0) return out;
+  const blends = await prisma.blendBatch.findMany({
+    where: { companyId, blendBatchId: { in: blendBatchIds } },
+    select: { id: true, blendNumber: true, blendBatchId: true, chargesLocal: true, chargesUsd: true, components: { select: { batchId: true, quantityKg: true } } },
+  });
+  if (blends.length === 0) return out;
+  const roasted = await getBatchCostingIndex({ companyId, batchIds: [...new Set(blends.flatMap((b) => b.components.map((c) => c.batchId)))] });
+  for (const b of blends) {
+    const costOf = (pick: (c: BatchCosting) => Decimal) => sum(b.components.map((c) => toMoney(dec(c.quantityKg).times(roasted.get(c.batchId) ? pick(roasted.get(c.batchId)!) : 0))));
+    out.set(b.blendBatchId!, {
+      landedLocal: toMoney(costOf((c) => c.landedPerKgLocal).plus(b.chargesLocal)),
+      landedUsd: toMoney(costOf((c) => c.landedPerKgUsd).plus(b.chargesUsd)),
+      number: b.blendNumber,
+      roastingBatchId: null,
+      blendBatchId: b.id,
+      jobNumber: '—',
     });
   }
   return out;
@@ -1224,6 +1263,7 @@ async function roastedCostings(companyId: string, roastedBatchIds: string[]) {
 /**
  * Keeps a roasted batch's dollar cost — what a sale of it books to cost of
  * sales — in step with its green batch after a cost lands on the green order.
+ * The blends made from it follow.
  */
 export async function refreshRoastedCosts(tx: Tx, greenBatchIds: string[]) {
   if (greenBatchIds.length === 0) return;
@@ -1236,6 +1276,17 @@ export async function refreshRoastedCosts(tx: Tx, greenBatchIds: string[]) {
     await tx.batch.update({
       where: { id: r.roastedBatchId! },
       data: { purchaseCostUsd: landedUsd, landedUnitCostUsd: toUnitCost(landedUsd.dividedBy(dec(r.outputKg))) },
+    });
+  }
+  const blends = await tx.blendBatch.findMany({
+    where: { blendBatchId: { not: null }, components: { some: { batchId: { in: roastings.map((r) => r.roastedBatchId!) } } } },
+    select: { blendBatchId: true, outputKg: true, chargesUsd: true, components: { select: { quantityKg: true, batch: { select: { landedUnitCostUsd: true } } } } },
+  });
+  for (const b of blends) {
+    const landedUsd = toMoney(sum(b.components.map((c) => toMoney(dec(c.quantityKg).times(c.batch.landedUnitCostUsd)))).plus(b.chargesUsd));
+    await tx.batch.update({
+      where: { id: b.blendBatchId! },
+      data: { purchaseCostUsd: landedUsd, landedUnitCostUsd: toUnitCost(landedUsd.dividedBy(dec(b.outputKg))) },
     });
   }
 }
