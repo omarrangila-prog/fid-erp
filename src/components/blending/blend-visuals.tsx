@@ -89,6 +89,7 @@ export function BlendBar({ parts, label, dark = false, className }: { parts: Ble
       {shown.map((p) => (
         <div
           key={p.key}
+          role="img"
           tabIndex={0}
           aria-label={`${p.label}${p.detail ? `, ${p.detail}` : ''}`}
           className="group relative h-full min-w-[3px] outline-offset-4 transition-[flex-grow] duration-500 first:rounded-l-full last:rounded-r-full"
